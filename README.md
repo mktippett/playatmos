@@ -24,7 +24,12 @@ Requirements: Command Line Tools (clang) and Homebrew `ffmpeg` (the app links
 Controls: AVKit's standard controls (scrubber, play/pause, full-screen button),
 plus Space = play/pause, ← / → = skip 10 s, ⌃⌘F = full screen. The **Audio Output** menu
 picks a device. The default is to follow the system output. The **Subtitles** menu lists
-the file's subtitle tracks and any sidecar files.
+the file's subtitle tracks and any sidecar files. **File ▸ Info** (⌘I) opens a panel
+listing the container, every stream (codec, language, channels, bitrate, HDR, flags,
+title) with ▶ marking the ones playing, what is done to the audio and video, and whether
+AVPlayer recognized the Atmos, plus HDR/Dolby Vision metadata and chapters. If the
+`mediainfo` command-line tool is installed (`brew install media-info`), a button adds
+its full report below.
 
 ## Why it is built this way
 
@@ -180,7 +185,8 @@ per-channel RMS:
   Test hooks: `PLAYATMOS_VOLUME`, `PLAYATMOS_SEEK=<sec>`, `PLAYATMOS_SNAPSHOT=<png>`
   (renders the subtitle overlay 3 s after start), `PLAYATMOS_STRESS=<n>` (n random
   seeks/skips/subtitle switches and one reopen, then quit)
-- `tools/atmostest.m`: `dump` segments to disk, or `play` through AVPlayer and capture
+- `tools/atmostest.m`: `info` prints the File ▸ Info report, `check` is a one-line
+  silent health check, `dump` writes segments to disk, `play` plays through AVPlayer and captures
   per-channel RMS (`CAP_SERIES=1` for a 1 s time series). Pass your device UID as the
   6th argument.
 - `tools/subtest.m`: list subtitle tracks, print active cues at given times, optionally

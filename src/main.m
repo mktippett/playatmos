@@ -50,6 +50,11 @@
     SubtitleView *_subView;
     NSMenu *_subMenu;
     id _timeObs;
+    NSPanel *_infoPanel;        // File ▸ Info
+    NSTextView *_infoText;
+    NSButton *_mediaInfoButton;
+    NSString *_mediaInfo;       // output of the mediainfo CLI for _url, once run
+    NSString *_playerStatus;    // what AVPlayer reported once the item was ready
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
@@ -105,6 +110,7 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     NSMenuItem *fileItem = [NSMenuItem new]; [bar addItem:fileItem];
     NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
     [file addItem:item(@"Open…", @selector(openDocument:), @"o")];
+    [file addItem:item(@"Info", @selector(showInfo:), @"i")];
     [file addItem:item(@"Close Window", @selector(performClose:), @"w")];
     fileItem.submenu = file;
 
@@ -214,6 +220,101 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
 - (void)skipBack:(id)s { [self skipBy:-10]; }
 - (void)toggleFullScreen:(id)s { [_win toggleFullScreen:s]; }
 
+// File ▸ Info: a floating panel with the Segmenter's report (selectable, so it
+// can be copied). ⌘I toggles it; it follows whichever file is open.
+- (void)showInfo:(id)sender {
+    if (!_infoPanel) {
+        _infoPanel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 760, 380)
+                                                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable | NSWindowStyleMaskUtilityWindow
+                                                  backing:NSBackingStoreBuffered defer:NO];
+        _infoPanel.title = @"Info";
+        _infoPanel.releasedWhenClosed = NO;
+        _infoPanel.hidesOnDeactivate = YES;
+        NSView *cv = _infoPanel.contentView;
+        const CGFloat bar = 36;
+        NSScrollView *sv = [NSTextView scrollableTextView];
+        sv.frame = NSMakeRect(0, bar, cv.bounds.size.width, cv.bounds.size.height - bar);
+        sv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        _mediaInfoButton = [NSButton buttonWithTitle:@"Full MediaInfo Report" target:self action:@selector(runMediaInfo:)];
+        [_mediaInfoButton sizeToFit];
+        _mediaInfoButton.frame = NSMakeRect(8, (bar - _mediaInfoButton.frame.size.height) / 2,
+                                            _mediaInfoButton.frame.size.width, _mediaInfoButton.frame.size.height);
+        _mediaInfoButton.autoresizingMask = NSViewMaxXMargin | NSViewMaxYMargin;
+        [cv addSubview:_mediaInfoButton];
+        _infoText = sv.documentView;
+        _infoText.editable = NO;
+        _infoText.textContainerInset = NSMakeSize(8, 8);
+        [_infoPanel.contentView addSubview:sv];
+        NSRect wf = _win.frame;
+        [_infoPanel setFrameTopLeftPoint:NSMakePoint(NSMaxX(wf) + 8, NSMaxY(wf))];
+    } else if (sender && _infoPanel.visible) { [_infoPanel orderOut:nil]; return; }
+    [self updateInfo];
+    [_infoPanel orderFront:nil];
+}
+
+// The mediainfo CLI (e.g. Homebrew's), if installed. Apps started from Finder
+// don't get the shell's PATH, so look in the usual places.
+static NSString *mediaInfoPath(void) {
+    for (NSString *p in @[@"/opt/homebrew/bin/mediainfo", @"/usr/local/bin/mediainfo", @"/opt/local/bin/mediainfo"])
+        if ([NSFileManager.defaultManager isExecutableFileAtPath:p]) return p;
+    return nil;
+}
+
+- (void)runMediaInfo:(id)sender {
+    NSString *tool = mediaInfoPath();
+    if (!tool || !_url || _mediaInfo) return;
+    NSURL *url = _url;
+    _mediaInfo = @"Running mediainfo…";
+    [self updateInfo];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSTask *t = [NSTask new];
+        t.executableURL = [NSURL fileURLWithPath:tool];
+        t.arguments = @[url.path];
+        NSPipe *out = [NSPipe pipe];
+        t.standardOutput = out; t.standardError = out;
+        NSError *err; NSString *text;
+        if ([t launchAndReturnError:&err]) {
+            NSData *d = [out.fileHandleForReading readDataToEndOfFile];
+            [t waitUntilExit];
+            text = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @"(output was not UTF-8)";
+        } else text = [NSString stringWithFormat:@"Could not run %@: %@", tool, err.localizedDescription];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![url isEqual:self->_url]) return;   // another file was opened meanwhile
+            self->_mediaInfo = text;
+            [self updateInfo];
+        });
+    });
+}
+
+- (void)updateInfo {
+    if (!_infoText) return;
+    NSString *tool = mediaInfoPath();
+    _mediaInfoButton.hidden = !tool;
+    _mediaInfoButton.enabled = _url && !_mediaInfo;
+    _mediaInfoButton.toolTip = tool ? [NSString stringWithFormat:@"Runs %@ on this file and adds its report below", tool] : nil;
+    NSString *t;
+    if (!_seg) t = _url ? [NSString stringWithFormat:@"%@\n\nOpening…", _url.lastPathComponent] : @"No file open.";
+    else t = _playerStatus ? [_seg.fileInfo stringByAppendingFormat:@"\nAVPlayer   %@\n", _playerStatus] : _seg.fileInfo;
+    NSUInteger ours = [t componentsSeparatedByString:@"\n"].count;
+    if (_mediaInfo) t = [t stringByAppendingFormat:@"\n──── MediaInfo ────\n\n%@", _mediaInfo];
+    // Wrapped lines hang under the value column: 11 characters for "Label      value"
+    // lines, 21 for stream lines ("▶ #3  audio     eng  …") and their detail lines,
+    // 43 for MediaInfo's "Name                                     : value". The font is monospaced.
+    NSFont *font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+    CGFloat cw = [@"0" sizeWithAttributes:@{NSFontAttributeName: font}].width;
+    NSMutableAttributedString *as = [NSMutableAttributedString new];
+    NSUInteger n = 0;
+    for (NSString *line in [t componentsSeparatedByString:@"\n"]) {
+        BOOL stream = line.length > 3 && ([[line substringWithRange:NSMakeRange(1, 2)] isEqualToString:@" #"] || [line hasPrefix:@"          "]);
+        NSRange colon = [line rangeOfString:@" : "];
+        NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
+        ps.headIndent = (n++ >= ours ? (colon.location != NSNotFound ? colon.location + 3 : 0) : stream ? 21 : 11) * cw;
+        [as appendAttributedString:[[NSAttributedString alloc] initWithString:[line stringByAppendingString:@"\n"]
+            attributes:@{NSFontAttributeName: font, NSParagraphStyleAttributeName: ps, NSForegroundColorAttributeName: NSColor.textColor}]];
+    }
+    [_infoText.textStorage setAttributedString:as];
+}
+
 - (void)fail:(NSString *)msg {
     NSAlert *a = [NSAlert new];
     a.messageText = @"Cannot play this file";
@@ -231,6 +332,9 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     [_subs stop]; _subs = nil;
     _subView.cues = @[]; [_subView setNeedsDisplay:YES];
     _url = url;
+    _playerStatus = nil;
+    _mediaInfo = nil;
+    [self updateInfo];
     _win.title = url.lastPathComponent;
     _win.subtitle = @"Opening…";
     NSString *path = url.path;
@@ -259,6 +363,7 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     if (vol) _player.volume = (float)atof(vol);
     _pv.player = _player;
     _win.subtitle = seg.audioSummary;
+    [self updateInfo];
     // Subtitles follow the player clock (item time == source time; see Segmenter).
     __weak AppDelegate *wself = self;
     _timeObs = [_player addPeriodicTimeObserverForInterval:CMTimeMake(1, 30) queue:dispatch_get_main_queue() usingBlock:^(CMTime t) {
@@ -298,6 +403,9 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     _win.subtitle = [NSString stringWithFormat:@"%@%@", _seg.audioSummary,
                      _seg.atmosPassthrough ? (joc ? @" — Atmos recognised by AVPlayer" : @" — WARNING: AVPlayer did not report Atmos") : @""];
     os_log(OS_LOG_DEFAULT, "PlayAtmos: ready: %{public}s", _win.subtitle.UTF8String);
+    _playerStatus = !_seg.atmosPassthrough ? @"ready"
+                  : joc ? @"ready, Atmos (E-AC-3 JOC) recognized" : @"ready, but did NOT report Atmos";
+    [self updateInfo];
     CGSize ps = it.presentationSize;
     if (ps.width > 0 && ps.height > 0 && !(_win.styleMask & NSWindowStyleMaskFullScreen)) {
         NSRect vis = _win.screen.visibleFrame;

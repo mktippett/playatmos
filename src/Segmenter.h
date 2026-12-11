@@ -23,6 +23,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly, nullable) NSString *audioLanguage;
 @property (readonly) NSUInteger segmentCount;
 @property (readonly) double duration;
+/// Multi-line plain-text report: container, every stream, and what is being played.
+/// Built once when the file is opened (safe to read from any thread).
+@property (readonly) NSString *fileInfo;
 
 - (NSString *)playlist;
 - (nullable NSData *)initializationSegment;

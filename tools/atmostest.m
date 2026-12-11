@@ -2,6 +2,7 @@
 //   atmostest dump <file> <outdir> [firstSeg] [nSegs]   write playlist/init/segments to disk
 //   atmostest check <file> -                            one-line health check (no output files, no sound):
 //       open, init segment, first/middle/last segment, audio decision, auto subtitles
+//   atmostest info <file>                               print the File ▸ Info report
 //   atmostest play <file> <seekSec> <seconds> [volume] [deviceUID]
 //       serve via HLSServer, play with AVPlayer to the device, capture that
 //       device's input (Loopback pass-through) and print per-channel RMS.
@@ -17,9 +18,17 @@
 static NSString *const kDefaultUID = @"com.rogueamoeba.Loopback:39FEBD16-3F2D-4064-9FAE-B105143B9734"; // "7.1.4 (atmos)"
 
 int main(int argc, char **argv) { @autoreleasepool {
-    if (argc < 4) { fprintf(stderr, "usage: see source\n"); return 2; }
+    if (argc < 3 || (argc < 4 && strcmp(argv[1], "info"))) { fprintf(stderr, "usage: see source\n"); return 2; }
     setvbuf(stdout, NULL, _IONBF, 0);
     NSString *mode = @(argv[1]);
+    if ([mode isEqualToString:@"info"]) {
+        av_log_set_level(AV_LOG_QUIET);
+        NSError *e;
+        Segmenter *s = [Segmenter segmenterWithPath:@(argv[2]) error:&e];
+        if (!s) { fprintf(stderr, "open failed: %s\n", e.localizedDescription.UTF8String); return 1; }
+        printf("%s", s.fileInfo.UTF8String);
+        return 0;
+    }
     NSError *err;
     NSDate *t0 = [NSDate date];
     if ([mode isEqualToString:@"check"]) {
