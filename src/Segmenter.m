@@ -75,6 +75,7 @@ typedef struct {
 
 @implementation Segmenter {
     NSString *_path;
+    NSString *_coverFile;  // folder image used as cover art, nil when embedded or none
     AVFormatContext *_fmt;
     Track _v, _a;
     // Stream whose index (Matroska Cues) drives segment boundaries and seeking:
@@ -406,6 +407,7 @@ static NSString *hms(double s) {
         int score = fn && !strncasecmp(fn->value, "cover", 5) ? 1 : 0;
         if (score > bestScore) { bestScore = score; _coverArt = [NSData dataWithBytes:d length:(NSUInteger)n]; }
     }
+    if (!_coverArt) [self readFolderCover];
 
     if (_a.st < 0) { _audioBrief = @"No playable audio"; return; }
     const AVCodecParameters *p = _fmt->streams[_a.st]->codecpar;
@@ -415,6 +417,33 @@ static NSString *hms(double s) {
                                     : [NSString stringWithFormat:@"%@ %s", codecBrief(p->codec_id), lay];
     if (_transcode && p->codec_id == AV_CODEC_ID_TRUEHD && p->profile == AV_PROFILE_TRUEHD_ATMOS)
         _audioBrief = [_audioBrief stringByAppendingString:@" · Atmos bed only"];
+}
+
+// Cover art from the file's folder, for files with none embedded: an image named
+// after the file, else cover/folder/front/albumart. Names match case-insensitively
+// (one directory listing, so it also works on case-sensitive NFS shares).
+- (void)readFolderCover {
+    NSString *dir = _path.stringByDeletingLastPathComponent;
+    NSArray<NSString *> *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
+    if (!names.count) return;
+    NSString *stem = _path.lastPathComponent.stringByDeletingPathExtension.lowercaseString;
+    NSArray<NSString *> *stems = @[stem, @"cover", @"folder", @"front", @"albumart"];
+    NSArray<NSString *> *exts = @[@"jpg", @"jpeg", @"png"];
+    NSString *best = nil; NSUInteger bestRank = NSNotFound;
+    for (NSString *n in names) {
+        NSString *lc = n.lowercaseString;
+        if (![exts containsObject:lc.pathExtension]) continue;
+        NSUInteger r = [stems indexOfObject:lc.stringByDeletingPathExtension];
+        if (r < bestRank) { bestRank = r; best = n; }
+    }
+    if (!best) return;
+    NSString *file = [dir stringByAppendingPathComponent:best];
+    unsigned long long size = [[NSFileManager.defaultManager attributesOfItemAtPath:file error:nil] fileSize];
+    if (size == 0 || size > 32u << 20) return;  // skip empty or implausibly large files
+    NSData *d = [NSData dataWithContentsOfFile:file];
+    if (!d) return;
+    _coverArt = d;
+    _coverFile = best;
 }
 
 - (NSString *)describeFile {
@@ -430,6 +459,7 @@ static NSString *hms(double s) {
     if (title && title->value[0]) [s appendFormat:@"Title      %@\n", tagString(title->value)];
     const AVDictionaryEntry *enc = av_dict_get(_fmt->metadata, "encoder", NULL, 0);
     if (enc && enc->value[0]) [s appendFormat:@"Written by %@\n", tagString(enc->value)];
+    if (_coverFile) [s appendFormat:@"Cover      %@ (from folder)\n", _coverFile];
     const AVDictionaryEntry *ct = av_dict_get(_fmt->metadata, "creation_time", NULL, 0);
     if (ct && ct->value[0]) [s appendFormat:@"Created    %@\n", [[tagString(ct->value) stringByReplacingOccurrencesOfString:@"T" withString:@" "] substringToIndex:MIN(strlen(ct->value), 19)]];
 

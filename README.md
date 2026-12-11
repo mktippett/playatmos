@@ -32,7 +32,8 @@ AVPlayer recognized the Atmos, plus HDR/Dolby Vision metadata and chapters. If t
 its full report below.
 
 Audio-only files (e.g. Atmos music in MKV) get a compact window with AVKit's inline
-control bar and a card showing the cover art (an attached picture or image attachment),
+control bar and a card showing the cover art (an attached picture or image attachment; failing
+that, an image in the file's folder named after the file or `cover`/`folder`/`front`/`albumart`),
 title, artist and album from the tags, and the audio format. Untagged files take
 "Artist - Title" from the filename, dropping release details such as `(DDP BD 1536 5.1.4)`.
 The app also registers with macOS Now Playing, so the keyboard's play/pause key and
