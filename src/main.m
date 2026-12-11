@@ -7,6 +7,7 @@
 #import <AVKit/AVKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreAudio/CoreAudio.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import "Segmenter.h"
 #import "HLSServer.h"
 #import "Subtitles.h"
@@ -27,6 +28,77 @@
     if (u && self.onDrop) self.onDrop(u);
     return u != nil;
 }
+@end
+
+// ---------------------------------------------------------------------------
+// Shown above the player view (not in its contentOverlayView, which AVKit dims
+// while its controls are visible, and audio-only keeps them visible) when a file has no video: cover art (or a
+// music-note symbol), title, artist · album, and the audio format.
+@interface AudioCard : NSView
+- (void)showTitle:(NSString *)title artist:(nullable NSString *)artist album:(nullable NSString *)album
+           format:(NSString *)format cover:(nullable NSImage *)cover;
+@end
+@implementation AudioCard {
+    NSImageView *_art;
+    NSTextField *_title, *_sub, *_fmt;
+}
+static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
+    NSTextField *t = [NSTextField labelWithString:@""];
+    t.font = [NSFont systemFontOfSize:size weight:w];
+    t.textColor = [NSColor colorWithWhite:1 alpha:alpha];
+    t.lineBreakMode = NSLineBreakByTruncatingTail;
+    t.maximumNumberOfLines = 1;
+    [t setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    return t;
+}
+- (instancetype)initWithFrame:(NSRect)r {
+    if (!(self = [super initWithFrame:r])) return nil;
+    _art = [NSImageView imageViewWithImage:[NSImage new]];
+    _art.imageScaling = NSImageScaleProportionallyUpOrDown;
+    _art.wantsLayer = YES;
+    _art.layer.cornerRadius = 6;
+    _art.layer.masksToBounds = YES;
+    _art.contentTintColor = [NSColor colorWithWhite:1 alpha:0.45];
+    [_art.widthAnchor constraintEqualToConstant:128].active = YES;
+    [_art.heightAnchor constraintEqualToConstant:128].active = YES;
+    _title = cardLabel(20, NSFontWeightSemibold, 1);
+    _sub = cardLabel(14, NSFontWeightRegular, 0.75);
+    _fmt = cardLabel(12, NSFontWeightRegular, 0.5);
+    NSStackView *text = [NSStackView stackViewWithViews:@[_title, _sub, _fmt]];
+    text.orientation = NSUserInterfaceLayoutOrientationVertical;
+    text.alignment = NSLayoutAttributeLeading;
+    text.spacing = 4;
+    [text setCustomSpacing:10 afterView:_sub];
+    NSStackView *row = [NSStackView stackViewWithViews:@[_art, text]];
+    row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    row.alignment = NSLayoutAttributeCenterY;
+    row.spacing = 18;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+        [row.centerYAnchor constraintEqualToAnchor:self.centerYAnchor constant:0],   // midway between the inline controls' top pills and bottom bar
+        [row.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.leadingAnchor constant:24],
+        [row.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor constant:-24],
+    ]];
+    return self;
+}
+- (void)showTitle:(NSString *)title artist:(NSString *)artist album:(NSString *)album format:(NSString *)format cover:(NSImage *)cover {
+    _title.stringValue = title;
+    _title.toolTip = title;
+    NSMutableArray *sub = [NSMutableArray array];
+    if (artist) [sub addObject:artist];
+    if (album) [sub addObject:album];
+    _sub.stringValue = [sub componentsJoinedByString:@" · "];
+    _sub.hidden = sub.count == 0;
+    _fmt.stringValue = format;
+    if (cover) _art.image = cover;
+    else {
+        NSImageSymbolConfiguration *c = [NSImageSymbolConfiguration configurationWithPointSize:64 weight:NSFontWeightLight];
+        _art.image = [[NSImage imageWithSystemSymbolName:@"music.note" accessibilityDescription:@"Audio"] imageWithSymbolConfiguration:c];
+    }
+}
+- (NSView *)hitTest:(NSPoint)p { return nil; }   // let clicks reach the player controls
 @end
 
 // ---------------------------------------------------------------------------
@@ -55,6 +127,9 @@
     NSButton *_mediaInfoButton;
     NSString *_mediaInfo;       // output of the mediainfo CLI for _url, once run
     NSString *_playerStatus;    // what AVPlayer reported once the item was ready
+    AudioCard *_card;           // shown instead of video for audio-only files
+    NSView *_cardBackdrop;      // opaque, in the overlay: hides AVKit's own audio-only placeholder
+    NSMutableArray *_playerObs; // notification observers tied to the current player
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
@@ -76,6 +151,18 @@
     _subView = [[SubtitleView alloc] initWithFrame:_pv.contentOverlayView.bounds];
     _subView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [_pv.contentOverlayView addSubview:_subView];
+    _cardBackdrop = [[NSView alloc] initWithFrame:_pv.contentOverlayView.bounds];
+    _cardBackdrop.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    _cardBackdrop.wantsLayer = YES;
+    _cardBackdrop.layer.backgroundColor = [NSColor colorWithWhite:0.08 alpha:1].CGColor;
+    _cardBackdrop.hidden = YES;
+    [_pv.contentOverlayView addSubview:_cardBackdrop positioned:NSWindowBelow relativeTo:_subView];
+    _card = [[AudioCard alloc] initWithFrame:root.bounds];
+    _card.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    _card.hidden = YES;
+    [root addSubview:_card positioned:NSWindowAbove relativeTo:_pv];
+    _playerObs = [NSMutableArray array];
+    [self setupRemoteCommands];
     _hint = [NSTextField labelWithString:@"Open an MKV file (⌘O) or drop it here"];
     _hint.textColor = NSColor.secondaryLabelColor;
     _hint.font = [NSFont systemFontOfSize:18];
@@ -327,7 +414,14 @@ static NSString *mediaInfoPath(void) {
     [_win makeKeyAndOrderFront:nil];
     [_player pause];
     if (_timeObs) { [_player removeTimeObserver:_timeObs]; _timeObs = nil; }
+    for (id o in _playerObs) [NSNotificationCenter.defaultCenter removeObserver:o];
+    [_playerObs removeAllObjects];
     _pv.player = nil; _player = nil;
+    _card.hidden = YES; _cardBackdrop.hidden = YES;
+    _pv.controlsStyle = AVPlayerViewControlsStyleFloating;
+    _win.contentResizeIncrements = NSMakeSize(1, 1);   // drop the previous video's aspect-ratio lock
+    MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = nil;
+    MPNowPlayingInfoCenter.defaultCenter.playbackState = MPNowPlayingPlaybackStateStopped;
     [_server stop]; _server = nil; _seg = nil;
     [_subs stop]; _subs = nil;
     _subView.cues = @[]; [_subView setNeedsDisplay:YES];
@@ -379,8 +473,14 @@ static NSString *mediaInfoPath(void) {
 
     __weak AppDelegate *ws = self;
     AVPlayerItem *it = _player.currentItem;
-    [NSNotificationCenter.defaultCenter addObserverForName:AVPlayerItemFailedToPlayToEndTimeNotification object:it queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(NSNotification *n) { [ws fail:[n.userInfo[AVPlayerItemFailedToPlayToEndTimeErrorKey] localizedDescription] ?: @"Playback failed."]; }];
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [_playerObs addObject:[nc addObserverForName:AVPlayerItemFailedToPlayToEndTimeNotification object:it queue:NSOperationQueue.mainQueue
+                                      usingBlock:^(NSNotification *n) { [ws fail:[n.userInfo[AVPlayerItemFailedToPlayToEndTimeErrorKey] localizedDescription] ?: @"Playback failed."]; }]];
+    // Keep Now Playing's clock in step: play/pause and seeks.
+    [_playerObs addObject:[nc addObserverForName:AVPlayerRateDidChangeNotification object:_player queue:NSOperationQueue.mainQueue
+                                      usingBlock:^(NSNotification *n) { [ws updateNowPlayingTime]; }]];
+    [_playerObs addObject:[nc addObserverForName:AVPlayerItemTimeJumpedNotification object:it queue:NSOperationQueue.mainQueue
+                                      usingBlock:^(NSNotification *n) { [ws updateNowPlayingTime]; }]];
     [self waitForReady:it];
 }
 
@@ -406,8 +506,22 @@ static NSString *mediaInfoPath(void) {
     _playerStatus = !_seg.atmosPassthrough ? @"ready"
                   : joc ? @"ready, Atmos (E-AC-3 JOC) recognized" : @"ready, but did NOT report Atmos";
     [self updateInfo];
+    [self showNowPlaying];
     CGSize ps = it.presentationSize;
-    if (ps.width > 0 && ps.height > 0 && !(_win.styleMask & NSWindowStyleMaskFullScreen)) {
+    if (!_seg.hasVideo) {
+        [_card showTitle:[self displayTitle] artist:[self displayArtist] album:_seg.album format:_seg.audioBrief
+                   cover:_seg.coverArt ? [[NSImage alloc] initWithData:_seg.coverArt] : nil];
+        _card.hidden = NO; _cardBackdrop.hidden = NO;
+        _card.toolTip = _url.lastPathComponent;
+        _pv.controlsStyle = AVPlayerViewControlsStyleInline;   // a bar along the bottom, not a panel over the card
+        if (!(_win.styleMask & NSWindowStyleMaskFullScreen)) {
+            // Compact window, kept centered where it was.
+            NSRect old = _win.frame;
+            NSRect fr = [_win frameRectForContentRect:NSMakeRect(0, 0, 560, 260)];
+            fr.origin = NSMakePoint(NSMidX(old) - fr.size.width / 2, NSMidY(old) - fr.size.height / 2);
+            [_win setFrame:[_win constrainFrameRect:fr toScreen:_win.screen] display:YES animate:YES];
+        }
+    } else if (ps.width > 0 && ps.height > 0 && !(_win.styleMask & NSWindowStyleMaskFullScreen)) {
         NSRect vis = _win.screen.visibleFrame;
         CGFloat w = MIN(ps.width, vis.size.width * 0.8), h = w * ps.height / ps.width;
         if (h > vis.size.height * 0.8) { h = vis.size.height * 0.8; w = h * ps.width / ps.height; }
@@ -427,11 +541,20 @@ static NSString *mediaInfoPath(void) {
         NSString *path = @(snap);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             SubtitleView *v = self->_subView;
-            NSBitmapImageRep *rep = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
-            [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
+            NSView *ov = self->_pv.contentOverlayView;
+            NSBitmapImageRep *rep = [ov bitmapImageRepForCachingDisplayInRect:ov.bounds];
+            [ov cacheDisplayInRect:ov.bounds toBitmapImageRep:rep];
             [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
+            // The whole content view too (audio card included), as <name>-window.png; AVKit's controls render as blank shapes.
+            NSView *cv = self->_win.contentView;
+            NSBitmapImageRep *wr = [cv bitmapImageRepForCachingDisplayInRect:cv.bounds];
+            [cv cacheDisplayInRect:cv.bounds toBitmapImageRep:wr];
+            [[wr representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                writeToFile:[path.stringByDeletingPathExtension stringByAppendingString:@"-window.png"] atomically:YES];
             NSMutableArray *texts = [NSMutableArray array];
             for (SubtitleCue *c in v.cues) [texts addObject:c.text ?: @"<image>"];
+            os_log(OS_LOG_DEFAULT, "PlayAtmos: snapshot window=%{public}s card=%{public}s",
+                   NSStringFromRect(self->_win.frame).UTF8String, self->_card.hidden ? "hidden" : "shown");
             os_log(OS_LOG_DEFAULT, "PlayAtmos: snapshot t=%.3f track=%{public}s videoRect=%{public}s overlay=%{public}s cues=%{public}s",
                    CMTimeGetSeconds(self->_player.currentTime), self->_subs.selectedTrack.label.UTF8String ?: "off",
                    NSStringFromRect(self->_subView.videoRect).UTF8String, NSStringFromRect(v.bounds).UTF8String,
@@ -444,6 +567,85 @@ static NSString *mediaInfoPath(void) {
         _stressLeft = atoi(getenv("PLAYATMOS_STRESS"));
         [self stressStep:_stressLeft];
     }
+}
+
+// --- Now Playing and media keys ----------------------------------------------
+// Registers with the system so the keyboard's play/pause key, Control Center and
+// the menu-bar Now Playing widget control the player even when it isn't in front.
+// Untagged files: take "Artist - Title" from the filename, dropping release details
+// such as "(DDP BD 1536 5.1.4)" or "[24-96]" and a channel suffix like ".5.1.4".
+static NSArray<NSString *> *namesFromFilename(NSURL *url) {
+    NSString *n = url.lastPathComponent.stringByDeletingPathExtension ?: @"";
+    NSRegularExpression *tail = [NSRegularExpression regularExpressionWithPattern:
+        @"(\\s*(\\([^()]*\\)|\\[[^\\[\\]]*\\])|\\.\\d\\.\\d(\\.\\d)?)\\s*$" options:0 error:nil];
+    for (;;) {
+        NSTextCheckingResult *m = [tail firstMatchInString:n options:0 range:NSMakeRange(0, n.length)];
+        if (!m || m.range.location == 0) break;
+        n = [n substringToIndex:m.range.location];
+    }
+    NSRange dash = [n rangeOfString:@" - "];
+    if (dash.location == NSNotFound || dash.location == 0 || NSMaxRange(dash) >= n.length) return @[n];
+    return @[[n substringFromIndex:NSMaxRange(dash)], [n substringToIndex:dash.location]];
+}
+
+- (NSString *)displayTitle {
+    if (_seg.title) return _seg.title;
+    NSString *t = namesFromFilename(_url).firstObject;
+    return t.length ? t : _url.lastPathComponent ?: @"PlayAtmos";
+}
+
+- (nullable NSString *)displayArtist {
+    if (_seg.artist || _seg.title) return _seg.artist;   // tagged files: trust the tags
+    NSArray *n = namesFromFilename(_url);
+    return n.count > 1 ? n[1] : nil;
+}
+
+- (void)setupRemoteCommands {
+    MPRemoteCommandCenter *cc = MPRemoteCommandCenter.sharedCommandCenter;
+    __weak AppDelegate *ws = self;
+    // Handlers may arrive off the main thread; act on main and report success.
+    MPRemoteCommandHandlerStatus (^onMain)(void (^)(AppDelegate *)) = ^MPRemoteCommandHandlerStatus(void (^b)(AppDelegate *)) {
+        dispatch_async(dispatch_get_main_queue(), ^{ AppDelegate *s = ws; if (s && s->_player) b(s); });
+        return MPRemoteCommandHandlerStatusSuccess;
+    };
+    [cc.playCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s->_player play]; }); }];
+    [cc.pauseCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s->_player pause]; }); }];
+    [cc.togglePlayPauseCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s togglePlay:nil]; }); }];
+    cc.skipForwardCommand.preferredIntervals = @[@10];
+    cc.skipBackwardCommand.preferredIntervals = @[@10];
+    [cc.skipForwardCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s skipBy:10]; }); }];
+    [cc.skipBackwardCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s skipBy:-10]; }); }];
+    [cc.changePlaybackPositionCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) {
+        double t = ((MPChangePlaybackPositionCommandEvent *)e).positionTime;
+        return onMain(^(AppDelegate *s) { [s->_player seekToTime:CMTimeMakeWithSeconds(t, 600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero]; });
+    }];
+    cc.nextTrackCommand.enabled = NO;
+    cc.previousTrackCommand.enabled = NO;
+}
+
+- (void)showNowPlaying {
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    d[MPMediaItemPropertyTitle] = [self displayTitle];
+    if ([self displayArtist]) d[MPMediaItemPropertyArtist] = [self displayArtist];
+    if (_seg.album) d[MPMediaItemPropertyAlbumTitle] = _seg.album;
+    d[MPMediaItemPropertyPlaybackDuration] = @(_seg.duration);
+    d[MPNowPlayingInfoPropertyMediaType] = @(_seg.hasVideo ? MPNowPlayingInfoMediaTypeVideo : MPNowPlayingInfoMediaTypeAudio);
+    NSImage *cover = _seg.coverArt ? [[NSImage alloc] initWithData:_seg.coverArt] : nil;
+    if (cover) d[MPMediaItemPropertyArtwork] = [[MPMediaItemArtwork alloc] initWithBoundsSize:cover.size
+                                                                               requestHandler:^NSImage *(CGSize sz) { return cover; }];
+    MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = d;
+    [self updateNowPlayingTime];
+}
+
+- (void)updateNowPlayingTime {
+    MPNowPlayingInfoCenter *c = MPNowPlayingInfoCenter.defaultCenter;
+    if (!_player || !c.nowPlayingInfo) return;
+    NSMutableDictionary *d = [c.nowPlayingInfo mutableCopy];
+    double t = CMTimeGetSeconds(_player.currentTime);
+    d[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @(isfinite(t) ? t : 0);
+    d[MPNowPlayingInfoPropertyPlaybackRate] = @(_player.rate);
+    c.nowPlayingInfo = d;
+    c.playbackState = _player.rate != 0 ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
 }
 
 - (void)stressStep:(int)total {

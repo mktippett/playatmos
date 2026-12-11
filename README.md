@@ -31,6 +31,13 @@ AVPlayer recognized the Atmos, plus HDR/Dolby Vision metadata and chapters. If t
 `mediainfo` command-line tool is installed (`brew install media-info`), a button adds
 its full report below.
 
+Audio-only files (e.g. Atmos music in MKV) get a compact window with AVKit's inline
+control bar and a card showing the cover art (an attached picture or image attachment),
+title, artist and album from the tags, and the audio format. Untagged files take
+"Artist - Title" from the filename, dropping release details such as `(DDP BD 1536 5.1.4)`.
+The app also registers with macOS Now Playing, so the keyboard's play/pause key and
+Control Center work while it is in the background.
+
 ## Why it is built this way
 
 Findings from probing macOS 26.7 (`probe/` has the throwaway programs):
@@ -183,7 +190,8 @@ per-channel RMS:
 - `src/Subtitles.[hm]`: subtitle reader/decoder and the overlay view
 - `src/main.m`: AppKit app (AVPlayerView, menus, drag and drop, output device and subtitle menus).
   Test hooks: `PLAYATMOS_VOLUME`, `PLAYATMOS_SEEK=<sec>`, `PLAYATMOS_SNAPSHOT=<png>`
-  (renders the subtitle overlay 3 s after start), `PLAYATMOS_STRESS=<n>` (n random
+  (renders the subtitle overlay 3 s after start, plus the whole window as
+  `<name>-window.png`; AVKit's controls come out as blank shapes), `PLAYATMOS_STRESS=<n>` (n random
   seeks/skips/subtitle switches and one reopen, then quit)
 - `tools/atmostest.m`: `info` prints the File ▸ Info report, `check` is a one-line
   silent health check, `dump` writes segments to disk, `play` plays through AVPlayer and captures

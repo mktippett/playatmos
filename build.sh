@@ -12,7 +12,7 @@ APP=build/PlayAtmos.app
 rm -rf "$APP"
 mkdir -p build "$APP/Contents/MacOS" "$APP/Contents/Resources"
 clang "${CF[@]}" src/main.m "${SRC[@]}" "${FF[@]}" \
-  -framework Cocoa -framework AVKit -framework AVFoundation -framework CoreMedia -framework CoreAudio \
+  -framework Cocoa -framework AVKit -framework AVFoundation -framework CoreMedia -framework CoreAudio -framework MediaPlayer \
   -o "$APP/Contents/MacOS/PlayAtmos"
 cp Info.plist "$APP/Contents/Info.plist"
 # App icon: drawn by tools/makeicon, rebuilt only when its source changes.

@@ -21,6 +21,14 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) BOOL atmosPassthrough;
 /// Language tag of the selected audio track (as in the file, e.g. "kor"), nil if untagged.
 @property (readonly, nullable) NSString *audioLanguage;
+/// YES when a video track is played (attached cover pictures don't count).
+@property (readonly) BOOL hasVideo;
+/// Short audio description for display, e.g. "Dolby Atmos · E-AC-3 JOC, 5.1.2 bed".
+@property (readonly) NSString *audioBrief;
+/// Container tags (Matroska TITLE/ARTIST/ALBUM), nil when absent.
+@property (readonly, nullable) NSString *title, *artist, *album;
+/// Encoded cover image (attached picture or an image attachment), nil when absent.
+@property (readonly, nullable) NSData *coverArt;
 @property (readonly) NSUInteger segmentCount;
 @property (readonly) double duration;
 /// Multi-line plain-text report: container, every stream, and what is being played.

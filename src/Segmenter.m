@@ -120,6 +120,16 @@ static BOOL isAtmosEAC3(const AVCodecParameters *p) {
     return p->codec_id == AV_CODEC_ID_EAC3 && p->profile == AV_PROFILE_EAC3_DDP_ATMOS;
 }
 
+static NSString *codecBrief(enum AVCodecID c) {
+    switch (c) {
+        case AV_CODEC_ID_EAC3: return @"E-AC-3";
+        case AV_CODEC_ID_AC3: return @"AC-3";
+        case AV_CODEC_ID_TRUEHD: return @"TrueHD";
+        case AV_CODEC_ID_DTS: return @"DTS";
+        default: return [@(avcodec_get_name(c)) uppercaseString];
+    }
+}
+
 // Score audio tracks: genuine Atmos that Apple can render wins outright.
 static int audioScore(const AVStream *s) {
     const AVCodecParameters *p = s->codecpar;
@@ -246,6 +256,8 @@ static int audioScore(const AVStream *s) {
         _audioSummary = names.count ? [NSString stringWithFormat:@"no playable audio (file has: %@)", [names componentsJoinedByString:@", "]] : @"no audio";
     }
 
+    _hasVideo = _v.st >= 0;
+    [self readTags];
     _duration = _fmt->duration > 0 ? _fmt->duration / (double)AV_TIME_BASE : 0;
     if (_duration <= 0) return @"File has unknown duration.";
     [self buildSegments];
@@ -365,6 +377,44 @@ static NSString *hms(double s) {
     NSString *more = p->codec_type == AVMEDIA_TYPE_VIDEO && !(st->disposition & AV_DISPOSITION_ATTACHED_PIC) ? videoDetails(st) : nil;
     if (more) line = [line stringByAppendingFormat:@"\n%21s%@", "", more];
     return line;
+}
+
+// Title/artist/album tags, cover art and a short audio line, for the audio-only
+// window and Now Playing. Matroska tag names are matched case-insensitively.
+- (void)readTags {
+    NSString *(^tag)(const char *) = ^NSString *(const char *k) {
+        const AVDictionaryEntry *e = av_dict_get(self->_fmt->metadata, k, NULL, 0);
+        return e && e->value[0] ? tagString(e->value) : nil;
+    };
+    _title = tag("title");
+    _artist = tag("artist") ?: tag("album_artist");
+    _album = tag("album");
+
+    // Cover: an attached picture (FFmpeg turns Matroska image attachments into these),
+    // else any image attachment; a picture named "cover…" wins.
+    int bestScore = -1;
+    for (unsigned i = 0; i < _fmt->nb_streams; i++) {
+        AVStream *st = _fmt->streams[i];
+        const AVDictionaryEntry *fn = av_dict_get(st->metadata, "filename", NULL, 0);
+        const AVDictionaryEntry *mt = av_dict_get(st->metadata, "mimetype", NULL, 0);
+        const uint8_t *d = NULL; int n = 0;
+        if (st->disposition & AV_DISPOSITION_ATTACHED_PIC) { d = st->attached_pic.data; n = st->attached_pic.size; }
+        else if (st->codecpar->codec_type == AVMEDIA_TYPE_ATTACHMENT && mt && !strncmp(mt->value, "image/", 6)) {
+            d = st->codecpar->extradata; n = st->codecpar->extradata_size;
+        }
+        if (!d || n <= 0) continue;
+        int score = fn && !strncasecmp(fn->value, "cover", 5) ? 1 : 0;
+        if (score > bestScore) { bestScore = score; _coverArt = [NSData dataWithBytes:d length:(NSUInteger)n]; }
+    }
+
+    if (_a.st < 0) { _audioBrief = @"No playable audio"; return; }
+    const AVCodecParameters *p = _fmt->streams[_a.st]->codecpar;
+    char lay[64] = "";
+    av_channel_layout_describe(&p->ch_layout, lay, sizeof lay);
+    _audioBrief = _atmosPassthrough ? [NSString stringWithFormat:@"Dolby Atmos · E-AC-3 JOC, %s bed", lay]
+                                    : [NSString stringWithFormat:@"%@ %s", codecBrief(p->codec_id), lay];
+    if (_transcode && p->codec_id == AV_CODEC_ID_TRUEHD && p->profile == AV_PROFILE_TRUEHD_ATMOS)
+        _audioBrief = [_audioBrief stringByAppendingString:@" · Atmos bed only"];
 }
 
 - (NSString *)describeFile {
