@@ -108,6 +108,19 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
   with B-frames. 1080p VC-1 converts at roughly 4–8× real time; a seek waits for the first
   converted segment (up to ~1.5 s). H.264/HEVC/AV1 are never re-encoded.
 
+## Converting TrueHD Atmos discs to 7.1.4 files
+
+`tools/atmos2wav.sh [-a N] <file.mkv> <outdir>` turns a TrueHD Atmos rip (e.g. a music
+Blu-ray ripped to MKV with chapters) into 7.1.4 files without the app: it pipes the TrueHD
+track through DRP (see above; macOS only) in one continuous decode and writes
+`<name>.7.1.4.wv` (lossless WavPack, 24-bit, 7.1.4), a `<name>.7.1.4.cue` sheet with one
+track per chapter (cue times are rounded to 1/75 s), and `NN.wav` per chapter (24-bit PCM,
+cut sample-exactly at the chapter starts). Chapter times are taken relative to the audio
+stream's first sample, which in Blu-ray rips often starts a few frames after zero. The
+DRP output is level-unchanged (no DRC) and reordered to WAV's 7.1.4 channel order (rears
+before sides). An existing `.wv` is reused, so the splitting step alone also runs on Linux.
+A one-hour disc takes about three minutes on an Apple-silicon Mac.
+
 ## Subtitles
 
 Subtitles are drawn by the app over the video, not passed to AVPlayer, so the
@@ -240,6 +253,7 @@ per-channel RMS:
   extra warnings), `sanitize` and `fuzz` (ASan/UBSan on test files and corrupted copies),
   `library <dir>` (sanitizer check over a media folder), `tsan` (Thread Sanitizer build of
   the app driven by `PLAYATMOS_STRESS`)
+- `tools/atmos2wav.sh`: TrueHD Atmos MKV → 7.1.4 WavPack + cue sheet + per-chapter WAVs via DRP
 - `tools/makeicon.m`: draws the app icon; `build.sh` turns it into `AppIcon.icns`
 - `probe/`: the investigation programs behind the table above
 
