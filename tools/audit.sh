@@ -175,7 +175,7 @@ step_tsan() {
         echo "building $app"
         rm -rf $app; mkdir -p $app/Contents/MacOS
         clang "${CF[@]}" -O1 -g -fno-omit-frame-pointer -fsanitize=thread src/main.m "${SRC[@]}" "${FFI[@]}" "${FFL[@]}" \
-            -framework Cocoa -framework AVKit -framework AVFoundation -framework CoreMedia -framework CoreAudio \
+            -framework Cocoa -framework AVKit -framework AVFoundation -framework CoreMedia -framework CoreAudio -framework MediaPlayer \
             -o $app/Contents/MacOS/PlayAtmos || exit 1
         cp Info.plist $app/Contents/Info.plist
         codesign --force -s - $app >/dev/null 2>&1 || true

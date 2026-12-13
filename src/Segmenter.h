@@ -21,6 +21,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) BOOL atmosPassthrough;
 /// Language tag of the selected audio track (as in the file, e.g. "kor"), nil if untagged.
 @property (readonly, nullable) NSString *audioLanguage;
+/// YES when TrueHD Atmos is rendered by the Dolby Reference Player (continuous decode
+/// from the start of the file; segments it hasn't reached yet carry the bed).
+@property (readonly) BOOL drpRendering;
+/// AVPlayer forward buffer to request (0 = AVPlayer's default).  With DRP a short one,
+/// so segments fetched as bed stand-ins after a seek are soon followed by Atmos ones.
+@property (readonly) double preferredForwardBuffer;
 /// YES when a video track is played (attached cover pictures don't count).
 @property (readonly) BOOL hasVideo;
 /// Short audio description for display, e.g. "Dolby Atmos · E-AC-3 JOC, 5.1.2 bed".

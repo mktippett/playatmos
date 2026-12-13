@@ -81,7 +81,26 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
   FLAC, PCM) > E-AC-3 > AC-3 > AAC.
 - **Non-Apple codecs** (TrueHD, DTS, FLAC, PCM, Opus …) are decoded by libavcodec and
   re-encoded per segment to ALAC (bit-exact, sample-accurate across segment boundaries).
-  These are bed-only (see below).
+  These are bed-only (see below). In Matroska, TrueHD frames are laced (about 20 access
+  units per block, only the first timestamped), so access units are counted and their
+  positions fitted to all lace timestamps of the segment; rounding each ms timestamp on
+  its own would put some segments one access unit (40 samples) off.
+- **TrueHD Atmos via the Dolby Reference Player (optional).** If Dolby's
+  [Reference Player](https://professional.dolby.com/product/media-processing-and-delivery/drp---dolby-reference-player)
+  (DRP) is installed, its decoder renders TrueHD Atmos to 7.1.4. DRP is not bundled or
+  required: PlayAtmos runs DRP's own `gst-launch-1.0` with its Dolby GStreamer plugins as a
+  separate process (DRP is x86_64, so under Rosetta), TrueHD in on stdin and PCM out on
+  stdout, and hands AVPlayer the result as 12-channel 24-bit PCM (`ipcm` with a `chnl`
+  7.1.4 layout), which AVPlayer plays discretely to a 7.1.4 device. DRP's Atmos
+  presentation only starts at the very beginning of a stream: it refuses every later major
+  sync, and splicing the stream's start onto a later point decodes to silence. So one DRP
+  process decodes continuously from the start (about 21× real time) into a window of
+  rendered audio from ~2 min behind to 40 s ahead of the latest request (≈280 MB).
+  Segments it hasn't reached yet are served at once as the lossless 7.1 bed in the same
+  12-channel format (heights silent), and AVPlayer's forward buffer is capped at 15 s, so
+  after a jump ahead Atmos takes over after roughly *jump ÷ 21 + 15 s*. A jump back past
+  the window restarts the decode from the start. DRP's output order (sides before rears)
+  is reordered to the ISO order the `chnl` box declares.
 - **Video AVFoundation can't decode** (VC-1, MPEG-4 Part 2/XviD, MPEG-2 …) is decoded by
   libavcodec and re-encoded per segment to H.264 with the VideoToolbox hardware encoder
   (about 0.25 bits/pixel/frame: ~12 Mb/s for 1080p24, 2 Mb/s minimum). Segments are cut at
@@ -137,7 +156,14 @@ per-channel RMS:
   decode of the source channel for channel (per-channel tones, and real DTS-HD MA
   dialogue landing in C). Test files must be checked against FFmpeg's *decode*: some
   FFmpeg encoders (DTS, TrueHD) rotate the front channels of what they write.
-  DTS-HD MA 192 kHz: ≈0.33 s per 6 s segment.
+  DTS-HD MA 192 kHz: ≈0.33 s per 6 s segment. Laced mkvmerge TrueHD (7.1 Atmos bed):
+  fronts and LFE bit-exact across consecutive segment joins.
+- TrueHD Atmos via DRP: 12-channel PCM over HLS plays every channel of the 7.1.4 test
+  tones discretely (~90 dB separation). Segments served by the continuous decode are
+  bit-exact (24-bit) against DRP's own decode of the whole stream, after jumps forward and
+  back; bed stand-ins are bit-exact against FFmpeg's decode, each at its exact position.
+  On a TrueHD Atmos concert all four heights carry program sound, and after a 10-minute
+  jump the bed played for 44 s before Atmos took over, with no stalls.
 - Converted video (VC-1, XviD): every frame compared with a direct decode of the
   source (48–56 dB PSNR), even timing across segment joins.
 - The app itself opens a file and logs `Atmos recognised by AVPlayer` (AVPlayer reports
@@ -164,13 +190,19 @@ per-channel RMS:
 
 ## Limitations
 
-- **TrueHD Atmos objects are not rendered.** No Apple or libavcodec decoder handles them.
-  If the MKV also has an E-AC-3 JOC track, that track is used (real Atmos). Otherwise the
-  TrueHD bed plays losslessly. The open-source route to TrueHD objects would be
+- **TrueHD Atmos objects need the Dolby Reference Player.** No Apple or libavcodec decoder
+  handles them. If the MKV also has an E-AC-3 JOC track, that track is used (real Atmos).
+  Otherwise, with DRP installed, objects are rendered to 7.1.4 (see above); after a jump
+  ahead (or back past the decoded window) the 7.1 bed plays until the decoder catches up,
+  and the first file opened after installing DRP waits ~15 s once while DRP's plugin
+  registry is built. Rendering is always to 7.1.4, whatever the output device. Without
+  DRP the TrueHD bed plays losslessly as 5.1. DRP's license terms for this use are not
+  established; it is never bundled. `PLAYATMOS_DRP=0` disables it,
+  `PLAYATMOS_DRP=<path to the .app>` points to a non-standard install. The open-source
+  route to TrueHD objects would be
   [truehdd](https://forum.doom9.org/archive/index.php/t-186454.html) (decoder → Dolby
   Atmos Master Format) plus [Cavern](https://cavern.sbence.hu/cavern/downloads.php)
-  (renderer). Both are separate Rust/.NET projects, not real-time libraries for a
-  native player.
+  (renderer).
 - Bed-only fallback is 5.1. ALAC's 8-channel layout is "7.1 wide" (front Lc/Rc), so true
   7.1 can't be carried; FLAC in HLS played silent in testing. Front channels and LFE pass
   through bit-exact; 7.1 side + rear surrounds (and a 6.1 back centre) fold into the 5.1
@@ -186,7 +218,9 @@ per-channel RMS:
 
 ## Layout
 
-- `src/Segmenter.[hm]`: demux, track choice, segment index, init/media segment writer, ALAC fallback
+- `src/Segmenter.[hm]`: demux, track choice, segment index, init/media segment writer, ALAC fallback,
+  DRP stream (continuous TrueHD Atmos decode; `PLAYATMOS_DRP_DEBUG=1` logs each segment
+  request as Atmos or bed)
 - `src/HLSServer.[hm]`: minimal keep-alive HTTP server on 127.0.0.1
 - `src/Subtitles.[hm]`: subtitle reader/decoder and the overlay view
 - `src/main.m`: AppKit app (AVPlayerView, menus, drag and drop, output device and subtitle menus).

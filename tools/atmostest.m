@@ -87,6 +87,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     HLSServer *srv = [[HLSServer alloc] initWithSegmenter:s];
     if (![srv start:&err]) { fprintf(stderr, "server failed\n"); return 1; }
     AVPlayer *p = [AVPlayer playerWithURL:srv.playlistURL];
+    if (s.preferredForwardBuffer > 0) p.currentItem.preferredForwardBufferDuration = s.preferredForwardBuffer;
     p.audioOutputDeviceUniqueID = uid; p.volume = vol;
     NSDate *wait0 = [NSDate date];
     while (p.currentItem.status == AVPlayerItemStatusUnknown && -wait0.timeIntervalSinceNow < 10) [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];

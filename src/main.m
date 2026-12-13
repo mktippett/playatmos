@@ -452,6 +452,7 @@ static NSString *mediaInfoPath(void) {
     _seg = seg; _server = srv;
     _hint.hidden = YES;
     _player = [AVPlayer playerWithURL:srv.playlistURL];
+    if (_seg.preferredForwardBuffer > 0) _player.currentItem.preferredForwardBufferDuration = _seg.preferredForwardBuffer;
     _player.audioOutputDeviceUniqueID = _deviceUID;
     const char *vol = getenv("PLAYATMOS_VOLUME");   // test hook: quiet automated runs
     if (vol) _player.volume = (float)atof(vol);

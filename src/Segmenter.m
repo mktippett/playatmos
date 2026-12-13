@@ -7,6 +7,8 @@
 #include <libavutil/mastering_display_metadata.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
+#include <fcntl.h>
+#include <errno.h>
 
 // ---------------------------------------------------------------------------
 // Tunables
@@ -65,6 +67,266 @@ static const uint8_t *findBox(const uint8_t *p, size_t len, const char *type, si
 }
 
 // ---------------------------------------------------------------------------
+// Dolby Reference Player (optional, never bundled)
+//
+// DRP ships Dolby's TrueHD/Atmos decoder as GStreamer plugins plus its own
+// gst-launch-1.0.  Its binaries are x86_64, so it runs as a separate process
+// (under Rosetta), reading TrueHD on stdin and writing PCM on stdout.
+// PLAYATMOS_DRP=0 disables it; PLAYATMOS_DRP=<path to the .app> overrides the location.
+static NSString *drpResources(NSString *app) {
+    return [app stringByAppendingPathComponent:@"Contents/Frameworks/GStreamer.framework/Versions/1_16/Resources"];
+}
+
+static NSString *findDRP(void) {
+    const char *env = getenv("PLAYATMOS_DRP");
+    if (env && !strcmp(env, "0")) return nil;
+    NSMutableArray<NSString *> *cands = [NSMutableArray array];
+    if (env && env[0] && strcmp(env, "1")) [cands addObject:@(env)];
+    [cands addObjectsFromArray:@[@"/Applications/Dolby/Dolby Reference Player.app", @"/Applications/Dolby Reference Player.app",
+                                 [NSHomeDirectory() stringByAppendingPathComponent:@"Applications/Dolby/Dolby Reference Player.app"]]];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *app in cands) {
+        NSString *dec = [app stringByAppendingPathComponent:@"Contents/PlugIns/gst-plugins/libdlbtruehddec.dylib"];
+        if ([fm isExecutableFileAtPath:[drpResources(app) stringByAppendingPathComponent:@"bin/gst-launch-1.0"]] && [fm fileExistsAtPath:dec]) return app;
+    }
+    return nil;
+}
+
+static BOOL isAtmosTrueHD(const AVCodecParameters *p) {
+    return p->codec_id == AV_CODEC_ID_TRUEHD && p->profile == AV_PROFILE_TRUEHD_ATMOS;
+}
+
+// DRPStream: one continuous DRP decode of a file's TrueHD track.  DRP renders the
+// Atmos (16-channel) presentation only when decoding from the stream's first access
+// unit: it refuses every later major sync (tested: none of 1,124 in two minutes of
+// music), and splicing the stream's start onto a later point gives digital silence.
+// So one process decodes from the start, at ~27x real time, into a window of 7.1.4
+// PCM around the most recently requested position.  Requests the window can't serve
+// soon (a seek far ahead, or back past the window, which restarts the decode from
+// the start) get nil, and the caller serves the bed instead.
+static const int kFrameBytes = 36;                 // one 7.1.4 frame as 24-bit PCM
+static const int64_t kDrpAheadFrames = 40 * 48000;  // decode at most this far past the request
+// Keep this much before it: the latest request runs ~15 s ahead of the playhead, so
+// skips back of up to ~100 s stay in the window (a restart would mean minutes of bed
+// deep into a film).  Window ~160 s x 1.7 MB/s = ~280 MB.
+static const int64_t kDrpBehindFrames = 120 * 48000;
+static const int64_t kDrpCatchupFrames = 60 * 48000;// wait for the decoder (~2 s) when it is at most this far behind
+
+@interface DRPStream : NSObject
+- (instancetype)initWithApp:(NSString *)app path:(NSString *)path stream:(int)st firstFrame:(int64_t)p0;
+/// 24-bit 7.1.4 frames (FFmpeg order) for [n0, n1), n1 = INT64_MAX for "to the end".
+/// Waits up to `timeout` s for the decoder; nil when they aren't available.
+- (nullable NSData *)framesFrom:(int64_t)n0 to:(int64_t)n1 wait:(double)timeout;
+- (void)stop;
+/// The decoder ended without producing any audio (DRP or Rosetta unusable).
+@property (readonly) BOOL failed;
+@end
+
+@implementation DRPStream {
+    NSString *_app, *_path;
+    int _st;
+    int64_t _p0;            // position (in frames) of the stream's first access unit
+    NSCondition *_cv;       // guards everything below
+    unsigned _gen;          // decode generation; threads of an older one exit
+    NSTask *_task;
+    NSMutableData *_buf;    // frames [_bufStart, _decoded)
+    int64_t _bufStart, _decoded;
+    int64_t _want;          // start of the most recent request
+    BOOL _ended, _complete, _fedAll, _everOutput, _stopping;
+}
+
+- (instancetype)initWithApp:(NSString *)app path:(NSString *)path stream:(int)st firstFrame:(int64_t)p0 {
+    if ((self = [super init])) {
+        _app = app; _path = path; _st = st; _p0 = p0;
+        _cv = [NSCondition new];
+        _buf = [NSMutableData data];
+        [_cv lock]; [self launchLocked]; [_cv unlock];
+    }
+    return self;
+}
+
+- (BOOL)failed { [_cv lock]; BOOL f = _ended && !_everOutput; [_cv unlock]; return f; }
+
+- (void)stop {
+    [_cv lock];
+    _stopping = YES; _gen++;
+    if (_task.isRunning) [_task terminate];
+    _task = nil;
+    [_cv broadcast];
+    [_cv unlock];
+}
+
+// Start (or restart) decoding from the first access unit.  Called with _cv held.
+- (void)launchLocked {
+    if (_task.isRunning) [_task terminate];
+    unsigned gen = ++_gen;
+    _buf.length = 0; _bufStart = _decoded = _p0;
+    _ended = _complete = _fedAll = NO;
+    NSString *res = drpResources(_app);
+    NSString *cache = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"PlayAtmos"];
+    [NSFileManager.defaultManager createDirectoryAtPath:cache withIntermediateDirectories:YES attributes:nil error:nil];
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:[res stringByAppendingPathComponent:@"bin/gst-launch-1.0"]];
+    task.arguments = @[@"-q", @"fdsrc", @"fd=0", @"!", @"dlbtruehdparse", @"align-major-sync=false", @"!",
+                       @"dlbaudiodecbin", @"truehddec-presentation=16", @"out-ch-config=7.1.4", @"truehddec-drc-mode=disabled", @"!",
+                       @"audio/x-raw,format=S32LE,channels=12", @"!", @"fdsink", @"fd=1"];
+    // Only DRP's own GStreamer: plugins from the bundle, and a registry cache of our
+    // own (built on first use, which takes ~15 s once).
+    task.environment = @{ @"GST_PLUGIN_SYSTEM_PATH_1_0": [res stringByAppendingPathComponent:@"lib/gstreamer-1.0"],
+                          @"GST_PLUGIN_PATH_1_0": [_app stringByAppendingPathComponent:@"Contents/PlugIns/gst-plugins"],
+                          @"GST_PLUGIN_SCANNER": [res stringByAppendingPathComponent:@"libexec/gst-plugin-scanner"],
+                          @"GST_REGISTRY_1_0": [cache stringByAppendingPathComponent:@"drp_gst_registry.bin"] };
+    NSPipe *in = [NSPipe pipe], *out = [NSPipe pipe];
+    task.standardInput = in; task.standardOutput = out;
+    task.standardError = [NSFileHandle fileHandleWithNullDevice];
+    if (![task launchAndReturnError:nil]) { _ended = YES; [_cv broadcast]; return; }
+    _task = task;
+    NSFileHandle *wh = in.fileHandleForWriting, *rh = out.fileHandleForReading;
+    fcntl(wh.fileDescriptor, F_SETNOSIGPIPE, 1);   // DRP exiting early must not kill us with SIGPIPE
+    [NSThread detachNewThreadWithBlock:^{ [self feed:gen to:wh]; }];
+    [NSThread detachNewThreadWithBlock:^{ [self read:gen from:rh task:task]; }];
+}
+
+- (BOOL)current:(unsigned)gen { [_cv lock]; BOOL c = gen == _gen && !_stopping; [_cv unlock]; return c; }
+
+// Feeder: every packet of the TrueHD stream, in file order, from its first one.
+- (void)feed:(unsigned)gen to:(NSFileHandle *)wh {
+    AVFormatContext *f = NULL;
+    BOOL all = NO;
+    if (avformat_open_input(&f, _path.fileSystemRepresentation, NULL, NULL) >= 0 && avformat_find_stream_info(f, NULL) >= 0 && _st < (int)f->nb_streams) {
+        for (unsigned i = 0; i < f->nb_streams; i++) f->streams[i]->discard = (int)i == _st ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+        AVPacket *pk = av_packet_alloc();
+        int fd = wh.fileDescriptor, n = 0;
+        for (;;) {
+            if (av_read_frame(f, pk) < 0) { all = YES; break; }
+            BOOL ok = YES;
+            if (pk->stream_index == _st) {
+                const uint8_t *b = pk->data; size_t left = (size_t)pk->size;
+                while (left) {
+                    ssize_t w = write(fd, b, left);
+                    if (w < 0 && errno == EINTR) continue;
+                    if (w <= 0) { ok = NO; break; }
+                    b += w; left -= (size_t)w;
+                }
+            }
+            av_packet_unref(pk);
+            if (!ok || ((++n & 255) == 0 && ![self current:gen])) break;
+        }
+        av_packet_free(&pk);
+    }
+    if (f) avformat_close_input(&f);
+    [wh closeFile];
+    [_cv lock];
+    if (gen == _gen) _fedAll = all;
+    [_cv unlock];
+}
+
+// Reader: DRP's S32 frames (L R C LFE Ls Rs Lrs Rrs Ltf Rtf Ltr Rtr) become 24-bit
+// frames in FFmpeg's 7.1.4 order (FL FR FC LFE BL BR SL SR TFL TFR TBL TBR).
+- (void)read:(unsigned)gen from:(NSFileHandle *)rh task:(NSTask *)task {
+    static const int src[12] = { 0, 1, 2, 3, 6, 7, 4, 5, 8, 9, 10, 11 };
+    enum { kChunk = 2048 };
+    uint8_t *in = malloc(48 * kChunk), *conv = malloc(kFrameBytes * kChunk);
+    size_t have = 0;
+    int fd = rh.fileDescriptor;
+    for (;;) {
+        ssize_t n = read(fd, in + have, 48 * kChunk - have);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        have += (size_t)n;
+        size_t frames = have / 48;
+        if (!frames) continue;
+        [_cv lock];
+        BOOL skip = gen == _gen && _decoded + (int64_t)frames <= _want - kDrpBehindFrames;
+        [_cv unlock];
+        const int32_t *s = (const int32_t *)in; uint8_t *d = conv;
+        if (!skip)   // a chunk wholly before the window is dropped unconverted
+            for (size_t j = 0; j < frames; j++, s += 12)
+                for (int c = 0; c < 12; c++) {
+                    uint32_t v = (uint32_t)s[src[c]];
+                    *d++ = (uint8_t)(v >> 8); *d++ = (uint8_t)(v >> 16); *d++ = (uint8_t)(v >> 24);
+                }
+        if (![self deliver:skip ? NULL : conv frames:(int64_t)frames gen:gen]) break;
+        memmove(in, in + frames * 48, have - frames * 48);
+        have -= frames * 48;
+    }
+    free(in); free(conv);
+    [rh closeFile];
+    if (task.isRunning && ![self current:gen]) [task terminate];
+    [task waitUntilExit];
+    [_cv lock];
+    if (gen == _gen) {
+        _ended = YES;
+        _complete = _fedAll && task.terminationStatus == 0;
+        [_cv broadcast];
+    }
+    [_cv unlock];
+}
+
+- (BOOL)deliver:(const uint8_t *)conv frames:(int64_t)n gen:(unsigned)gen {
+    [_cv lock];
+    // Back-pressure: stop reading (DRP then blocks) once far enough past the request.
+    while (gen == _gen && !_stopping && _decoded >= _want + kDrpAheadFrames) [_cv wait];
+    if (gen != _gen || _stopping) { [_cv unlock]; return NO; }
+    int64_t keepFrom = _want - kDrpBehindFrames;
+    int64_t first = MAX(_decoded, keepFrom);
+    if (first >= _decoded + n || !conv) {      // all before the window: skip ahead
+        _buf.length = 0; _bufStart = _decoded + n;
+    } else {
+        // The buffer must stay contiguous: if the window now starts inside this chunk,
+        // everything older is out of it anyway.
+        if (_buf.length == 0 || first > _decoded) { _buf.length = 0; _bufStart = first; }
+        [_buf appendBytes:conv + (first - _decoded) * kFrameBytes length:(NSUInteger)((_decoded + n - first) * kFrameBytes)];
+    }
+    _decoded += n;
+    _everOutput = YES;
+    // Drop what fell out of the window, in large steps (each one moves the buffer).
+    if (_bufStart < keepFrom - 10 * 48000) {
+        int64_t drop = MIN(keepFrom - _bufStart, _decoded - _bufStart);
+        [_buf replaceBytesInRange:NSMakeRange(0, (NSUInteger)(drop * kFrameBytes)) withBytes:NULL length:0];
+        _bufStart += drop;
+    }
+    [_cv broadcast];
+    [_cv unlock];
+    return YES;
+}
+
+- (NSData *)framesFrom:(int64_t)n0 to:(int64_t)n1 wait:(double)timeout {
+    [_cv lock];
+    NSData *res = nil;
+    if (_stopping) { [_cv unlock]; return nil; }
+    _want = n0;
+    [_cv broadcast];   // the reader may skip ahead or resume
+    // Before the stream's first frame counts as the window's start (silence there).
+    int64_t lo = _bufStart == _p0 ? MIN(n0, _p0) : _bufStart;
+    if (n0 < lo && !(_ended && !_everOutput)) {
+        // Before the window: decoding has to start over from the beginning.
+        [self launchLocked];
+        _want = n0;
+        [_cv unlock];
+        return nil;
+    }
+    BOOL toEnd = n1 == INT64_MAX;
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+    // Wait only if the decoder is close; far behind (after a seek) the bed plays meanwhile.
+    if (n0 - _decoded <= kDrpCatchupFrames)
+        while (!_stopping && !_ended && (toEnd || _decoded < n1) && [_cv waitUntilDate:deadline]) ;
+    int64_t end = toEnd ? (_complete ? _decoded : INT64_MAX) : n1;
+    if (getenv("PLAYATMOS_DRP_DEBUG"))
+        fprintf(stderr, "[drp] request %.1f s: decoder at %.1f s, window from %.1f s -> %s\n", n0 / 48000.0, _decoded / 48000.0,
+                _bufStart / 48000.0, (end != INT64_MAX && _decoded >= end && n0 >= lo) ? "atmos" : "bed");
+    if (!_stopping && end != INT64_MAX && _decoded >= end && n0 >= lo && end > n0) {
+        NSMutableData *d = [NSMutableData dataWithLength:(NSUInteger)((MIN(end, _bufStart) > n0 ? MIN(end, _bufStart) - n0 : 0) * kFrameBytes)];
+        int64_t from = MAX(n0, _bufStart);
+        if (end > from) [d appendData:[_buf subdataWithRange:NSMakeRange((NSUInteger)((from - _bufStart) * kFrameBytes), (NSUInteger)((end - from) * kFrameBytes))]];
+        res = d;
+    }
+    [_cv unlock];
+    return res;
+}
+@end
+
+// ---------------------------------------------------------------------------
 typedef struct {
     int st;              // input stream index (-1 if absent)
     AVRational tb;       // input time base
@@ -93,6 +355,13 @@ typedef struct {
     AVCodecContext *_dec;
     AVChannelLayout _outLayout;
     int _outRate;
+    // TrueHD Atmos with the Dolby Reference Player installed: its decoder renders the
+    // objects to 7.1.4, carried to AVPlayer as 12-channel 24-bit PCM ('ipcm').
+    BOOL _drp;
+    NSString *_drpApp;
+    DRPStream *_drpStream;
+    BOOL _servedBed;      // the last transcoded segment fell back to the bed (not cached)
+    BOOL _initializing;   // building the init segment
     // Leading-gap filler for passthrough E-AC-3/AC-3 whose audio starts after the
     // video: AVPlayer will not start until every track has data, so it would skip
     // the opening.  Silent frames (one encoded frame, repeated) cover the gap.
@@ -162,6 +431,7 @@ static int audioScore(const AVStream *s) {
 }
 
 - (void)dealloc {
+    [_drpStream stop];
     if (_vdec) avcodec_free_context(&_vdec);
     if (_sws) sws_freeContext(_sws);
     if (_silence) av_packet_free(&_silence);
@@ -240,14 +510,16 @@ static int audioScore(const AVStream *s) {
             _audioSummary = [NSString stringWithFormat:@"%s%s%s %d ch, passthrough", avcodec_get_name(p->codec_id),
                              prof ? " " : "", prof ? prof : "", p->ch_layout.nb_channels];
         } else {
+            BOOL thdAtmos = isAtmosTrueHD(p);
+            if (thdAtmos && p->sample_rate == 48000 && (_drpApp = findDRP())) _drp = YES;
             NSString *e = [self setupTranscode];
             if (e) return e;
-            BOOL thdAtmos = p->codec_id == AV_CODEC_ID_TRUEHD && p->profile == AV_PROFILE_TRUEHD_ATMOS;
-            _audioSummary = [NSString stringWithFormat:@"%s%s%s %d ch → ALAC %d ch (lossless re-encode)%s", avcodec_get_name(p->codec_id),
-                             prof ? " " : "", prof ? prof : "", p->ch_layout.nb_channels, _outLayout.nb_channels,
-                             ""];
-            // Non-ASCII text must go through NSString, not %s (which assumes MacRoman).
-            if (thdAtmos) _audioSummary = [_audioSummary stringByAppendingString:@" — TrueHD Atmos objects NOT rendered, bed only"];
+            [self describeTranscode];
+            if (_drp) {
+                int64_t st0 = st->start_time != AV_NOPTS_VALUE ? st->start_time : 0;
+                _drpStream = [[DRPStream alloc] initWithApp:_drpApp path:_path stream:_a.st
+                                                 firstFrame:av_rescale_q(st0, _a.tb, (AVRational){1, p->sample_rate})];
+            }
         }
     } else {
         NSMutableArray *names = [NSMutableArray array];
@@ -415,7 +687,8 @@ static NSString *hms(double s) {
     av_channel_layout_describe(&p->ch_layout, lay, sizeof lay);
     _audioBrief = _atmosPassthrough ? [NSString stringWithFormat:@"Dolby Atmos · E-AC-3 JOC, %s bed", lay]
                                     : [NSString stringWithFormat:@"%@ %s", codecBrief(p->codec_id), lay];
-    if (_transcode && p->codec_id == AV_CODEC_ID_TRUEHD && p->profile == AV_PROFILE_TRUEHD_ATMOS)
+    if (_drp) _audioBrief = [NSString stringWithFormat:@"Dolby Atmos · TrueHD, rendered to 7.1.4 by the Dolby Reference Player"];
+    else if (_transcode && isAtmosTrueHD(p))
         _audioBrief = [_audioBrief stringByAppendingString:@" · Atmos bed only"];
 }
 
@@ -605,6 +878,8 @@ static NSString *hms(double s) {
 }
 
 - (NSUInteger)segmentCount { return _nseg; }
+- (BOOL)drpRendering { return _drp; }
+- (double)preferredForwardBuffer { return _drp ? 15 : 0; }
 - (NSString *)playlist { return _playlist; }
 - (NSData *)initializationSegment { return _init; }
 
@@ -637,12 +912,21 @@ static int64_t pktTime(const AVPacket *p) { return p->pts != AV_NOPTS_VALUE ? p-
     int vExtra = 0;
     BOOL tagNext = NO;   // the next pushed video packet starts the following segment
     BOOL aDone = _a.st < 0;
+    BOOL aIn = NO;   // the last timestamped audio packet fell inside the window
     AVPacket *pk = av_packet_alloc();
     for (;;) {
         if (vState == 2 && aDone) break;
         if (av_read_frame(_fmt, pk) < 0) { if (eof) *eof = YES; break; }
         int64_t t = pktTime(pk);
-        if (t == AV_NOPTS_VALUE) { av_packet_unref(pk); continue; }
+        if (t == AV_NOPTS_VALUE) {
+            // Laced Matroska frames (mkvmerge TrueHD: ~20 access units per block) carry
+            // a timestamp on the first frame only.  Decoded audio needs every frame, and
+            // takes its timing from the decoder, so keep the rest of a lace that started
+            // inside the window.
+            if (pk->stream_index == _a.st && !aDone && aIn && _transcode) pl_push(al, av_packet_clone(pk));
+            av_packet_unref(pk);
+            continue;
+        }
         if (pk->stream_index == _v.st && vState != 2) {
             int64_t us = av_rescale_q(t, _v.tb, AV_TIME_BASE_Q);
             BOOL key = [self isRandomAccess:pk];
@@ -662,6 +946,7 @@ static int64_t pktTime(const AVPacket *p) { return p->pts != AV_NOPTS_VALUE ? p-
             }
         } else if (pk->stream_index == _a.st && !aDone) {
             int64_t us = av_rescale_q(t, _a.tb, AV_TIME_BASE_Q);
+            aIn = us >= a0 && us < a1;
             if (us >= a1) { *aNext = t; aDone = YES; }
             else if (us >= a0) pl_push(al, av_packet_clone(pk));
         }
@@ -693,23 +978,43 @@ static int64_t pktTime(const AVPacket *p) { return p->pts != AV_NOPTS_VALUE ? p-
     AVCodecParameters *p = _fmt->streams[_a.st]->codecpar;
     const AVCodec *dc = avcodec_find_decoder(p->codec_id);
     if (!dc) return @"No decoder for the audio track.";
+    if (_dec) avcodec_free_context(&_dec);
     _dec = avcodec_alloc_context3(dc);
     avcodec_parameters_to_context(_dec, p);
     _dec->pkt_timebase = _a.tb;
     if (avcodec_open2(_dec, dc, NULL) < 0) return @"Could not open the audio decoder.";
     _outRate = p->sample_rate;
+    av_channel_layout_uninit(&_outLayout);
     // Stereo/mono stay as they are; anything else becomes 5.1 (7.1 rears folded
     // into the side surrounds).  ALAC's 8-channel layout is "7.1 wide" (front
-    // Lc/Rc), so true 7.1 cannot be carried.
-    if (p->ch_layout.nb_channels <= 2) av_channel_layout_default(&_outLayout, p->ch_layout.nb_channels);
+    // Lc/Rc), so true 7.1 cannot be carried.  The DRP path outputs 7.1.4.
+    if (_drp) _outLayout = (AVChannelLayout)AV_CHANNEL_LAYOUT_7POINT1POINT4_BACK;
+    else if (p->ch_layout.nb_channels <= 2) av_channel_layout_default(&_outLayout, p->ch_layout.nb_channels);
     else _outLayout = (AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1_BACK;
     return nil;
+}
+
+- (void)describeTranscode {
+    AVCodecParameters *p = _fmt->streams[_a.st]->codecpar;
+    const char *prof = avcodec_profile_name(p->codec_id, p->profile);
+    if (_drp) {
+        _audioSummary = [NSString stringWithFormat:@"%s%s%s %d ch bed → 7.1.4 PCM (Atmos objects rendered by the Dolby Reference Player, "
+                                                    "decoding from the start; after a jump ahead the 7.1 bed plays until it catches up)",
+                         avcodec_get_name(p->codec_id), prof ? " " : "", prof ? prof : "", p->ch_layout.nb_channels];
+        return;
+    }
+    _audioSummary = [NSString stringWithFormat:@"%s%s%s %d ch → ALAC %d ch (lossless re-encode)", avcodec_get_name(p->codec_id),
+                     prof ? " " : "", prof ? prof : "", p->ch_layout.nb_channels, _outLayout.nb_channels];
+    // Non-ASCII text must go through NSString, not %s (which assumes MacRoman).
+    if (isAtmosTrueHD(p)) _audioSummary = [_audioSummary stringByAppendingString:@" — TrueHD Atmos objects NOT rendered, bed only"];
 }
 
 // Explicit downmix matrix (out x in) for the fallback path.  Same-named channels
 // pass through at unity (no normalisation, no LFE bleed, unlike swr's default);
 // side + rear surrounds fold into the 5.1 surrounds at -3 dB each; a 6.1 back
 // centre feeds both surrounds at -3 dB; front-wide channels fold into L/R.
+// Outputs with both side and rear surrounds (the 7.1.4 bed stand-in) take each
+// directly, and a back centre feeds the rears at -3 dB.
 static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, double *m) {
     const double h = M_SQRT1_2;
     int ni = in->nb_channels, no = out->nb_channels;
@@ -720,7 +1025,8 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
         // Direct match first.
         int di = av_channel_layout_index_from_channel(in, oc);
         // Surround output: gather side/rear inputs.
-        if (oc == AV_CHAN_BACK_LEFT || oc == AV_CHAN_BACK_RIGHT) {
+        BOOL outHasSides = av_channel_layout_index_from_channel(out, AV_CHAN_SIDE_LEFT) >= 0;
+        if ((oc == AV_CHAN_BACK_LEFT || oc == AV_CHAN_BACK_RIGHT) && !outHasSides) {
             BOOL left = oc == AV_CHAN_BACK_LEFT;
             int side = av_channel_layout_index_from_channel(in, left ? AV_CHAN_SIDE_LEFT : AV_CHAN_SIDE_RIGHT);
             int back = av_channel_layout_index_from_channel(in, left ? AV_CHAN_BACK_LEFT : AV_CHAN_BACK_RIGHT);
@@ -732,6 +1038,10 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
             continue;
         }
         if (di >= 0) row[di] = 1;
+        if (oc == AV_CHAN_BACK_LEFT || oc == AV_CHAN_BACK_RIGHT) {
+            int bc = av_channel_layout_index_from_channel(in, AV_CHAN_BACK_CENTER);
+            if (bc >= 0) row[bc] = h;
+        }
         if (oc == AV_CHAN_FRONT_LEFT || oc == AV_CHAN_FRONT_RIGHT) {
             int wide = av_channel_layout_index_from_channel(in, oc == AV_CHAN_FRONT_LEFT ? AV_CHAN_FRONT_LEFT_OF_CENTER : AV_CHAN_FRONT_RIGHT_OF_CENTER);
             if (wide >= 0) row[wide] = h;
@@ -742,15 +1052,58 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
 }
 
 - (AVCodecContext *)newEncoder {
-    const AVCodec *ec = avcodec_find_encoder(AV_CODEC_ID_ALAC);
+    // DRP path: the "encoder" only supplies codec parameters for the init segment
+    // (24-bit PCM -> 'ipcm' with a 'chnl' layout); segments are written directly.
+    const AVCodec *ec = avcodec_find_encoder(_drp ? AV_CODEC_ID_PCM_S24LE : AV_CODEC_ID_ALAC);
     AVCodecContext *e = avcodec_alloc_context3(ec);
     e->sample_rate = _outRate;
-    e->sample_fmt = AV_SAMPLE_FMT_S32P;
+    e->sample_fmt = _drp ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S32P;
     e->bits_per_raw_sample = 24;
     av_channel_layout_copy(&e->ch_layout, &_outLayout);
     e->time_base = (AVRational){1, _outRate};
     if (avcodec_open2(e, ec, NULL) < 0) avcodec_free_context(&e);
     return e;
+}
+
+// Sample position (1/sr) of every packet of a TrueHD/MLP list, or NULL for other
+// codecs.  Each packet is one access unit (AU), on a grid anchored at the stream
+// start.  Only the first AU of a Matroska lace has a timestamp, and it is rounded
+// to 1 ms, which is more than half an AU (0.83 ms at 48 kHz): rounding each one to
+// the grid picks a neighbouring AU now and then, so segments would disagree.
+// Instead AUs are counted from the first timestamped one, and the AU index of
+// that one is fitted to all lace timestamps of the run (mean of the residuals,
+// ~60 laces per segment), which is exact.  A timestamp more than 2 AUs off the
+// fit is a real discontinuity and starts a new run.  Caller frees.
+- (int64_t *)accessUnitPositions:(PktList *)raw rate:(int64_t)sr {
+    AVCodecParameters *cp = _fmt->streams[_a.st]->codecpar;
+    if (cp->codec_id != AV_CODEC_ID_TRUEHD && cp->codec_id != AV_CODEC_ID_MLP) return NULL;
+    int au = cp->frame_size > 0 ? cp->frame_size : 40;
+    int64_t st0 = _fmt->streams[_a.st]->start_time;
+    if (st0 == AV_NOPTS_VALUE) st0 = 0;
+    AVRational str = (AVRational){1, (int)sr};
+    int64_t base = av_rescale_q(st0, _a.tb, str);
+    int64_t *pos = malloc(sizeof(int64_t) * (raw->n + 1));
+    for (int i = 0; i < raw->n; i++) pos[i] = AV_NOPTS_VALUE;
+    int i = 0;
+    while (i < raw->n) {
+        while (i < raw->n && pktTime(raw->p[i]) == AV_NOPTS_VALUE) i++;   // run starts at a timestamp
+        if (i >= raw->n) break;
+        int start = i, end = i;
+        double sum = 0; int nts = 0;   // residuals: timestamp in AUs minus AU count within the run
+        for (int j = i, c = 0; j < raw->n; j++, c++) {
+            int64_t t = pktTime(raw->p[j]);
+            if (t != AV_NOPTS_VALUE) {
+                double r = av_rescale_q(t - st0, _a.tb, str) / (double)au - c;
+                if (nts && fabs(r - sum / nts) > 2) break;   // discontinuity: next run
+                sum += r; nts++;
+            }
+            end = j + 1;
+        }
+        int64_t n0 = llround(sum / nts);
+        for (int j = start; j < end; j++) pos[j] = base + (n0 + (j - start)) * au;
+        i = end;
+    }
+    return pos;
 }
 
 // Decode `raw` and keep exactly the samples [ceil(s0*sr), ceil(s1*sr)) of segment k,
@@ -760,6 +1113,15 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
     int64_t n0 = av_rescale_rnd(_starts[k], sr, AV_TIME_BASE, AV_ROUND_UP);
     int64_t n1 = k + 1 < _nseg ? av_rescale_rnd(_starts[k + 1], sr, AV_TIME_BASE, AV_ROUND_UP) : INT64_MAX;
     *firstSample = n0;
+    _servedBed = NO;
+    if (_drp) {
+        // Atmos from the continuous DRP decode when it has (or soon will have) these
+        // frames; otherwise the lossless bed below, in the same 12-channel format.
+        // The first request (init segment) may wait for DRP's one-time plugin scan.
+        NSData *f = [_drpStream framesFrom:n0 to:n1 wait:_initializing ? 40 : 8];
+        if (f) { pushPCM24(out, f.bytes, (int64_t)f.length / kFrameBytes, n0); return; }
+        _servedBed = YES;
+    }
     const int nch = _outLayout.nb_channels;
     // Channels go to the ALAC encoder in FFmpeg's native 5.1 order (FL FR FC LFE BL BR);
     // the encoder and Apple's decoder handle ALAC's own ordering.  (Verified against
@@ -781,12 +1143,17 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
     BOOL done = NO;
     avcodec_flush_buffers(_dec);
     AVFrame *fr = av_frame_alloc();
-    int32_t *tmp[8] = {0}; int tmpCap = 0;
+    int32_t *tmp[16] = {0}; int tmpCap = 0;
+    // TrueHD/MLP: one frame per packet once the decoder has synced, so the first
+    // frame's position is that of the packet just sent (the decoder's own timestamp
+    // is a guess when that packet is inside a lace).
+    int64_t *auPos = [self accessUnitPositions:raw rate:sr];
     for (int i = 0; i <= raw->n && !done; i++) {
         if (i < raw->n) { if (avcodec_send_packet(_dec, raw->p[i]) < 0) continue; }
         else if (eof) avcodec_send_packet(_dec, NULL);
         else break;
         while (!done && avcodec_receive_frame(_dec, fr) >= 0) {
+            if (pos == AV_NOPTS_VALUE && auPos && i < raw->n && auPos[i] != AV_NOPTS_VALUE) pos = auPos[i];
             if (pos == AV_NOPTS_VALUE) {
                 int64_t t = fr->best_effort_timestamp;
                 if (t == AV_NOPTS_VALUE) { av_frame_unref(fr); continue; }
@@ -817,9 +1184,24 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
             av_frame_unref(fr);
         }
     }
-    for (int c = 0; c < 8; c++) free(tmp[c]);
+    for (int c = 0; c < 16; c++) free(tmp[c]);
+    free(auPos);
     swr_free(&swr);
 
+    if (_drp) {   // bed for the 7.1.4 PCM track: interleave as 24-bit, heights silent
+        NSMutableData *fb = [NSMutableData dataWithLength:have * kFrameBytes];
+        uint8_t *d = fb.mutableBytes;
+        for (size_t j = 0; j < have; j++)
+            for (int c = 0; c < nch; c++) {
+                uint32_t v = (uint32_t)pcm[c][j];
+                *d++ = (uint8_t)(v >> 8); *d++ = (uint8_t)(v >> 16); *d++ = (uint8_t)(v >> 24);
+            }
+        pushPCM24(out, fb.bytes, (int64_t)have, n0);
+        av_frame_free(&fr);
+        for (int c = 0; c < nch; c++) free(pcm[c]);
+        free(pcm);
+        return;
+    }
     AVCodecContext *enc = [self newEncoder];
     AVPacket *pk = av_packet_alloc();
     for (size_t off = 0; enc && off <= have; ) {
@@ -846,6 +1228,22 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
     if (enc) avcodec_free_context(&enc);
     for (int c = 0; c < nch; c++) free(pcm[c]);
     free(pcm);
+}
+
+// 24-bit 7.1.4 frames (kFrameBytes each) -> PCM packets starting at sample n0,
+// pts in samples (1/sr) as in the ALAC path.
+static const int kPcmPacketSamples = 1024;
+static void pushPCM24(PktList *out, const uint8_t *frames, int64_t n, int64_t n0) {
+    for (int64_t q = 0; q < n; q += kPcmPacketSamples) {
+        int m = (int)MIN((int64_t)kPcmPacketSamples, n - q);
+        AVPacket *pk = av_packet_alloc();
+        if (av_new_packet(pk, m * kFrameBytes) < 0) { av_packet_free(&pk); return; }
+        memcpy(pk->data, frames + q * kFrameBytes, (size_t)m * kFrameBytes);
+        pk->pts = pk->dts = n0 + q;
+        pk->duration = m;
+        pk->flags |= AV_PKT_FLAG_KEY;
+        pl_push(out, pk);
+    }
 }
 
 // --- Video conversion fallback -------------------------------------------------
@@ -1190,6 +1588,13 @@ static BOOL patchDec3(NSMutableData *buf, NSUInteger o, NSUInteger end) {
 }
 
 - (BOOL)buildInit {
+    _initializing = YES;
+    BOOL ok = [self buildInitSegment];
+    _initializing = NO;
+    return ok;
+}
+
+- (BOOL)buildInitSegment {
     PktList vl = {0}, al = {0}; int64_t vn, an; BOOL eof;
     [self collect:0 video:&vl audio:&al vNext:&vn aNext:&an eof:&eof];
     // The muxer must see audio packets to build dec3/esds.  If the audio starts
@@ -1212,6 +1617,18 @@ static BOOL patchDec3(NSMutableData *buf, NSUInteger o, NSUInteger end) {
         PktList enc0 = {0}; int64_t first;
         [self transcodeSegment:0 raw:&al eof:eof out:&enc0 firstSample:&first];
         pl_free(&al); al = enc0;
+        if (_drp && _drpStream.failed) {
+            [_drpStream stop]; _drpStream = nil;
+            // DRP is installed but did not decode (e.g. Rosetta missing): play the bed.
+            pl_free(&vl); pl_free(&al);
+            if (vpar) avcodec_parameters_free(&vpar);
+            _drp = NO;
+            if ([self setupTranscode]) return NO;
+            [self describeTranscode];
+            _audioSummary = [_audioSummary stringByAppendingString:@" (Dolby Reference Player found but failed to decode)"];
+            [self readTags];   // audioBrief
+            return [self buildInitSegment];
+        }
         enc = [self newEncoder];
         if (!enc) return NO;
     }
@@ -1313,6 +1730,7 @@ static BOOL patchDec3(NSMutableData *buf, NSUInteger o, NSUInteger end) {
     if (cached) return cached;
 
     NSData *result;
+    BOOL bed = NO;
     @synchronized (self) {
         PktList vl = {0}, al = {0}; int64_t vn, an; BOOL eof;
         [self collect:k video:&vl audio:&al vNext:&vn aNext:&an eof:&eof];
@@ -1325,6 +1743,7 @@ static BOOL patchDec3(NSMutableData *buf, NSUInteger o, NSUInteger end) {
             PktList enc = {0}; int64_t first;
             [self transcodeSegment:k raw:&al eof:eof out:&enc firstSample:&first];
             pl_free(&al); al = enc;
+            bed = _servedBed;
         }
         Timing vt = [self timingFor:&_v packets:&vl next:vn video:YES];
         Timing at = [self timingFor:&_a packets:&al next:an video:NO];
@@ -1369,7 +1788,7 @@ static BOOL patchDec3(NSMutableData *buf, NSUInteger o, NSUInteger end) {
         pl_free(&vl); pl_free(&al);
         result = w->d;
     }
-    [_cache setObject:result forKey:@(k)];
+    if (!bed) [_cache setObject:result forKey:@(k)];   // bed stand-ins are retried later
     return result;
 }
 
