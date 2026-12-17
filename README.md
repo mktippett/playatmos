@@ -110,16 +110,28 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
 
 ## Converting TrueHD Atmos discs to 7.1.4 files
 
-`tools/atmos2wav.sh [-a N] <file.mkv> <outdir>` turns a TrueHD Atmos rip (e.g. a music
-Blu-ray ripped to MKV with chapters) into 7.1.4 files without the app: it pipes the TrueHD
-track through DRP (see above; macOS only) in one continuous decode and writes
-`<name>.7.1.4.wv` (lossless WavPack, 24-bit, 7.1.4), a `<name>.7.1.4.cue` sheet with one
-track per chapter (cue times are rounded to 1/75 s), and `NN.wav` per chapter (24-bit PCM,
-cut sample-exactly at the chapter starts). Chapter times are taken relative to the audio
-stream's first sample, which in Blu-ray rips often starts a few frames after zero. The
-DRP output is level-unchanged (no DRC) and reordered to WAV's 7.1.4 channel order (rears
-before sides). An existing `.wv` is reused, so the splitting step alone also runs on Linux.
-A one-hour disc takes about three minutes on an Apple-silicon Mac.
+`tools/atmos2wav.sh [-a N] [-m album.txt] [-w] <file.mkv> <outdir>` turns a TrueHD Atmos
+rip (e.g. a music Blu-ray ripped to MKV with chapters) into 7.1.4 files without the app: it
+pipes the TrueHD track through DRP (see above; macOS only) in one continuous decode and
+writes `<name>.7.1.4.wv` (lossless WavPack, 24-bit, 7.1.4) and a `<name>.7.1.4.cue` sheet
+with one track per chapter (cue times are rounded to 1/75 s); `-w` also cuts one WAV per
+chapter (24-bit PCM, sample-exact at the chapter starts). Chapter times are taken relative
+to the audio stream's first sample, which in Blu-ray rips often starts a few frames after
+zero. The DRP output is level-unchanged (no DRC) and reordered to WAV's 7.1.4 channel order
+(rears before sides). Each run checks the `.wv` (its length against the MKV's; height
+channels not silent). An existing `.wv` is reused, so the cue/splitting step alone also
+runs on Linux. A one-hour disc takes about three minutes on an Apple-silicon Mac.
+
+With `-m album.txt` (artist, album, year, extra tags and one title per chapter) `<outdir>`
+is a library root: the files go into `<outdir>/<Artist - Album (Year)>/`, named
+`Artist - Album`, with the cue sheet and WavPack (APEv2) tags filled in, and `album.txt` and
+a `Cover.jpg` from next to it copied along. `tools/mbalbum.sh <release> <dir> [file.mkv]`
+drafts that `album.txt` and `Cover.jpg` from a MusicBrainz release (curl + jq; the cover
+from the Cover Art Archive) and, given the MKV, lists track lengths against chapter lengths
+to catch a wrong release. Check the draft by hand (year, spelling) before converting:
+
+    tools/mbalbum.sh <release-id-or-url> drafts/<album> <file.mkv>
+    tools/atmos2wav.sh -m drafts/<album>/album.txt <file.mkv> <library-root>
 
 ## Subtitles
 
@@ -253,7 +265,8 @@ per-channel RMS:
   extra warnings), `sanitize` and `fuzz` (ASan/UBSan on test files and corrupted copies),
   `library <dir>` (sanitizer check over a media folder), `tsan` (Thread Sanitizer build of
   the app driven by `PLAYATMOS_STRESS`)
-- `tools/atmos2wav.sh`: TrueHD Atmos MKV → 7.1.4 WavPack + cue sheet + per-chapter WAVs via DRP
+- `tools/atmos2wav.sh`: TrueHD Atmos MKV → 7.1.4 WavPack + cue sheet (+ per-chapter WAVs) via DRP
+- `tools/mbalbum.sh`: drafts atmos2wav's album metadata and cover from MusicBrainz
 - `tools/makeicon.m`: draws the app icon; `build.sh` turns it into `AppIcon.icns`
 - `probe/`: the investigation programs behind the table above
 

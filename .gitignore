@@ -35,3 +35,6 @@ __pycache__/
 .env
 .env.*
 .DS_Store
+
+# Scratch output (atmos2wav runs etc.)
+tmp/
