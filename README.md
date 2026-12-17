@@ -122,6 +122,18 @@ zero. The DRP output is level-unchanged (no DRC) and reordered to WAV's 7.1.4 ch
 channels not silent). An existing `.wv` is reused, so the cue/splitting step alone also
 runs on Linux. A one-hour disc takes about three minutes on an Apple-silicon Mac.
 
+Channel order: the files use the WAV standard order FL FR FC LFE BL BR SL SR TFL TFR TBL TBR
+with a matching speaker mask (0x2D63F) in the WAV and WavPack headers; the mask fixes the
+order by speaker bit, so the back pair always precedes the side pair. Film-order tools and
+devices (L R C LFE Ls Rs Lrs Rrs …) put the sides first. Players differ in how they map
+the mask: Apple Music and AVPlayer follow the output device's speaker layout from Audio MIDI
+Setup, while Audirvana reads the mask's back pair as its side surrounds, so with a device
+labeled in film order sides and backs come out swapped. In Audirvana that is fixed in the
+output device's Audio Channels Layout by labeling outputs 5/6 as Left/Right Rear Surround and
+7/8 as Left/Right Surround (side), i.e. swapped relative to the device. Check any player with
+a channel-ID file before trusting it; `CAP_SERIES=1 build/capture 120` shows which Loopback
+output each test tone reaches.
+
 With `-m album.txt` (artist, album, year, extra tags and one title per chapter) `<outdir>`
 is a library root: the files go into `<outdir>/<Artist - Album (Year)>/`, named
 `Artist - Album`, with the cue sheet and WavPack (APEv2) tags filled in, and `album.txt` and
