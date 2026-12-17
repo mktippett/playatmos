@@ -39,7 +39,7 @@ out="$dir/album.txt"
 if [ -e "$out" ] && [ -z "$force" ]; then die "$out exists (-f overwrites it)"; fi
 
 ua="playatmos-mbalbum/1.0"
-json=$(curl -fsS -A "$ua" "https://musicbrainz.org/ws/2/release/$id?inc=recordings+artist-credits+release-groups+labels&fmt=json") ||
+json=$(curl -fsS --retry 3 --retry-delay 2 -A "$ua" "https://musicbrainz.org/ws/2/release/$id?inc=recordings+artist-credits+release-groups+labels&fmt=json") ||
     die "MusicBrainz lookup failed for release $id"
 
 mkdir -p "$dir"
@@ -65,7 +65,7 @@ cover="$dir/Cover.jpg"
 if [ -e "$cover" ]; then
     echo "mbalbum: keeping existing $cover"
 elif [ "$(jq -r '."cover-art-archive".front' <<<"$json")" = true ]; then
-    if curl -fsSL -A "$ua" -o "$cover.part" "https://coverartarchive.org/release/$id/front"; then
+    if curl -fsSL --retry 3 --retry-delay 2 -A "$ua" -o "$cover.part" "https://coverartarchive.org/release/$id/front"; then
         mv "$cover.part" "$cover"
         size=$(sips -g pixelWidth -g pixelHeight "$cover" 2>/dev/null | awk '/pixel/ { printf "%s%s", s, $2; s = "x" }' || true)
         echo "mbalbum: wrote $cover${size:+ ($size)}"
