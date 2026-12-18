@@ -168,7 +168,13 @@ fi
 # --- check the decode ----------------------------------------------------------------------
 # Length: DRP stopping early would leave a short file.  Heights: a bed-only render has silent
 # top channels (TFL TFR TBL TBR; a quiet passage can trip this too, so it only warns).
+# The audio may end before the video, so the MKV's end is the audio stream's last timestamp
+# (looked for in the last minute; the container's duration if there is none).
 dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$in")
+aend=$(ffprobe -v error -select_streams "a:$astream" -show_entries packet=pts_time -of csv=p=0 \
+       -read_intervals "$(awk -v d="$dur" 'BEGIN { print (d > 60 ? d - 60 : 0) }')%" "$in" |
+       awk -F, '$1 + 0 > m { m = $1 + 0 } END { if (m) printf "%.3f", m }')
+dur=${aend:-$dur}
 wdur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$wv")
 awk -v a="$dur" -v s="$astart" -v w="$wdur" 'BEGIN { exit !((a - s) - w > 1 || w - (a - s) > 1) }' &&
     die "$wv lasts $wdur s, the MKV's audio $(awk -v a="$dur" -v s="$astart" 'BEGIN { print a - s }') s: incomplete decode? (delete it to decode again)"
