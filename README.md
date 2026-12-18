@@ -145,6 +145,30 @@ to catch a wrong release. Check the draft by hand (year, spelling) before conver
     tools/mbalbum.sh <release-id-or-url> drafts/<album> <file.mkv>
     tools/atmos2wav.sh -m drafts/<album>/album.txt <file.mkv> <library-root>
 
+## Converting ADM BWF downloads to 7.1.4 files
+
+Some labels sell Dolby Atmos albums as ADM BWF masters (one `.wav` per track, beds plus
+objects with metadata). Rendering those to speakers normally takes the Dolby Atmos Renderer,
+which re-renders one file at a time from its GUI (no command line or batch mode). Many music
+masters, though, are a 7.1.4 mix in disguise: a 7.1 bed plus four objects parked for the whole
+track at the ceiling corners, because Atmos beds stop at 7.1.2. For those the Renderer's 7.1.4
+re-render is a channel copy (checked on one track: 10 of 12 channels bit-exact, L/R within
+1 LSB of 24 bits), and `tools/adm2wv.py [-m album.txt] [-w] [-n] <dir or files> <outdir>`
+does that copy for a whole album in about a minute: one 24-bit 7.1.4 WavPack per track (WAV
+with `-w`), in the same channel order and speaker mask as atmos2wav. It reads each file's ADM
+metadata (`axml` and `chna` chunks) first and writes nothing unless every file has exactly that
+structure; files with moving or sized objects, a 7.1.2 bed, or gains are listed as needing the
+Renderer. Disc and track numbers come from file names starting `DD_TT_`. `-m` takes the same
+`album.txt` as atmos2wav (library folder, tags, Cover.jpg). `tools/auditealbum.py <xml> <dir>
+[ADM folder]` drafts it from an audite.de album XML (titles as "Work: Movement", performer,
+composer, label, catalog number, barcode, largest cover) and checks track lengths against the
+downloaded files:
+
+    tools/auditealbum.py https://audite.de/en/download/xml/<EAN>.xml drafts/<album> <ADM folder>
+    tools/adm2wv.py -m drafts/<album>/album.txt <ADM folder> <library-root>
+
+Per-track files cost nothing over one album-length `.wv` (measured: 0.0003% larger).
+
 ## Subtitles
 
 Subtitles are drawn by the app over the video, not passed to AVPlayer, so the
@@ -279,6 +303,8 @@ per-channel RMS:
   the app driven by `PLAYATMOS_STRESS`)
 - `tools/atmos2wav.sh`: TrueHD Atmos MKV → 7.1.4 WavPack + cue sheet (+ per-chapter WAVs) via DRP
 - `tools/mbalbum.sh`: drafts atmos2wav's album metadata and cover from MusicBrainz
+- `tools/adm2wv.py`: ADM BWF albums that are a plain 7.1.4 mix → tagged 7.1.4 WavPack per track
+- `tools/auditealbum.py`: drafts the same album metadata and cover from an audite.de album XML
 - `tools/makeicon.m`: draws the app icon; `build.sh` turns it into `AppIcon.icns`
 - `probe/`: the investigation programs behind the table above
 
