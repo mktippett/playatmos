@@ -145,6 +145,32 @@ to catch a wrong release. Check the draft by hand (year, spelling) before conver
     tools/mbalbum.sh <release-id-or-url> drafts/<album> <file.mkv>
     tools/atmos2wav.sh -m drafts/<album>/album.txt <file.mkv> <library-root>
 
+### Recipe: from disc to album folder
+
+1. **Rip the disc to MKV** with [MakeMKV](https://www.makemkv.com/) or an equivalent (not part
+   of this project). Pick the title whose length and chapters match the album and tick its
+   **TrueHD Atmos** audio track (it may be listed as TrueHD 7.1). Music discs often hold the
+   same album several times (5.1, stereo, instrumental) with identical track lengths, so play
+   a few seconds to check it is the mix you want.
+2. **Check the rip**: one audio stream should say `Dolby TrueHD + Dolby Atmos`.
+
+       ffprobe -v error -show_entries stream=index,codec_name,profile,channels -of compact <file.mkv>
+
+3. **Draft the metadata.** Find the album on [MusicBrainz](https://musicbrainz.org/) and pick a
+   release whose track count matches the MKV's chapters (for a reissue, often the original LP):
+
+       tools/mbalbum.sh <release-id-or-url> drafts/<album> <file.mkv>
+
+4. **Check the draft by hand**: in `album.txt` the year, the spelling and, for a reissue, a
+   `COMMENT=` naming the source disc; replace `Cover.jpg` if it is small or worn.
+5. **Convert** (about three minutes per hour of music):
+
+       tools/atmos2wav.sh -m drafts/<album>/album.txt <file.mkv> <library-root>
+
+   Look for warnings about the length or silent height channels at the end.
+6. **Listen** to the `.cue` in your player, then copy the album folder to the music library.
+   Keep the MKV until the copy is verified.
+
 ## Converting ADM BWF downloads to 7.1.4 files
 
 Some labels sell Dolby Atmos albums as ADM BWF masters (one `.wav` per track, beds plus
