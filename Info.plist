@@ -25,6 +25,19 @@
       <key>CFBundleTypeExtensions</key><array><string>mkv</string><string>mka</string><string>webm</string></array>
       <key>LSItemContentTypes</key><array><string>org.matroska.mkv</string><string>public.movie</string></array>
     </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>WAV Audio</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>com.microsoft.waveform-audio</string></array>
+    </dict>
+    <!-- No system type for these, so they are matched by extension. -->
+    <dict>
+      <key>CFBundleTypeName</key><string>WavPack Audio or Cue Sheet</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleTypeExtensions</key><array><string>wv</string><string>cue</string></array>
+    </dict>
   </array>
 </dict>
 </plist>

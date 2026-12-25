@@ -112,7 +112,11 @@ static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
     AVPlayer *_player;
     Segmenter *_seg;
     HLSServer *_server;
-    NSString *_deviceUID;       // nil = follow system default output
+    NSString *_deviceUID;       // nil = follow system default output; remembered between launches
+    NSUserDefaults *_prefs;     // nil in test runs, so they leave the user's settings alone
+    NSMenu *_recentMenu;
+    BOOL _tracking;             // playback has started: the position may be saved
+    CFTimeInterval _lastSave;
     NSMenu *_outputMenu;
     NSURL *_pendingOpen;
     NSURL *_url;                // file being played
@@ -140,7 +144,67 @@ static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
     NSMutableArray *_playerObs; // notification observers tied to the current player
 }
 
+// --- Settings: output device, recent files, positions in films ---------------
+static NSString *const kDeviceKey = @"outputDeviceUID", *const kRecentKey = @"recentFiles", *const kPositionsKey = @"positions";
+static const NSUInteger kMaxRecent = 15, kMaxPositions = 100;
+static const double kResumeMinDuration = 600;   // shorter files always start at the beginning
+static const double kResumeMinPosition = 60;    // barely started
+static const double kResumeMaxFraction = 0.95;  // into the credits: finished
+
+- (void)openPrefs {
+    // PLAYATMOS_PREFS=<suite>: separate settings, for testing this code. Other test runs keep none.
+    const char *suite = getenv("PLAYATMOS_PREFS");
+    if (suite) _prefs = [[NSUserDefaults alloc] initWithSuiteName:@(suite)];
+    else if (!getenv("PLAYATMOS_VOLUME") && !getenv("PLAYATMOS_STRESS")) _prefs = NSUserDefaults.standardUserDefaults;
+    _deviceUID = [_prefs stringForKey:kDeviceKey];
+}
+
+static BOOL deviceConnected(NSString *uid) {
+    CFStringRef u = (__bridge CFStringRef)uid;
+    AudioDeviceID dev = kAudioObjectUnknown; UInt32 sz = sizeof dev;
+    AudioObjectPropertyAddress a = { kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    return AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, sizeof u, &u, &sz, &dev) == noErr && dev != kAudioObjectUnknown;
+}
+// The chosen device, or the system default (nil) while it isn't connected.
+- (nullable NSString *)outputUID { return _deviceUID && deviceConnected(_deviceUID) ? _deviceUID : nil; }
+
+- (void)noteRecent:(NSURL *)url {
+    NSMutableArray *r = [([_prefs stringArrayForKey:kRecentKey] ?: @[]) mutableCopy];
+    [r removeObject:url.path];
+    [r insertObject:url.path atIndex:0];
+    if (r.count > kMaxRecent) [r removeObjectsInRange:NSMakeRange(kMaxRecent, r.count - kMaxRecent)];
+    [_prefs setObject:r forKey:kRecentKey];
+}
+- (void)openRecent:(NSMenuItem *)sender { [self openURL:[NSURL fileURLWithPath:sender.representedObject]]; }
+- (void)clearRecent:(id)s { [_prefs removeObjectForKey:kRecentKey]; }
+
+// Films resume where they were left. Entries: path -> { t, duration, date }.
+- (void)savePosition {
+    if (!_prefs || !_tracking || !_seg.hasVideo || _seg.duration < kResumeMinDuration) return;
+    _lastSave = NSProcessInfo.processInfo.systemUptime;
+    double t = [self position];
+    NSMutableDictionary *d = [([_prefs dictionaryForKey:kPositionsKey] ?: @{}) mutableCopy];
+    NSString *key = _openedURL.path;
+    if (t < kResumeMinPosition || t > _seg.duration * kResumeMaxFraction) {
+        if (!d[key]) return;
+        [d removeObjectForKey:key];
+    } else d[key] = @{ @"t": @(t), @"duration": @(_seg.duration), @"date": NSDate.date };
+    if (d.count > kMaxPositions) {
+        NSArray *old = [d keysSortedByValueUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"date"] compare:b[@"date"]]; }];
+        [d removeObjectsForKeys:[old subarrayWithRange:NSMakeRange(0, d.count - kMaxPositions)]];
+    }
+    [_prefs setObject:d forKey:kPositionsKey];
+}
+// Saved position of the open file, 0 if none (or if the file has changed since).
+- (double)savedPosition {
+    if (!_seg.hasVideo || _seg.duration < kResumeMinDuration) return 0;
+    NSDictionary *e = [_prefs dictionaryForKey:kPositionsKey][_openedURL.path];
+    return e && fabs([e[@"duration"] doubleValue] - _seg.duration) < 1 ? [e[@"t"] doubleValue] : 0;
+}
+- (void)applicationWillTerminate:(NSNotification *)n { [self savePosition]; }
+
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
+    [self openPrefs];
     [self buildMenus];
     _win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 540)
                                        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
@@ -205,6 +269,11 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     NSMenuItem *fileItem = [NSMenuItem new]; [bar addItem:fileItem];
     NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
     [file addItem:item(@"Open…", @selector(openDocument:), @"o")];
+    NSMenuItem *recent = item(@"Open Recent", NULL, @"");
+    _recentMenu = [[NSMenu alloc] initWithTitle:@"Open Recent"];
+    _recentMenu.delegate = self;
+    recent.submenu = _recentMenu;
+    [file addItem:recent];
     [file addItem:item(@"Info", @selector(showInfo:), @"i")];
     [file addItem:item(@"Close Window", @selector(performClose:), @"w")];
     fileItem.submenu = file;
@@ -217,6 +286,7 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     NSString *left = [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey];
     NSMenuItem *f = item(@"Skip Forward 10 s", @selector(skipForward:), right); f.keyEquivalentModifierMask = 0; [play addItem:f];
     NSMenuItem *b = item(@"Skip Back 10 s", @selector(skipBack:), left); b.keyEquivalentModifierMask = 0; [play addItem:b];
+    [play addItem:item(@"Start from Beginning", @selector(startOver:), @"")];
     [play addItem:[NSMenuItem separatorItem]];
     [play addItem:item(@"Next Track", @selector(nextTrack:), right)];       // ⌘→
     [play addItem:item(@"Previous Track", @selector(previousTrack:), left)]; // ⌘←
@@ -255,6 +325,18 @@ static NSString *trackClock(double s) {
 // Audio Output menu: system default + every device with output channels.
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     [menu removeAllItems];
+    if (menu == _recentMenu) {   // not checked for existence: that could hang on an unreachable share
+        NSArray<NSString *> *r = [_prefs stringArrayForKey:kRecentKey];
+        for (NSString *p in r) {
+            NSMenuItem *it = item(p.lastPathComponent, @selector(openRecent:), @"");
+            it.representedObject = p;
+            it.toolTip = p;
+            [menu addItem:it];
+        }
+        if (r.count) [menu addItem:[NSMenuItem separatorItem]];
+        [menu addItem:item(@"Clear Menu", r.count ? @selector(clearRecent:) : NULL, @"")];
+        return;
+    }
     if (menu == _trackMenu) {
         if (!_tracks.count) [menu addItem:item(@"No Tracks or Chapters", NULL, @"")];
         for (NSUInteger k = 0; k < _tracks.count; k++) {
@@ -283,6 +365,10 @@ static NSString *trackClock(double s) {
     def.representedObject = nil;
     def.state = _deviceUID == nil ? NSControlStateValueOn : NSControlStateValueOff;
     [menu addItem:def];
+    if (_deviceUID && !deviceConnected(_deviceUID)) {
+        def.state = NSControlStateValueMixed;
+        [menu addItem:item(@"Chosen device not connected, using System Default", NULL, @"")];
+    }
     [menu addItem:[NSMenuItem separatorItem]];
     AudioObjectPropertyAddress a = { kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
     UInt32 sz = 0;
@@ -320,7 +406,8 @@ static NSString *trackClock(double s) {
 
 - (void)chooseOutput:(NSMenuItem *)sender {
     _deviceUID = sender.representedObject;
-    _player.audioOutputDeviceUniqueID = _deviceUID;
+    if (_deviceUID) [_prefs setObject:_deviceUID forKey:kDeviceKey]; else [_prefs removeObjectForKey:kDeviceKey];
+    _player.audioOutputDeviceUniqueID = [self outputUID];
 }
 
 // --- Actions ---------------------------------------------------------------
@@ -344,11 +431,13 @@ static NSString *trackClock(double s) {
     double t = _seekTarget >= 0 ? _seekTarget : CMTimeGetSeconds(_player.currentTime);
     return isfinite(t) ? t : 0;
 }
-- (void)goToTrack:(NSUInteger)k {
-    if (!_player || k >= _tracks.count) return;
+- (void)goToTrack:(NSUInteger)k { if (k < _tracks.count) [self seekTo:_tracks[k].start]; }
+- (void)startOver:(id)s { [self seekTo:0]; }
+- (void)seekTo:(double)t {
+    if (!_player) return;
     // Until the seek lands the player still reports the old time; use the target, so
     // pressing Next twice quickly advances two tracks.
-    _seekTarget = _tracks[k].start;
+    _seekTarget = t;
     int gen = ++_seekGen;
     __weak AppDelegate *ws = self;
     [_player seekToTime:CMTimeMakeWithSeconds(_seekTarget, 48000) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL done) {
@@ -373,6 +462,7 @@ static NSString *trackClock(double s) {
 - (void)chooseTrack:(NSMenuItem *)sender { [self goToTrack:(NSUInteger)sender.tag]; }
 - (BOOL)validateMenuItem:(NSMenuItem *)it {
     if (it.action == @selector(nextTrack:)) return _player && _tracks.count && _trackIndex + 1 < _tracks.count;
+    if (it.action == @selector(startOver:)) return _player != nil;
     if (it.action == @selector(previousTrack:)) return _player && _tracks.count;
     return YES;
 }
@@ -523,6 +613,8 @@ static NSString *mediaInfoPath(void) {
 
 - (void)openURL:(NSURL *)url {
     if (!url) return;
+    [self savePosition];   // of the file being replaced
+    _tracking = NO;
     [_win makeKeyAndOrderFront:nil];
     [_player pause];
     if (_timeObs) { [_player removeTimeObserver:_timeObs]; _timeObs = nil; }
@@ -562,6 +654,7 @@ static NSString *mediaInfoPath(void) {
             if (!seg) { self->_win.subtitle = @""; [self fail:err.localizedDescription]; return; }
             self->_subs = subs;
             [subs selectTrack:[subs autoTrackForAudioLanguage:seg.audioLanguage]];
+            [self noteRecent:url];
             [self startWithSegmenter:seg];
         });
     });
@@ -575,7 +668,7 @@ static NSString *mediaInfoPath(void) {
     _hint.hidden = YES;
     _player = [AVPlayer playerWithURL:srv.playlistURL];
     if (_seg.preferredForwardBuffer > 0) _player.currentItem.preferredForwardBufferDuration = _seg.preferredForwardBuffer;
-    _player.audioOutputDeviceUniqueID = _deviceUID;
+    _player.audioOutputDeviceUniqueID = [self outputUID];
     const char *vol = getenv("PLAYATMOS_VOLUME");   // test hook: quiet automated runs
     if (vol) _player.volume = (float)atof(vol);
     _pv.player = _player;
@@ -587,6 +680,7 @@ static NSString *mediaInfoPath(void) {
         AppDelegate *s = wself;
         if (!s) return;
         [s updateTrack];
+        if (s->_player.rate != 0 && NSProcessInfo.processInfo.systemUptime - s->_lastSave > 10) [s savePosition];
         if (!s->_subs) return;
         NSArray *cues = [s->_subs cuesAt:CMTimeGetSeconds(t)];
         NSRect vr = [s->_subView convertRect:s->_pv.videoBounds fromView:s->_pv];
@@ -658,11 +752,19 @@ static NSString *mediaInfoPath(void) {
     }
     // Test hooks (automated checks without screen recording):
     //   PLAYATMOS_SEEK=<sec>      start playback there
+    //   PLAYATMOS_QUIT=<sec>      quit normally that long after playback starts
+    //   PLAYATMOS_PREFS=<suite>   see openPrefs
     //   PLAYATMOS_TRACK=<n>       jump to the n-th track or chapter
     //   PLAYATMOS_SNAPSHOT=<png>  3 s after start, render the subtitle overlay to a PNG
     //   PLAYATMOS_STRESS=<n>      n steps 0.7 s apart (random seeks, skips, subtitle-track
     //                             switches, one reopen halfway), then quit: for sanitizer runs
     const char *seek = getenv("PLAYATMOS_SEEK"), *snap = getenv("PLAYATMOS_SNAPSHOT");
+    double resume = seek || getenv("PLAYATMOS_TRACK") ? 0 : [self savedPosition];
+    if (resume > 0) {
+        [self seekTo:resume];
+        _win.subtitle = [NSString stringWithFormat:@"Resumed at %@ — %@", trackClock(resume), _win.subtitle];
+        os_log(OS_LOG_DEFAULT, "PlayAtmos: resumed at %.1f", resume);
+    }
     if (seek) [_player seekToTime:CMTimeMakeWithSeconds(atof(seek), 600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
     if (getenv("PLAYATMOS_TRACK")) [self goToTrack:(NSUInteger)MAX(1, atoi(getenv("PLAYATMOS_TRACK"))) - 1];
     if (snap) {
@@ -690,6 +792,11 @@ static NSString *mediaInfoPath(void) {
         });
     }
     [_player play];
+    _tracking = YES;
+    _lastSave = NSProcessInfo.processInfo.systemUptime;
+    if (getenv("PLAYATMOS_QUIT"))
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(atof(getenv("PLAYATMOS_QUIT")) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+    os_log(OS_LOG_DEFAULT, "PlayAtmos: output device %{public}s", _player.audioOutputDeviceUniqueID.UTF8String ?: "system default");
     if (!_stressStarted && getenv("PLAYATMOS_STRESS")) {
         _stressStarted = YES;
         _stressLeft = atoi(getenv("PLAYATMOS_STRESS"));

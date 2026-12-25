@@ -23,7 +23,8 @@ Requirements: Command Line Tools (clang) and Homebrew `ffmpeg` (the app links
 
 Controls: AVKit's standard controls (scrubber, play/pause, full-screen button),
 plus Space = play/pause, ← / → = skip 10 s, ⌃⌘F = full screen. The **Audio Output** menu
-picks a device. The default is to follow the system output. The **Subtitles** menu lists
+picks a device, remembered between launches. The default is to follow the system output, also
+while the chosen device isn't connected. The **Subtitles** menu lists
 the file's subtitle tracks and any sidecar files. **File ▸ Info** (⌘I) opens a panel
 listing the container, every stream (codec, language, channels, bitrate, HDR, flags,
 title) with ▶ marking the ones playing, what is done to the audio and video, and whether
@@ -39,6 +40,11 @@ the current track's title and number. Untagged files take
 "Artist - Title" from the filename, dropping release details such as `(DDP BD 1536 5.1.4)`.
 The app also registers with macOS Now Playing, so the keyboard's play/pause key and
 Control Center work while it is in the background.
+
+**File ▸ Open Recent** lists the last 15 files. Films (video files of 10 minutes or more)
+resume where they were left, unless that was in the first minute or the last 5%;
+**Playback ▸ Start from Beginning** goes back to the start. Finder offers PlayAtmos under
+"Open With" for MKV, WAV, WavPack and cue files without making it their default app.
 
 Tracks: a cue sheet (`.cue`) opens the audio file it describes, and an audio file opens with
 the cue sheet of the same name beside it, so an album in one `.wv` has named tracks. Otherwise
@@ -327,7 +333,8 @@ per-channel RMS:
 - `src/HLSServer.[hm]`: minimal keep-alive HTTP server on 127.0.0.1
 - `src/Subtitles.[hm]`: subtitle reader/decoder and the overlay view
 - `src/main.m`: AppKit app (AVPlayerView, menus, drag and drop, output device and subtitle menus).
-  Test hooks: `PLAYATMOS_VOLUME`, `PLAYATMOS_SEEK=<sec>`, `PLAYATMOS_TRACK=<n>`, `PLAYATMOS_SNAPSHOT=<png>`
+  Test hooks: `PLAYATMOS_VOLUME`, `PLAYATMOS_SEEK=<sec>`, `PLAYATMOS_TRACK=<n>`, `PLAYATMOS_QUIT=<sec>`,
+  `PLAYATMOS_PREFS=<suite>` (separate settings; runs with `PLAYATMOS_VOLUME` or `PLAYATMOS_STRESS` otherwise keep none), `PLAYATMOS_SNAPSHOT=<png>`
   (renders the subtitle overlay 3 s after start, plus the whole window as
   `<name>-window.png`; AVKit's controls come out as blank shapes), `PLAYATMOS_STRESS=<n>` (n random
   seeks/skips/subtitle switches and one reopen, then quit)
