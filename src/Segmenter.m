@@ -543,6 +543,18 @@ static int audioScore(const AVStream *s) {
     _cache.countLimit = 6;
     if (![self buildInit]) return @"Could not generate MP4 initialization segment.";
     _fileInfo = [self describeFile];
+    NSMutableArray *ch = [NSMutableArray array];
+    for (unsigned i = 0; i < _fmt->nb_chapters; i++) {
+        const AVChapter *c = _fmt->chapters[i];
+        const AVDictionaryEntry *e = av_dict_get(c->metadata, "title", NULL, 0);
+        double t = c->start * av_q2d(c->time_base);
+        // Skip out-of-order entries and the end marker some discs have.
+        if (t >= _duration - 0.5 || (ch.count && t <= ((MediaTrack *)ch.lastObject).start)) continue;
+        int n = (int)ch.count + 1;
+        [ch addObject:[[MediaTrack alloc] initWithNumber:n title:e && e->value[0] ? tagString(e->value) : [NSString stringWithFormat:@"Chapter %d", n]
+                                               performer:nil start:MAX(0, t)]];
+    }
+    _chapters = ch;
     return nil;
 }
 

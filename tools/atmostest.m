@@ -18,7 +18,7 @@
 static NSString *const kDefaultUID = @"com.rogueamoeba.Loopback:39FEBD16-3F2D-4064-9FAE-B105143B9734"; // "7.1.4 (atmos)"
 
 int main(int argc, char **argv) { @autoreleasepool {
-    if (argc < 3 || (argc < 4 && strcmp(argv[1], "info"))) { fprintf(stderr, "usage: see source\n"); return 2; }
+    if (argc < 3 || (argc < 4 && strcmp(argv[1], "info") && strcmp(argv[1], "tracks"))) { fprintf(stderr, "usage: see source\n"); return 2; }
     setvbuf(stdout, NULL, _IONBF, 0);
     NSString *mode = @(argv[1]);
     if ([mode isEqualToString:@"info"]) {
@@ -27,6 +27,19 @@ int main(int argc, char **argv) { @autoreleasepool {
         Segmenter *s = [Segmenter segmenterWithPath:@(argv[2]) error:&e];
         if (!s) { fprintf(stderr, "open failed: %s\n", e.localizedDescription.UTF8String); return 1; }
         printf("%s", s.fileInfo.UTF8String);
+        return 0;
+    }
+    if ([mode isEqualToString:@"tracks"]) {   // cue sheet (given, or beside the file) or chapters
+        av_log_set_level(AV_LOG_QUIET);
+        NSError *e; NSString *p = @(argv[2]);
+        BOOL isCue = [p.pathExtension.lowercaseString isEqualToString:@"cue"];
+        CueSheet *c = isCue ? [CueSheet sheetWithPath:p error:&e] : [CueSheet sheetBesideAudio:p];
+        Segmenter *s = isCue && !c ? nil : [Segmenter segmenterWithPath:c ? c.audioPath : p error:&e];
+        if (!s) { fprintf(stderr, "open failed: %s\n", e.localizedDescription.UTF8String); return 1; }
+        printf("audio %s\n", (c ? c.audioPath : p).lastPathComponent.UTF8String);
+        if (c) printf("cue %s | %s | %s\n", c.path.lastPathComponent.UTF8String, c.performer.UTF8String ?: "-", c.title.UTF8String ?: "-");
+        for (MediaTrack *t in c ? c.tracks : s.chapters)
+            printf("%2d  %10.3f  %s%s%s\n", t.number, t.start, t.title.UTF8String, t.performer ? "  — " : "", t.performer.UTF8String ?: "");
         return 0;
     }
     NSError *err;

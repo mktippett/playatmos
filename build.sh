@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 BREW="$(brew --prefix 2>/dev/null || echo /opt/homebrew)"
 FF=(-I"$BREW/include" -L"$BREW/lib" -lavformat -lavcodec -lavutil -lswresample -lswscale -Wl,-rpath,"$BREW/lib")
 CF=(-fobjc-arc -O2 -Wall -Wno-four-char-constants -Wno-deprecated-declarations)
-SRC=(src/Segmenter.m src/HLSServer.m src/Subtitles.m)
+SRC=(src/Segmenter.m src/HLSServer.m src/Subtitles.m src/Tracks.m)
 
 APP=build/PlayAtmos.app
 rm -rf "$APP"

@@ -115,12 +115,20 @@ static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
     NSString *_deviceUID;       // nil = follow system default output
     NSMenu *_outputMenu;
     NSURL *_pendingOpen;
-    NSURL *_url;                // file being played (stress-test hook reopens it)
+    NSURL *_url;                // file being played
+    NSURL *_openedURL;          // what the user opened: _url, or its cue sheet (stress-test hook reopens it)
+    CueSheet *_cue;             // nil: no cue sheet
+    NSArray<MediaTrack *> *_tracks;   // from the cue sheet, else the chapters; empty if none
+    NSUInteger _trackIndex;     // into _tracks, NSNotFound if none
+    double _seekTarget;         // where a track jump is heading (< 0: none pending)
+    int _seekGen;
     int _stressLeft;            // PLAYATMOS_STRESS steps remaining
     BOOL _stressStarted;
     Subtitles *_subs;
     SubtitleView *_subView;
     NSMenu *_subMenu;
+    NSMenu *_trackMenu;
+    NSImage *_cover;
     id _timeObs;
     NSPanel *_infoPanel;        // File ▸ Info
     NSTextView *_infoText;
@@ -209,7 +217,15 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     NSString *left = [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey];
     NSMenuItem *f = item(@"Skip Forward 10 s", @selector(skipForward:), right); f.keyEquivalentModifierMask = 0; [play addItem:f];
     NSMenuItem *b = item(@"Skip Back 10 s", @selector(skipBack:), left); b.keyEquivalentModifierMask = 0; [play addItem:b];
+    [play addItem:[NSMenuItem separatorItem]];
+    [play addItem:item(@"Next Track", @selector(nextTrack:), right)];       // ⌘→
+    [play addItem:item(@"Previous Track", @selector(previousTrack:), left)]; // ⌘←
     playItem.submenu = play;
+
+    NSMenuItem *trackItem = [NSMenuItem new]; [bar addItem:trackItem];
+    _trackMenu = [[NSMenu alloc] initWithTitle:@"Tracks"];
+    _trackMenu.delegate = self;
+    trackItem.submenu = _trackMenu;
 
     NSMenuItem *audioItem = [NSMenuItem new]; [bar addItem:audioItem];
     _outputMenu = [[NSMenu alloc] initWithTitle:@"Audio Output"];
@@ -230,9 +246,26 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     NSApp.mainMenu = bar;
 }
 
+static NSString *trackClock(double s) {
+    long t = (long)s;
+    return t >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld", t / 3600, t / 60 % 60, t % 60]
+                     : [NSString stringWithFormat:@"%ld:%02ld", t / 60, t % 60];
+}
+
 // Audio Output menu: system default + every device with output channels.
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     [menu removeAllItems];
+    if (menu == _trackMenu) {
+        if (!_tracks.count) [menu addItem:item(@"No Tracks or Chapters", NULL, @"")];
+        for (NSUInteger k = 0; k < _tracks.count; k++) {
+            MediaTrack *t = _tracks[k];
+            NSMenuItem *it = item([NSString stringWithFormat:@"%d   %@   (%@)", t.number, t.title, trackClock(t.start)], @selector(chooseTrack:), @"");
+            it.tag = (NSInteger)k;
+            it.state = k == _trackIndex ? NSControlStateValueOn : NSControlStateValueOff;
+            [menu addItem:it];
+        }
+        return;
+    }
     if (menu == _subMenu) {
         NSMenuItem *off = item(@"Off", @selector(chooseSubtitle:), @"");
         off.state = _subs.selectedTrack == nil ? NSControlStateValueOn : NSControlStateValueOff;
@@ -305,6 +338,81 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
 }
 - (void)skipForward:(id)s { [self skipBy:10]; }
 - (void)skipBack:(id)s { [self skipBy:-10]; }
+
+// --- Tracks (cue sheet or chapters): a track change is a seek in the same file ---
+- (double)position {
+    double t = _seekTarget >= 0 ? _seekTarget : CMTimeGetSeconds(_player.currentTime);
+    return isfinite(t) ? t : 0;
+}
+- (void)goToTrack:(NSUInteger)k {
+    if (!_player || k >= _tracks.count) return;
+    // Until the seek lands the player still reports the old time; use the target, so
+    // pressing Next twice quickly advances two tracks.
+    _seekTarget = _tracks[k].start;
+    int gen = ++_seekGen;
+    __weak AppDelegate *ws = self;
+    [_player seekToTime:CMTimeMakeWithSeconds(_seekTarget, 48000) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL done) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AppDelegate *s = ws;
+            if (!s || s->_seekGen != gen) return;
+            s->_seekTarget = -1;
+            [s updateTrack];
+            [s updateNowPlayingTime];
+        });
+    }];
+    [self updateTrack];
+}
+- (void)nextTrack:(id)s { if (_tracks.count) [self goToTrack:trackIndexAt(_tracks, [self position]) + 1]; }
+// Like other players: back to the start of this track, or to the previous one within its first 3 s.
+- (void)previousTrack:(id)s {
+    if (!_tracks.count) return;
+    NSUInteger k = trackIndexAt(_tracks, [self position]);
+    if (k > 0 && [self position] - _tracks[k].start < 3) k--;
+    [self goToTrack:k];
+}
+- (void)chooseTrack:(NSMenuItem *)sender { [self goToTrack:(NSUInteger)sender.tag]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)it {
+    if (it.action == @selector(nextTrack:)) return _player && _tracks.count && _trackIndex + 1 < _tracks.count;
+    if (it.action == @selector(previousTrack:)) return _player && _tracks.count;
+    return YES;
+}
+// The track shown on the card and in Now Playing. Films keep their own title: their
+// chapters are only in the menu.
+- (nullable MediaTrack *)shownTrack {
+    return _seg && !_seg.hasVideo && _trackIndex < _tracks.count ? _tracks[_trackIndex] : nil;
+}
+// Follow the playhead (called by the time observer).
+- (void)updateTrack {
+    NSUInteger k = trackIndexAt(_tracks, [self position]);
+    if (k == _trackIndex) return;
+    _trackIndex = k;
+    MediaTrack *t = _tracks[k];
+    os_log(OS_LOG_DEFAULT, "PlayAtmos: track %lu/%lu at %.3f: %{public}s", (unsigned long)k + 1, (unsigned long)_tracks.count, [self position], t.title.UTF8String);
+    MPRemoteCommandCenter.sharedCommandCenter.nextTrackCommand.enabled = k + 1 < _tracks.count;
+    if (![self shownTrack] || _card.hidden) return;   // not ready yet: waitForReady shows it
+    [self showCard];
+    [self showNowPlaying];
+}
+- (void)setTracksFrom:(nullable CueSheet *)cue segmenter:(nullable Segmenter *)seg {
+    _cue = cue;
+    _tracks = cue ? cue.tracks : seg.chapters.count > 1 ? seg.chapters : @[];
+    if (seg) {   // entries past the end can't be played
+        double end = seg.duration;
+        _tracks = [_tracks filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(MediaTrack *t, NSDictionary *b) { return t.start < end; }]];
+    }
+    _trackIndex = NSNotFound; _seekTarget = -1; _seekGen++;
+    // Control Center shows either the 10 s skips or the track buttons.
+    MPRemoteCommandCenter *cc = MPRemoteCommandCenter.sharedCommandCenter;
+    BOOL music = _tracks.count && !seg.hasVideo;
+    cc.nextTrackCommand.enabled = cc.previousTrackCommand.enabled = _tracks.count > 0;
+    cc.skipForwardCommand.enabled = cc.skipBackwardCommand.enabled = !music;
+}
+- (void)showCard {
+    MediaTrack *t = [self shownTrack];
+    NSString *fmt = t ? [NSString stringWithFormat:@"%lu of %lu · %@", (unsigned long)_trackIndex + 1, (unsigned long)_tracks.count, _seg.audioBrief] : _seg.audioBrief;
+    [_card showTitle:[self displayTitle] artist:[self displayArtist] album:[self displayAlbum] format:fmt cover:_cover];
+}
+
 - (void)toggleFullScreen:(id)s { [_win toggleFullScreen:s]; }
 
 // File ▸ Info: a floating panel with the Segmenter's report (selectable, so it
@@ -382,6 +490,10 @@ static NSString *mediaInfoPath(void) {
     NSString *t;
     if (!_seg) t = _url ? [NSString stringWithFormat:@"%@\n\nOpening…", _url.lastPathComponent] : @"No file open.";
     else t = _playerStatus ? [_seg.fileInfo stringByAppendingFormat:@"\nAVPlayer   %@\n", _playerStatus] : _seg.fileInfo;
+    if (_seg && _cue) {
+        t = [t stringByAppendingFormat:@"\nTracks (%lu, from %@)\n", (unsigned long)_tracks.count, _cue.path.lastPathComponent];
+        for (MediaTrack *k in _tracks) t = [t stringByAppendingFormat:@"  %2d  %@  %@\n", k.number, trackClock(k.start), k.title];
+    }
     NSUInteger ours = [t componentsSeparatedByString:@"\n"].count;
     if (_mediaInfo) t = [t stringByAppendingFormat:@"\n──── MediaInfo ────\n\n%@", _mediaInfo];
     // Wrapped lines hang under the value column: 11 characters for "Label      value"
@@ -425,7 +537,9 @@ static NSString *mediaInfoPath(void) {
     [_server stop]; _server = nil; _seg = nil;
     [_subs stop]; _subs = nil;
     _subView.cues = @[]; [_subView setNeedsDisplay:YES];
-    _url = url;
+    _url = _openedURL = url;
+    [self setTracksFrom:nil segmenter:nil];
+    _cover = nil;
     _playerStatus = nil;
     _mediaInfo = nil;
     [self updateInfo];
@@ -434,9 +548,17 @@ static NSString *mediaInfoPath(void) {
     NSString *path = url.path;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *err;
-        Segmenter *seg = [Segmenter segmenterWithPath:path error:&err];
-        Subtitles *subs = seg ? [[Subtitles alloc] initWithPath:path] : nil;
+        // A cue sheet opens the audio file it describes; audio opens with the cue sheet beside it.
+        BOOL isCue = [path.pathExtension.lowercaseString isEqualToString:@"cue"];
+        CueSheet *cue = isCue ? [CueSheet sheetWithPath:path error:&err] : nil;
+        NSString *media = cue ? cue.audioPath : path;
+        Segmenter *seg = isCue && !cue ? nil : [Segmenter segmenterWithPath:media error:&err];
+        if (seg && !isCue && !seg.hasVideo) cue = [CueSheet sheetBesideAudio:path];
+        Subtitles *subs = seg ? [[Subtitles alloc] initWithPath:media] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_openedURL != url) { [subs stop]; return; }   // another file was opened meanwhile
+            if (cue) self->_url = [NSURL fileURLWithPath:media];
+            [self setTracksFrom:cue segmenter:seg];
             if (!seg) { self->_win.subtitle = @""; [self fail:err.localizedDescription]; return; }
             self->_subs = subs;
             [subs selectTrack:[subs autoTrackForAudioLanguage:seg.audioLanguage]];
@@ -463,7 +585,9 @@ static NSString *mediaInfoPath(void) {
     __weak AppDelegate *wself = self;
     _timeObs = [_player addPeriodicTimeObserverForInterval:CMTimeMake(1, 30) queue:dispatch_get_main_queue() usingBlock:^(CMTime t) {
         AppDelegate *s = wself;
-        if (!s || !s->_subs) return;
+        if (!s) return;
+        [s updateTrack];
+        if (!s->_subs) return;
         NSArray *cues = [s->_subs cuesAt:CMTimeGetSeconds(t)];
         NSRect vr = [s->_subView convertRect:s->_pv.videoBounds fromView:s->_pv];
         if (![cues isEqualToArray:s->_subView.cues] || !NSEqualRects(vr, s->_subView.videoRect)) {
@@ -507,11 +631,12 @@ static NSString *mediaInfoPath(void) {
     _playerStatus = !_seg.atmosPassthrough ? @"ready"
                   : joc ? @"ready, Atmos (E-AC-3 JOC) recognized" : @"ready, but did NOT report Atmos";
     [self updateInfo];
+    [self updateTrack];
+    _cover = _seg.coverArt ? [[NSImage alloc] initWithData:_seg.coverArt] : nil;
     [self showNowPlaying];
     CGSize ps = it.presentationSize;
     if (!_seg.hasVideo) {
-        [_card showTitle:[self displayTitle] artist:[self displayArtist] album:_seg.album format:_seg.audioBrief
-                   cover:_seg.coverArt ? [[NSImage alloc] initWithData:_seg.coverArt] : nil];
+        [self showCard];
         _card.hidden = NO; _cardBackdrop.hidden = NO;
         _card.toolTip = _url.lastPathComponent;
         _pv.controlsStyle = AVPlayerViewControlsStyleInline;   // a bar along the bottom, not a panel over the card
@@ -533,11 +658,13 @@ static NSString *mediaInfoPath(void) {
     }
     // Test hooks (automated checks without screen recording):
     //   PLAYATMOS_SEEK=<sec>      start playback there
+    //   PLAYATMOS_TRACK=<n>       jump to the n-th track or chapter
     //   PLAYATMOS_SNAPSHOT=<png>  3 s after start, render the subtitle overlay to a PNG
     //   PLAYATMOS_STRESS=<n>      n steps 0.7 s apart (random seeks, skips, subtitle-track
     //                             switches, one reopen halfway), then quit: for sanitizer runs
     const char *seek = getenv("PLAYATMOS_SEEK"), *snap = getenv("PLAYATMOS_SNAPSHOT");
     if (seek) [_player seekToTime:CMTimeMakeWithSeconds(atof(seek), 600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+    if (getenv("PLAYATMOS_TRACK")) [self goToTrack:(NSUInteger)MAX(1, atoi(getenv("PLAYATMOS_TRACK"))) - 1];
     if (snap) {
         NSString *path = @(snap);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -589,13 +716,21 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
     return @[[n substringFromIndex:NSMaxRange(dash)], [n substringToIndex:dash.location]];
 }
 
-- (NSString *)displayTitle {
+- (NSString *)displayTitle { return [self shownTrack].title ?: [self fileTitle]; }
+
+- (NSString *)fileTitle {
     if (_seg.title) return _seg.title;
     NSString *t = namesFromFilename(_url).firstObject;
     return t.length ? t : _url.lastPathComponent ?: @"PlayAtmos";
 }
 
+- (nullable NSString *)displayAlbum {
+    if (![self shownTrack]) return _seg.album;
+    return _cue.title ?: _seg.album ?: [self fileTitle];
+}
+
 - (nullable NSString *)displayArtist {
+    if ([self shownTrack] && ([self shownTrack].performer ?: _cue.performer)) return [self shownTrack].performer ?: _cue.performer;
     if (_seg.artist || _seg.title) return _seg.artist;   // tagged files: trust the tags
     NSArray *n = namesFromFilename(_url);
     return n.count > 1 ? n[1] : nil;
@@ -618,9 +753,11 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
     [cc.skipBackwardCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s skipBy:-10]; }); }];
     [cc.changePlaybackPositionCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) {
         double t = ((MPChangePlaybackPositionCommandEvent *)e).positionTime;
-        return onMain(^(AppDelegate *s) { [s->_player seekToTime:CMTimeMakeWithSeconds(t, 600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero]; });
+        return onMain(^(AppDelegate *s) { [s->_player seekToTime:CMTimeMakeWithSeconds(t + [s shownTrack].start, 600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero]; });
     }];
-    cc.nextTrackCommand.enabled = NO;
+    [cc.nextTrackCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s nextTrack:nil]; }); }];
+    [cc.previousTrackCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s previousTrack:nil]; }); }];
+    cc.nextTrackCommand.enabled = NO;      // until a file with tracks is open (setTracksFrom:)
     cc.previousTrackCommand.enabled = NO;
 }
 
@@ -628,10 +765,17 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
     d[MPMediaItemPropertyTitle] = [self displayTitle];
     if ([self displayArtist]) d[MPMediaItemPropertyArtist] = [self displayArtist];
-    if (_seg.album) d[MPMediaItemPropertyAlbumTitle] = _seg.album;
-    d[MPMediaItemPropertyPlaybackDuration] = @(_seg.duration);
+    if ([self displayAlbum]) d[MPMediaItemPropertyAlbumTitle] = [self displayAlbum];
+    // With tracks, Now Playing's clock runs over the current track, not the whole file.
+    MediaTrack *tr = [self shownTrack];
+    double end = tr && _trackIndex + 1 < _tracks.count ? _tracks[_trackIndex + 1].start : _seg.duration;
+    d[MPMediaItemPropertyPlaybackDuration] = @(end - tr.start);
+    if (tr) {
+        d[MPMediaItemPropertyAlbumTrackNumber] = @(_trackIndex + 1);
+        d[MPMediaItemPropertyAlbumTrackCount] = @(_tracks.count);
+    }
     d[MPNowPlayingInfoPropertyMediaType] = @(_seg.hasVideo ? MPNowPlayingInfoMediaTypeVideo : MPNowPlayingInfoMediaTypeAudio);
-    NSImage *cover = _seg.coverArt ? [[NSImage alloc] initWithData:_seg.coverArt] : nil;
+    NSImage *cover = _cover;
     if (cover) d[MPMediaItemPropertyArtwork] = [[MPMediaItemArtwork alloc] initWithBoundsSize:cover.size
                                                                                requestHandler:^NSImage *(CGSize sz) { return cover; }];
     MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = d;
@@ -642,8 +786,7 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
     MPNowPlayingInfoCenter *c = MPNowPlayingInfoCenter.defaultCenter;
     if (!_player || !c.nowPlayingInfo) return;
     NSMutableDictionary *d = [c.nowPlayingInfo mutableCopy];
-    double t = CMTimeGetSeconds(_player.currentTime);
-    d[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @(isfinite(t) ? t : 0);
+    d[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @(MAX(0, [self position] - [self shownTrack].start));
     d[MPNowPlayingInfoPropertyPlaybackRate] = @(_player.rate);
     c.nowPlayingInfo = d;
     c.playbackState = _player.rate != 0 ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
@@ -657,10 +800,11 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
     }
     int step = total - _stressLeft;
     if (step == total / 2) {
-        [self openURL:_url];   // tear down server/segmenter/subtitles mid-playback and start again
+        [self openURL:_openedURL];   // tear down server/segmenter/subtitles mid-playback and start again
     } else if (_player && _seg) {
-        switch (arc4random_uniform(4)) {
+        switch (arc4random_uniform(5)) {
             case 0: [self skipBy:arc4random_uniform(2) ? 10 : -10]; break;
+            case 2: arc4random_uniform(3) ? [self nextTrack:nil] : [self previousTrack:nil]; break;
             case 1: {
                 NSArray *tr = _subs.tracks;
                 NSUInteger k = arc4random_uniform((uint32_t)tr.count + 1);

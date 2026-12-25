@@ -34,10 +34,18 @@ its full report below.
 Audio-only files (e.g. Atmos music in MKV) get a compact window with AVKit's inline
 control bar and a card showing the cover art (an attached picture or image attachment; failing
 that, an image in the file's folder named after the file or `cover`/`folder`/`front`/`albumart`),
-title, artist and album from the tags, and the audio format. Untagged files take
+title, artist and album from the tags, and the audio format. Files with tracks (below) show
+the current track's title and number. Untagged files take
 "Artist - Title" from the filename, dropping release details such as `(DDP BD 1536 5.1.4)`.
 The app also registers with macOS Now Playing, so the keyboard's play/pause key and
 Control Center work while it is in the background.
+
+Tracks: a cue sheet (`.cue`) opens the audio file it describes, and an audio file opens with
+the cue sheet of the same name beside it, so an album in one `.wv` has named tracks. Otherwise
+the file's chapters are used. The **Tracks** menu lists them, ⌘→ / ⌘← go to the next or
+previous track (⌘← first returns to the start of a track more than 3 s in), and Now Playing
+shows the current track of audio-only files. Changing track is a seek in the same file, so
+playback across tracks is gapless. Cue sheets that span several audio files aren't supported.
 
 ## Why it is built this way
 
@@ -315,14 +323,15 @@ per-channel RMS:
 - `src/Segmenter.[hm]`: demux, track choice, segment index, init/media segment writer, ALAC fallback,
   DRP stream (continuous TrueHD Atmos decode; `PLAYATMOS_DRP_DEBUG=1` logs each segment
   request as Atmos or bed)
+- `src/Tracks.[hm]`: cue sheet reader and the track list (cue sheet or chapters)
 - `src/HLSServer.[hm]`: minimal keep-alive HTTP server on 127.0.0.1
 - `src/Subtitles.[hm]`: subtitle reader/decoder and the overlay view
 - `src/main.m`: AppKit app (AVPlayerView, menus, drag and drop, output device and subtitle menus).
-  Test hooks: `PLAYATMOS_VOLUME`, `PLAYATMOS_SEEK=<sec>`, `PLAYATMOS_SNAPSHOT=<png>`
+  Test hooks: `PLAYATMOS_VOLUME`, `PLAYATMOS_SEEK=<sec>`, `PLAYATMOS_TRACK=<n>`, `PLAYATMOS_SNAPSHOT=<png>`
   (renders the subtitle overlay 3 s after start, plus the whole window as
   `<name>-window.png`; AVKit's controls come out as blank shapes), `PLAYATMOS_STRESS=<n>` (n random
   seeks/skips/subtitle switches and one reopen, then quit)
-- `tools/atmostest.m`: `info` prints the File ▸ Info report, `check` is a one-line
+- `tools/atmostest.m`: `info` prints the File ▸ Info report, `tracks` the cue sheet or chapter tracks, `check` is a one-line
   silent health check, `dump` writes segments to disk, `play` plays through AVPlayer and captures
   per-channel RMS (`CAP_SERIES=1` for a 1 s time series). Pass your device UID as the
   6th argument.

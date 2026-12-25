@@ -1,0 +1,161 @@
+#import "Tracks.h"
+
+static const unsigned long long kMaxCueBytes = 1 << 20;
+static const double kStartSlack = 0.005;   // a seek may land a hair before the track's start
+
+@implementation MediaTrack
+- (instancetype)initWithNumber:(int)number title:(NSString *)title performer:(NSString *)performer start:(double)start {
+    if ((self = [super init])) { _number = number; _title = [title copy]; _performer = [performer copy]; _start = start; }
+    return self;
+}
+@end
+
+NSUInteger trackIndexAt(NSArray<MediaTrack *> *tracks, double t) {
+    if (!tracks.count) return NSNotFound;
+    NSUInteger k = 0;
+    while (k + 1 < tracks.count && tracks[k + 1].start <= t + kStartSlack) k++;
+    return k;
+}
+
+static NSError *cueError(NSString *msg) {
+    return [NSError errorWithDomain:@"PlayAtmos" code:2 userInfo:@{NSLocalizedDescriptionKey: msg}];
+}
+
+// Cue sheets carry no encoding: UTF-8 (or UTF-16 with a BOM) if valid, else Windows Latin 1.
+static NSString *readCue(NSString *path) {
+    NSDictionary *at = [NSFileManager.defaultManager attributesOfItemAtPath:path.stringByResolvingSymlinksInPath error:nil];
+    if (!at || at.fileSize > kMaxCueBytes) return nil;
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    if (!d) return nil;
+    const uint8_t *b = d.bytes;
+    if (d.length >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF)))
+        return [[NSString alloc] initWithData:d encoding:NSUTF16StringEncoding];
+    if (d.length >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) d = [d subdataWithRange:NSMakeRange(3, d.length - 3)];
+    return [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding]
+        ?: [[NSString alloc] initWithData:d encoding:NSWindowsCP1252StringEncoding]
+        ?: [[NSString alloc] initWithData:d encoding:NSISOLatin1StringEncoding];
+}
+
+static NSString *unquote(NSString *s) {
+    s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if (s.length >= 2 && [s hasPrefix:@"\""] && [s hasSuffix:@"\""]) s = [s substringWithRange:NSMakeRange(1, s.length - 2)];
+    return s;
+}
+
+// FILE "name" TYPE  or  FILE name TYPE.  Only the last path component is kept (Windows or
+// Unix separators): the audio is looked for next to the cue sheet, nowhere else.
+static NSString *fileName(NSString *arg) {
+    NSRange q = [arg rangeOfString:@"\"" options:NSBackwardsSearch];
+    if ([arg hasPrefix:@"\""] && q.location > 0) arg = [arg substringWithRange:NSMakeRange(1, q.location - 1)];
+    else {
+        NSRange sp = [arg rangeOfString:@" " options:NSBackwardsSearch];
+        if (sp.location != NSNotFound) arg = [arg substringToIndex:sp.location];
+    }
+    return [arg stringByReplacingOccurrencesOfString:@"\\" withString:@"/"].lastPathComponent;
+}
+
+// mm:ss:ff, 75 frames per second; minutes may exceed 99. Negative if malformed.
+static double cueTime(NSString *s) {
+    int m, sec, f;
+    if (sscanf(s.UTF8String, "%d:%d:%d", &m, &sec, &f) != 3 || m < 0 || sec < 0 || sec > 59 || f < 0 || f > 74) return -1;
+    return m * 60.0 + sec + f / 75.0;
+}
+
+// One FILE section of a sheet.
+@interface CueFile : NSObject {
+@public
+    NSString *name;
+    NSMutableArray<MediaTrack *> *tracks;
+}
+@end
+@implementation CueFile
+@end
+
+@implementation CueSheet
+
++ (NSArray<CueFile *> *)parse:(NSString *)text title:(NSString **)title performer:(NSString **)performer {
+    NSMutableArray<CueFile *> *files = [NSMutableArray array];
+    NSString *tTitle = nil, *tPerf = nil;
+    int number = 0;          // current TRACK, 0 outside audio tracks
+    BOOL inTracks = NO;
+    for (NSString *raw in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        NSRange sp = [line rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet];
+        if (sp.location == NSNotFound) continue;
+        NSString *key = [line substringToIndex:sp.location].uppercaseString;
+        NSString *arg = [[line substringFromIndex:sp.location] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if ([key isEqualToString:@"FILE"]) {
+            CueFile *f = [CueFile new];
+            f->name = fileName(arg); f->tracks = [NSMutableArray array];
+            [files addObject:f];
+        } else if ([key isEqualToString:@"TRACK"]) {
+            inTracks = YES;
+            number = [arg.uppercaseString hasSuffix:@"AUDIO"] ? arg.intValue : 0;
+            tTitle = tPerf = nil;
+        } else if ([key isEqualToString:@"TITLE"]) {
+            NSString *v = unquote(arg);
+            if (!v.length) continue;
+            if (inTracks) tTitle = v; else *title = v;
+        } else if ([key isEqualToString:@"PERFORMER"]) {
+            NSString *v = unquote(arg);
+            if (!v.length) continue;
+            if (inTracks) tPerf = v; else *performer = v;
+        } else if ([key isEqualToString:@"INDEX"] && number > 0 && files.count && arg.intValue == 1) {
+            NSRange s2 = [arg rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet];
+            if (s2.location == NSNotFound) continue;
+            double t = cueTime([[arg substringFromIndex:s2.location] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
+            NSMutableArray<MediaTrack *> *tr = files.lastObject->tracks;
+            if (t < 0 || (tr.count && t <= tr.lastObject.start)) continue;   // malformed or out of order
+            [tr addObject:[[MediaTrack alloc] initWithNumber:number title:tTitle ?: [NSString stringWithFormat:@"Track %d", number]
+                                                   performer:tPerf start:t]];
+            number = 0;
+        }
+    }
+    return files;
+}
+
+- (instancetype)initWithPath:(NSString *)path audio:(NSString *)audio file:(CueFile *)f title:(NSString *)title performer:(NSString *)performer {
+    if ((self = [super init])) { _path = path; _audioPath = audio; _tracks = [f->tracks copy]; _title = title; _performer = performer; }
+    return self;
+}
+
+// The named file in dir (any case), else one with the same base name and an audio extension
+// (sheets often still name the .wav an album was compressed from).
+static NSString *findAudio(NSString *dir, NSString *name, NSString *cueStem) {
+    NSArray<NSString *> *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
+    for (NSString *n in names) if (![n.pathExtension.lowercaseString isEqualToString:@"cue"] && [n caseInsensitiveCompare:name] == NSOrderedSame) return [dir stringByAppendingPathComponent:n];
+    NSArray *exts = @[@"wv", @"flac", @"wav", @"mka", @"mkv", @"m4a", @"ape", @"dsf"];
+    for (NSString *stem in @[name.stringByDeletingPathExtension, cueStem])
+        for (NSString *e in exts)
+            for (NSString *n in names)
+                if ([n.pathExtension.lowercaseString isEqualToString:e] && [n.stringByDeletingPathExtension caseInsensitiveCompare:stem] == NSOrderedSame)
+                    return [dir stringByAppendingPathComponent:n];
+    return nil;
+}
+
++ (instancetype)sheetWithPath:(NSString *)path error:(NSError **)error {
+    NSString *text = readCue(path), *title = nil, *perf = nil;
+    NSString *msg = nil, *audio = nil;
+    NSArray<CueFile *> *files = text ? [self parse:text title:&title performer:&perf] : nil;
+    if (!text) msg = @"Could not read the cue sheet.";
+    else if (!files.count) msg = @"The cue sheet doesn't name an audio file.";
+    else if (files.count > 1)
+        msg = [NSString stringWithFormat:@"The cue sheet lists %lu separate audio files. Only cue sheets for a single file are supported; open the audio files themselves.", (unsigned long)files.count];
+    else if (!files[0]->tracks.count) msg = @"The cue sheet has no audio tracks.";
+    else if (!(audio = findAudio(path.stringByDeletingLastPathComponent, files[0]->name, path.lastPathComponent.stringByDeletingPathExtension)))
+        msg = [NSString stringWithFormat:@"The cue sheet's audio file “%@” is not in the same folder.", files[0]->name];
+    if (msg) { if (error) *error = cueError(msg); return nil; }
+    return [[self alloc] initWithPath:path audio:audio file:files[0] title:title performer:perf];
+}
+
++ (instancetype)sheetBesideAudio:(NSString *)audioPath {
+    NSString *dir = audioPath.stringByDeletingLastPathComponent, *stem = audioPath.lastPathComponent.stringByDeletingPathExtension;
+    for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+        if (![n.pathExtension.lowercaseString isEqualToString:@"cue"] ||
+            [n.stringByDeletingPathExtension caseInsensitiveCompare:stem] != NSOrderedSame) continue;
+        CueSheet *c = [self sheetWithPath:[dir stringByAppendingPathComponent:n] error:nil];
+        if (c && [c.audioPath.lastPathComponent isEqualToString:audioPath.lastPathComponent]) return c;
+    }
+    return nil;
+}
+@end

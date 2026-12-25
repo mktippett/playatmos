@@ -7,6 +7,7 @@
 // 5.1 bed only.  AVPlayer cannot open MKV, so we hand it HLS instead.
 
 #import <Foundation/Foundation.h>
+#import "Tracks.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -37,6 +38,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly, nullable) NSData *coverArt;
 @property (readonly) NSUInteger segmentCount;
 @property (readonly) double duration;
+/// The container's chapters (empty if none).
+@property (readonly) NSArray<MediaTrack *> *chapters;
 /// Multi-line plain-text report: container, every stream, and what is being played.
 /// Built once when the file is opened (safe to read from any thread).
 @property (readonly) NSString *fileInfo;
