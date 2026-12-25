@@ -1,18 +1,11 @@
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <libavutil/intreadwrite.h>
 #import "Segmenter.h"
-#include <libavformat/avformat.h>
-#include <libavcodec/avcodec.h>
-#include <libavutil/avutil.h>
-#include <libavutil/pixdesc.h>
-#include <libavutil/dovi_meta.h>
-#include <libavutil/mastering_display_metadata.h>
-#include <libswresample/swresample.h>
+#import "Packets.h"
+#import "Album.h"
+#import "AudioDecoder.h"
+#import "DRPStream.h"
+#import "FileInfo.h"
+#import "MP4Boxes.h"
 #include <libswscale/swscale.h>
-#include <fcntl.h>
-#include <errno.h>
 
 // ---------------------------------------------------------------------------
 // Tunables
@@ -21,314 +14,8 @@ static const double kTargetSegmentSeconds = 6.0;
 // timestamps of video are synthesised from sorted PTS, so PTS must lead DTS
 // by at least the B-frame reorder depth for composition offsets to stay >= 0.
 static const int64_t kPresentationOffsetUs = 500000;
-// How far before a segment's start we seek, so interleaved audio that
-// precedes the video keyframe in the file is not missed.
-static const int64_t kSeekMarginUs = 2000000;
-
-// ---------------------------------------------------------------------------
-// Small growable packet list
-typedef struct { AVPacket **p; int n, cap; } PktList;
-static void pl_push(PktList *l, AVPacket *pk) {
-    if (l->n == l->cap) { l->cap = l->cap ? l->cap * 2 : 256; l->p = realloc(l->p, sizeof(AVPacket *) * l->cap); }
-    l->p[l->n++] = pk;
-}
-static void pl_free(PktList *l) { for (int i = 0; i < l->n; i++) av_packet_free(&l->p[i]); free(l->p); *l = (PktList){0}; }
-// Container metadata strings: UTF-8 per spec, but older files (AVI) may carry Latin-1,
-// where @(s) would give nil. Latin-1 decoding never fails.
-static NSString *tagString(const char *s) {
-    if (!s) return nil;
-    return [NSString stringWithUTF8String:s] ?: [NSString stringWithCString:s encoding:NSISOLatin1StringEncoding];
-}
 
 static int cmp_i64(const void *a, const void *b) { int64_t x = *(const int64_t *)a, y = *(const int64_t *)b; return (x > y) - (x < y); }
-
-// ---------------------------------------------------------------------------
-// Big-endian box writer
-@interface BoxWriter : NSObject { @public NSMutableData *d; }
-@end
-@implementation BoxWriter
-- (instancetype)init { if ((self = [super init])) d = [NSMutableData data]; return self; }
-- (void)u8:(uint8_t)v { [d appendBytes:&v length:1]; }
-- (void)u32:(uint32_t)v { uint32_t b = CFSwapInt32HostToBig(v); [d appendBytes:&b length:4]; }
-- (void)u64:(uint64_t)v { uint64_t b = CFSwapInt64HostToBig(v); [d appendBytes:&b length:8]; }
-- (NSUInteger)begin:(const char *)type { NSUInteger at = d.length; [self u32:0]; [d appendBytes:type length:4]; return at; }
-- (void)end:(NSUInteger)at { uint32_t sz = CFSwapInt32HostToBig((uint32_t)(d.length - at)); [d replaceBytesInRange:NSMakeRange(at, 4) withBytes:&sz]; }
-- (void)patch32:(NSUInteger)at value:(uint32_t)v { uint32_t b = CFSwapInt32HostToBig(v); [d replaceBytesInRange:NSMakeRange(at, 4) withBytes:&b]; }
-@end
-
-static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
-
-// Find a child box of the given type inside [p, p+len).  Returns pointer to box start.
-static const uint8_t *findBox(const uint8_t *p, size_t len, const char *type, size_t *boxLen) {
-    size_t o = 0;
-    while (o + 8 <= len) {
-        uint32_t sz = rd32(p + o);
-        if (sz < 8 || o + sz > len) return NULL;
-        if (memcmp(p + o + 4, type, 4) == 0) { *boxLen = sz; return p + o; }
-        o += sz;
-    }
-    return NULL;
-}
-
-// ---------------------------------------------------------------------------
-// Dolby Reference Player (optional, never bundled)
-//
-// DRP ships Dolby's TrueHD/Atmos decoder as GStreamer plugins plus its own
-// gst-launch-1.0.  Its binaries are x86_64, so it runs as a separate process
-// (under Rosetta), reading TrueHD on stdin and writing PCM on stdout.
-// PLAYATMOS_DRP=0 disables it; PLAYATMOS_DRP=<path to the .app> overrides the location.
-static NSString *drpResources(NSString *app) {
-    return [app stringByAppendingPathComponent:@"Contents/Frameworks/GStreamer.framework/Versions/1_16/Resources"];
-}
-
-static NSString *findDRP(void) {
-    const char *env = getenv("PLAYATMOS_DRP");
-    if (env && !strcmp(env, "0")) return nil;
-    NSMutableArray<NSString *> *cands = [NSMutableArray array];
-    if (env && env[0] && strcmp(env, "1")) [cands addObject:@(env)];
-    [cands addObjectsFromArray:@[@"/Applications/Dolby/Dolby Reference Player.app", @"/Applications/Dolby Reference Player.app",
-                                 [NSHomeDirectory() stringByAppendingPathComponent:@"Applications/Dolby/Dolby Reference Player.app"]]];
-    NSFileManager *fm = NSFileManager.defaultManager;
-    for (NSString *app in cands) {
-        NSString *dec = [app stringByAppendingPathComponent:@"Contents/PlugIns/gst-plugins/libdlbtruehddec.dylib"];
-        if ([fm isExecutableFileAtPath:[drpResources(app) stringByAppendingPathComponent:@"bin/gst-launch-1.0"]] && [fm fileExistsAtPath:dec]) return app;
-    }
-    return nil;
-}
-
-static BOOL isAtmosTrueHD(const AVCodecParameters *p) {
-    return p->codec_id == AV_CODEC_ID_TRUEHD && p->profile == AV_PROFILE_TRUEHD_ATMOS;
-}
-
-// DRPStream: one continuous DRP decode of a file's TrueHD track.  DRP renders the
-// Atmos (16-channel) presentation only when decoding from the stream's first access
-// unit: it refuses every later major sync (tested: none of 1,124 in two minutes of
-// music), and splicing the stream's start onto a later point gives digital silence.
-// So one process decodes from the start, at ~27x real time, into a window of 7.1.4
-// PCM around the most recently requested position.  Requests the window can't serve
-// soon (a seek far ahead, or back past the window, which restarts the decode from
-// the start) get nil, and the caller serves the bed instead.
-static const int kFrameBytes = 36;                 // one 7.1.4 frame as 24-bit PCM
-static const int64_t kDrpAheadFrames = 40 * 48000;  // decode at most this far past the request
-// Keep this much before it: the latest request runs ~15 s ahead of the playhead, so
-// skips back of up to ~100 s stay in the window (a restart would mean minutes of bed
-// deep into a film).  Window ~160 s x 1.7 MB/s = ~280 MB.
-static const int64_t kDrpBehindFrames = 120 * 48000;
-static const int64_t kDrpCatchupFrames = 60 * 48000;// wait for the decoder (~2 s) when it is at most this far behind
-
-@interface DRPStream : NSObject
-- (instancetype)initWithApp:(NSString *)app path:(NSString *)path stream:(int)st firstFrame:(int64_t)p0;
-/// 24-bit 7.1.4 frames (FFmpeg order) for [n0, n1), n1 = INT64_MAX for "to the end".
-/// Waits up to `timeout` s for the decoder; nil when they aren't available.
-- (nullable NSData *)framesFrom:(int64_t)n0 to:(int64_t)n1 wait:(double)timeout;
-- (void)stop;
-/// The decoder ended without producing any audio (DRP or Rosetta unusable).
-@property (readonly) BOOL failed;
-@end
-
-@implementation DRPStream {
-    NSString *_app, *_path;
-    int _st;
-    int64_t _p0;            // position (in frames) of the stream's first access unit
-    NSCondition *_cv;       // guards everything below
-    unsigned _gen;          // decode generation; threads of an older one exit
-    NSTask *_task;
-    NSMutableData *_buf;    // frames [_bufStart, _decoded)
-    int64_t _bufStart, _decoded;
-    int64_t _want;          // start of the most recent request
-    BOOL _ended, _complete, _fedAll, _everOutput, _stopping;
-}
-
-- (instancetype)initWithApp:(NSString *)app path:(NSString *)path stream:(int)st firstFrame:(int64_t)p0 {
-    if ((self = [super init])) {
-        _app = app; _path = path; _st = st; _p0 = p0;
-        _cv = [NSCondition new];
-        _buf = [NSMutableData data];
-        [_cv lock]; [self launchLocked]; [_cv unlock];
-    }
-    return self;
-}
-
-- (BOOL)failed { [_cv lock]; BOOL f = _ended && !_everOutput; [_cv unlock]; return f; }
-
-- (void)stop {
-    [_cv lock];
-    _stopping = YES; _gen++;
-    if (_task.isRunning) [_task terminate];
-    _task = nil;
-    [_cv broadcast];
-    [_cv unlock];
-}
-
-// Start (or restart) decoding from the first access unit.  Called with _cv held.
-- (void)launchLocked {
-    if (_task.isRunning) [_task terminate];
-    unsigned gen = ++_gen;
-    _buf.length = 0; _bufStart = _decoded = _p0;
-    _ended = _complete = _fedAll = NO;
-    NSString *res = drpResources(_app);
-    NSString *cache = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"PlayAtmos"];
-    [NSFileManager.defaultManager createDirectoryAtPath:cache withIntermediateDirectories:YES attributes:nil error:nil];
-    NSTask *task = [NSTask new];
-    task.executableURL = [NSURL fileURLWithPath:[res stringByAppendingPathComponent:@"bin/gst-launch-1.0"]];
-    task.arguments = @[@"-q", @"fdsrc", @"fd=0", @"!", @"dlbtruehdparse", @"align-major-sync=false", @"!",
-                       @"dlbaudiodecbin", @"truehddec-presentation=16", @"out-ch-config=7.1.4", @"truehddec-drc-mode=disabled", @"!",
-                       @"audio/x-raw,format=S32LE,channels=12", @"!", @"fdsink", @"fd=1"];
-    // Only DRP's own GStreamer: plugins from the bundle, and a registry cache of our
-    // own (built on first use, which takes ~15 s once).
-    task.environment = @{ @"GST_PLUGIN_SYSTEM_PATH_1_0": [res stringByAppendingPathComponent:@"lib/gstreamer-1.0"],
-                          @"GST_PLUGIN_PATH_1_0": [_app stringByAppendingPathComponent:@"Contents/PlugIns/gst-plugins"],
-                          @"GST_PLUGIN_SCANNER": [res stringByAppendingPathComponent:@"libexec/gst-plugin-scanner"],
-                          @"GST_REGISTRY_1_0": [cache stringByAppendingPathComponent:@"drp_gst_registry.bin"] };
-    NSPipe *in = [NSPipe pipe], *out = [NSPipe pipe];
-    task.standardInput = in; task.standardOutput = out;
-    task.standardError = [NSFileHandle fileHandleWithNullDevice];
-    if (![task launchAndReturnError:nil]) { _ended = YES; [_cv broadcast]; return; }
-    _task = task;
-    NSFileHandle *wh = in.fileHandleForWriting, *rh = out.fileHandleForReading;
-    fcntl(wh.fileDescriptor, F_SETNOSIGPIPE, 1);   // DRP exiting early must not kill us with SIGPIPE
-    [NSThread detachNewThreadWithBlock:^{ [self feed:gen to:wh]; }];
-    [NSThread detachNewThreadWithBlock:^{ [self read:gen from:rh task:task]; }];
-}
-
-- (BOOL)current:(unsigned)gen { [_cv lock]; BOOL c = gen == _gen && !_stopping; [_cv unlock]; return c; }
-
-// Feeder: every packet of the TrueHD stream, in file order, from its first one.
-- (void)feed:(unsigned)gen to:(NSFileHandle *)wh {
-    AVFormatContext *f = NULL;
-    BOOL all = NO;
-    if (avformat_open_input(&f, _path.fileSystemRepresentation, NULL, NULL) >= 0 && avformat_find_stream_info(f, NULL) >= 0 && _st < (int)f->nb_streams) {
-        for (unsigned i = 0; i < f->nb_streams; i++) f->streams[i]->discard = (int)i == _st ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
-        AVPacket *pk = av_packet_alloc();
-        int fd = wh.fileDescriptor, n = 0;
-        for (;;) {
-            if (av_read_frame(f, pk) < 0) { all = YES; break; }
-            BOOL ok = YES;
-            if (pk->stream_index == _st) {
-                const uint8_t *b = pk->data; size_t left = (size_t)pk->size;
-                while (left) {
-                    ssize_t w = write(fd, b, left);
-                    if (w < 0 && errno == EINTR) continue;
-                    if (w <= 0) { ok = NO; break; }
-                    b += w; left -= (size_t)w;
-                }
-            }
-            av_packet_unref(pk);
-            if (!ok || ((++n & 255) == 0 && ![self current:gen])) break;
-        }
-        av_packet_free(&pk);
-    }
-    if (f) avformat_close_input(&f);
-    [wh closeFile];
-    [_cv lock];
-    if (gen == _gen) _fedAll = all;
-    [_cv unlock];
-}
-
-// Reader: DRP's S32 frames (L R C LFE Ls Rs Lrs Rrs Ltf Rtf Ltr Rtr) become 24-bit
-// frames in FFmpeg's 7.1.4 order (FL FR FC LFE BL BR SL SR TFL TFR TBL TBR).
-- (void)read:(unsigned)gen from:(NSFileHandle *)rh task:(NSTask *)task {
-    static const int src[12] = { 0, 1, 2, 3, 6, 7, 4, 5, 8, 9, 10, 11 };
-    enum { kChunk = 2048 };
-    uint8_t *in = malloc(48 * kChunk), *conv = malloc(kFrameBytes * kChunk);
-    size_t have = 0;
-    int fd = rh.fileDescriptor;
-    for (;;) {
-        ssize_t n = read(fd, in + have, 48 * kChunk - have);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        have += (size_t)n;
-        size_t frames = have / 48;
-        if (!frames) continue;
-        [_cv lock];
-        BOOL skip = gen == _gen && _decoded + (int64_t)frames <= _want - kDrpBehindFrames;
-        [_cv unlock];
-        const int32_t *s = (const int32_t *)in; uint8_t *d = conv;
-        if (!skip)   // a chunk wholly before the window is dropped unconverted
-            for (size_t j = 0; j < frames; j++, s += 12)
-                for (int c = 0; c < 12; c++) {
-                    uint32_t v = (uint32_t)s[src[c]];
-                    *d++ = (uint8_t)(v >> 8); *d++ = (uint8_t)(v >> 16); *d++ = (uint8_t)(v >> 24);
-                }
-        if (![self deliver:skip ? NULL : conv frames:(int64_t)frames gen:gen]) break;
-        memmove(in, in + frames * 48, have - frames * 48);
-        have -= frames * 48;
-    }
-    free(in); free(conv);
-    [rh closeFile];
-    if (task.isRunning && ![self current:gen]) [task terminate];
-    [task waitUntilExit];
-    [_cv lock];
-    if (gen == _gen) {
-        _ended = YES;
-        _complete = _fedAll && task.terminationStatus == 0;
-        [_cv broadcast];
-    }
-    [_cv unlock];
-}
-
-- (BOOL)deliver:(const uint8_t *)conv frames:(int64_t)n gen:(unsigned)gen {
-    [_cv lock];
-    // Back-pressure: stop reading (DRP then blocks) once far enough past the request.
-    while (gen == _gen && !_stopping && _decoded >= _want + kDrpAheadFrames) [_cv wait];
-    if (gen != _gen || _stopping) { [_cv unlock]; return NO; }
-    int64_t keepFrom = _want - kDrpBehindFrames;
-    int64_t first = MAX(_decoded, keepFrom);
-    if (first >= _decoded + n || !conv) {      // all before the window: skip ahead
-        _buf.length = 0; _bufStart = _decoded + n;
-    } else {
-        // The buffer must stay contiguous: if the window now starts inside this chunk,
-        // everything older is out of it anyway.
-        if (_buf.length == 0 || first > _decoded) { _buf.length = 0; _bufStart = first; }
-        [_buf appendBytes:conv + (first - _decoded) * kFrameBytes length:(NSUInteger)((_decoded + n - first) * kFrameBytes)];
-    }
-    _decoded += n;
-    _everOutput = YES;
-    // Drop what fell out of the window, in large steps (each one moves the buffer).
-    if (_bufStart < keepFrom - 10 * 48000) {
-        int64_t drop = MIN(keepFrom - _bufStart, _decoded - _bufStart);
-        [_buf replaceBytesInRange:NSMakeRange(0, (NSUInteger)(drop * kFrameBytes)) withBytes:NULL length:0];
-        _bufStart += drop;
-    }
-    [_cv broadcast];
-    [_cv unlock];
-    return YES;
-}
-
-- (NSData *)framesFrom:(int64_t)n0 to:(int64_t)n1 wait:(double)timeout {
-    [_cv lock];
-    NSData *res = nil;
-    if (_stopping) { [_cv unlock]; return nil; }
-    _want = n0;
-    [_cv broadcast];   // the reader may skip ahead or resume
-    // Before the stream's first frame counts as the window's start (silence there).
-    int64_t lo = _bufStart == _p0 ? MIN(n0, _p0) : _bufStart;
-    if (n0 < lo && !(_ended && !_everOutput)) {
-        // Before the window: decoding has to start over from the beginning.
-        [self launchLocked];
-        _want = n0;
-        [_cv unlock];
-        return nil;
-    }
-    BOOL toEnd = n1 == INT64_MAX;
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
-    // Wait only if the decoder is close; far behind (after a seek) the bed plays meanwhile.
-    if (n0 - _decoded <= kDrpCatchupFrames)
-        while (!_stopping && !_ended && (toEnd || _decoded < n1) && [_cv waitUntilDate:deadline]) ;
-    int64_t end = toEnd ? (_complete ? _decoded : INT64_MAX) : n1;
-    if (getenv("PLAYATMOS_DRP_DEBUG"))
-        fprintf(stderr, "[drp] request %.1f s: decoder at %.1f s, window from %.1f s -> %s\n", n0 / 48000.0, _decoded / 48000.0,
-                _bufStart / 48000.0, (end != INT64_MAX && _decoded >= end && n0 >= lo) ? "atmos" : "bed");
-    if (!_stopping && end != INT64_MAX && _decoded >= end && n0 >= lo && end > n0) {
-        NSMutableData *d = [NSMutableData dataWithLength:(NSUInteger)((MIN(end, _bufStart) > n0 ? MIN(end, _bufStart) - n0 : 0) * kFrameBytes)];
-        int64_t from = MAX(n0, _bufStart);
-        if (end > from) [d appendData:[_buf subdataWithRange:NSMakeRange((NSUInteger)((from - _bufStart) * kFrameBytes), (NSUInteger)((end - from) * kFrameBytes))]];
-        res = d;
-    }
-    [_cv unlock];
-    return res;
-}
-@end
 
 // ---------------------------------------------------------------------------
 typedef struct {
@@ -338,21 +25,6 @@ typedef struct {
     uint32_t timescale;  // output media timescale (from generated moov)
     int frameSize;       // audio samples per packet when constant (0 otherwise)
 } Track;
-
-// One file of an album (a folder of tracks): where it lies on the album's timeline.
-@interface AlbumPart : NSObject {
-@public
-    NSString *path, *title, *artist, *album, *albumArtist;
-    int disc, track;
-    enum AVCodecID codec;
-    int rate;
-    AVChannelLayout layout;
-    int64_t first, count;     // samples
-}
-@end
-@implementation AlbumPart
-- (void)dealloc { av_channel_layout_uninit(&layout); }
-@end
 
 @implementation Segmenter {
     NSString *_path;
@@ -371,25 +43,15 @@ typedef struct {
     // Fallback for audio AVPlayer cannot take as-is (TrueHD, DTS, FLAC, PCM, ...):
     // decode with libavcodec and re-encode losslessly to ALAC (stereo or 5.1).
     BOOL _transcode;
-    AVCodecContext *_dec;
-    AVChannelLayout _outLayout;
-    int _outRate;
+    AudioDecoder *_dec;
     // TrueHD Atmos with the Dolby Reference Player installed: its decoder renders the
     // objects to 7.1.4, carried to AVPlayer as 12-channel 24-bit PCM ('ipcm').
     BOOL _drp;
     NSString *_drpApp;
     DRPStream *_drpStream;
-    // Audio track sent as 12-channel 24-bit PCM: DRP's output, or a source that is
-    // already 7.1.4 (WAV, WavPack), whose heights ALAC could not carry.
-    BOOL _pcm714;
-    // Album: the parts in playing order (nil for a single file). Segments are filled from
-    // whichever parts they span, through one light Segmenter per part, opened on demand
-    // (few at a time: apps have a low open-file limit). _fmt is the first part.
-    NSArray<AlbumPart *> *_parts;
-    NSString *_folder;
-    int64_t _albumSamples;
-    NSMutableDictionary<NSNumber *, Segmenter *> *_partReaders;
-    BOOL _atStart;        // part reader: just opened, nothing read yet
+    // Folder played as an album (nil for a single file).  Segments are filled from
+    // whichever tracks they span; _fmt is the first track.
+    Album *_folderAlbum;
     // The last transcoded segment has stand-in audio: the bed instead of Atmos, or silence
     // for album samples that could not be read.  Not cached, so a later request tries again.
     BOOL _standIn;
@@ -467,8 +129,7 @@ static int audioScore(const AVStream *s) {
     if (_vdec) avcodec_free_context(&_vdec);
     if (_sws) sws_freeContext(_sws);
     if (_silence) av_packet_free(&_silence);
-    if (_dec) avcodec_free_context(&_dec);
-    av_channel_layout_uninit(&_outLayout);
+    _dec = nil;   // before the stream it refers to
     if (_fmt) avformat_close_input(&_fmt);
     free(_starts);
 }
@@ -477,8 +138,10 @@ static int audioScore(const AVStream *s) {
     av_log_set_level(AV_LOG_ERROR);
     BOOL isDir = NO;
     if ([NSFileManager.defaultManager fileExistsAtPath:_path isDirectory:&isDir] && isDir) {
-        NSString *e = [self findAlbum];
-        if (e) return e;
+        NSString *single = nil, *e = nil;
+        _folderAlbum = [Album albumInFolder:_path single:&single message:&e];
+        if (!_folderAlbum && !single) return e;
+        _path = single ?: _folderAlbum.parts[0]->path;
     }
     // Analyse further than FFmpeg's default (~5 s): some files start their audio
     // late (e.g. at 9 s), and E-AC-3 Atmos (JOC) is only detected by decoding a frame.
@@ -549,8 +212,9 @@ static int audioScore(const AVStream *s) {
         } else {
             BOOL thdAtmos = isAtmosTrueHD(p);
             if (thdAtmos && p->sample_rate == 48000 && (_drpApp = findDRP())) _drp = YES;
-            NSString *e = [self setupTranscode];
-            if (e) return e;
+            NSString *e = nil;
+            _dec = [AudioDecoder decoderForStream:st as714:_drp message:&e];
+            if (!_dec) return e;
             [self describeTranscode];
             if (_drp) {
                 int64_t st0 = st->start_time != AV_NOPTS_VALUE ? st->start_time : 0;
@@ -567,12 +231,15 @@ static int audioScore(const AVStream *s) {
     }
 
     _hasVideo = _v.st >= 0;
-    [self readTags];
+    FileTags *tags = [[FileTags alloc] initWithFormat:_fmt path:_path];
+    _title = tags.title; _artist = tags.artist; _album = tags.album;
+    _coverArt = tags.coverArt; _coverFile = tags.coverFile;
+    [self describeBrief];
     _duration = _fmt->duration > 0 ? _fmt->duration / (double)AV_TIME_BASE : 0;
-    if (_parts) {
-        _duration = _albumSamples / (double)_outRate;
-        AlbumPart *p = _parts[0];
-        _album = p->album ?: _folder.lastPathComponent;
+    if (_folderAlbum) {
+        _duration = _folderAlbum.samples / (double)_folderAlbum.rate;
+        AlbumPart *p = _folderAlbum.parts[0];
+        _album = p->album ?: _folderAlbum.folder.lastPathComponent;
         _title = _album;
         _artist = p->albumArtist ?: p->artist;
     }
@@ -595,155 +262,19 @@ static int audioScore(const AVStream *s) {
         [ch addObject:[[MediaTrack alloc] initWithNumber:n title:e && e->value[0] ? tagString(e->value) : [NSString stringWithFormat:@"Chapter %d", n]
                                                performer:nil start:MAX(0, t)]];
     }
-    if (_parts) {
+    if (_folderAlbum) {
         [ch removeAllObjects];
-        for (AlbumPart *p in _parts)
+        for (AlbumPart *p in _folderAlbum.parts)
             [ch addObject:[[MediaTrack alloc] initWithNumber:(int)ch.count + 1 title:p->title
                                                    performer:[p->artist isEqualToString:_artist ?: @""] ? nil : p->artist
-                                                       start:p->first / (double)_outRate]];
+                                                       start:p->first / (double)_folderAlbum.rate]];
     }
     _chapters = ch;
     return nil;
 }
 
-// --- File info (File ▸ Info) --------------------------------------------------
-// Bitrate of a stream: codec parameters, else the Matroska statistics tag
-// mkvmerge writes ("BPS", possibly with a language suffix).
-static int64_t streamBitrate(const AVStream *st) {
-    if (st->codecpar->bit_rate > 0) return st->codecpar->bit_rate;
-    const AVDictionaryEntry *e = av_dict_get(st->metadata, "BPS", NULL, AV_DICT_IGNORE_SUFFIX);
-    return e ? strtoll(e->value, NULL, 10) : 0;
-}
-
-static NSString *sizeString(long long b) {
-    return [NSByteCountFormatter stringFromByteCount:b countStyle:NSByteCountFormatterCountStyleFile];
-}
-
-static const AVPacketSideData *sideData(const AVCodecParameters *p, enum AVPacketSideDataType t) {
-    for (int k = 0; k < p->nb_coded_side_data; k++) if (p->coded_side_data[k].type == t) return &p->coded_side_data[k];
-    return NULL;
-}
-
-// Second line of a video stream's entry: shape, scan, color and HDR metadata.
-static NSString *videoDetails(const AVStream *st) {
-    const AVCodecParameters *p = st->codecpar;
-    NSMutableArray *f = [NSMutableArray array];
-    AVRational sar = st->sample_aspect_ratio.num ? st->sample_aspect_ratio : p->sample_aspect_ratio;
-    if (!sar.num || !sar.den) sar = (AVRational){1, 1};
-    if (p->width > 0 && p->height > 0) {
-        AVRational dar;
-        av_reduce(&dar.num, &dar.den, (int64_t)p->width * sar.num, (int64_t)p->height * sar.den, 1 << 20);
-        double r = av_q2d(dar);
-        [f addObject:[NSString stringWithFormat:@"DAR %.2f:1%@", r, sar.num != sar.den ? @" (anamorphic)" : @""]];
-    }
-    if (p->field_order == AV_FIELD_PROGRESSIVE) [f addObject:@"progressive"];
-    else if (p->field_order != AV_FIELD_UNKNOWN) [f addObject:p->field_order == AV_FIELD_TT || p->field_order == AV_FIELD_TB ? @"interlaced, top field first" : @"interlaced, bottom field first"];
-    if (p->color_primaries != AVCOL_PRI_UNSPECIFIED || p->color_trc != AVCOL_TRC_UNSPECIFIED || p->color_space != AVCOL_SPC_UNSPECIFIED)
-        [f addObject:[NSString stringWithFormat:@"color %s/%s/%s, %s range", av_color_primaries_name(p->color_primaries) ?: "?",
-                      av_color_transfer_name(p->color_trc) ?: "?", av_color_space_name(p->color_space) ?: "?",
-                      p->color_range == AVCOL_RANGE_JPEG ? "full" : p->color_range == AVCOL_RANGE_MPEG ? "limited" : "unknown"]];
-    const AVPacketSideData *sd = sideData(p, AV_PKT_DATA_MASTERING_DISPLAY_METADATA);
-    if (sd && sd->size >= sizeof(AVMasteringDisplayMetadata)) {
-        const AVMasteringDisplayMetadata *m = (const void *)sd->data;
-        if (m->has_luminance) [f addObject:[NSString stringWithFormat:@"mastering %.0f/%.4g nits", av_q2d(m->max_luminance), av_q2d(m->min_luminance)]];
-    }
-    sd = sideData(p, AV_PKT_DATA_CONTENT_LIGHT_LEVEL);
-    if (sd && sd->size >= sizeof(AVContentLightMetadata)) {
-        const AVContentLightMetadata *c = (const void *)sd->data;
-        [f addObject:[NSString stringWithFormat:@"MaxCLL %u, MaxFALL %u", c->MaxCLL, c->MaxFALL]];
-    }
-    sd = sideData(p, AV_PKT_DATA_DOVI_CONF);
-    if (sd && sd->size >= sizeof(AVDOVIDecoderConfigurationRecord)) {
-        const AVDOVIDecoderConfigurationRecord *d = (const void *)sd->data;
-        static const char *const compat[] = { "no fallback", "HDR10 fallback", "SDR fallback", "?", "HLG fallback", "?", "Blu-ray HDR10 fallback" };
-        uint8_t c = d->dv_bl_signal_compatibility_id;
-        [f addObject:[NSString stringWithFormat:@"Dolby Vision profile %u.%u, level %u, %s%s", d->dv_profile, c, d->dv_level,
-                      c < 7 ? compat[c] : "?", d->el_present_flag ? ", enhancement layer" : ""]];
-    }
-    return f.count ? [f componentsJoinedByString:@", "] : nil;
-}
-
-static NSString *hms(double s) {
-    long t = lround(s);
-    return [NSString stringWithFormat:@"%ld:%02ld:%02ld", t / 3600, t / 60 % 60, t % 60];
-}
-
-- (NSString *)describeStream:(unsigned)i {
-    AVStream *st = _fmt->streams[i];
-    AVCodecParameters *p = st->codecpar;
-    NSMutableArray *f = [NSMutableArray array];
-    const char *prof = avcodec_profile_name(p->codec_id, p->profile);
-    [f addObject:[NSString stringWithFormat:@"%s%s%s", avcodec_get_name(p->codec_id), prof ? " " : "", prof ?: ""]];
-    if (p->codec_type == AVMEDIA_TYPE_VIDEO) {
-        if (p->width > 0) [f addObject:[NSString stringWithFormat:@"%dx%d", p->width, p->height]];
-        AVRational fr = st->avg_frame_rate.num ? st->avg_frame_rate : st->r_frame_rate;
-        if (fr.num > 0 && fr.den > 0) [f addObject:[NSString stringWithFormat:@"%.3g fps", av_q2d(fr)]];
-        const char *pix = av_get_pix_fmt_name(p->format);
-        if (pix) [f addObject:@(pix)];
-        if (p->color_trc == AVCOL_TRC_SMPTE2084) [f addObject:@"HDR10 (PQ)"];
-        else if (p->color_trc == AVCOL_TRC_ARIB_STD_B67) [f addObject:@"HLG"];
-        if (sideData(p, AV_PKT_DATA_DOVI_CONF)) [f addObject:@"Dolby Vision"];
-    } else if (p->codec_type == AVMEDIA_TYPE_AUDIO) {
-        char lay[64] = "";
-        av_channel_layout_describe(&p->ch_layout, lay, sizeof lay);
-        [f addObject:[NSString stringWithFormat:@"%d ch (%s)", p->ch_layout.nb_channels, lay]];
-        if (p->sample_rate) [f addObject:[NSString stringWithFormat:@"%.1f kHz", p->sample_rate / 1000.0]];
-        if (p->bits_per_raw_sample > 0) [f addObject:[NSString stringWithFormat:@"%d-bit", p->bits_per_raw_sample]];
-    }
-    int64_t br = streamBitrate(st);
-    if (br > 0) [f addObject:br >= 1000000 ? [NSString stringWithFormat:@"%.1f Mb/s", br / 1e6]
-                                           : [NSString stringWithFormat:@"%lld kb/s", (long long)(br / 1000)]];
-    const AVDictionaryEntry *nb = av_dict_get(st->metadata, "NUMBER_OF_BYTES", NULL, AV_DICT_IGNORE_SUFFIX);
-    if (nb && strtoll(nb->value, NULL, 10) > 0) [f addObject:sizeString(strtoll(nb->value, NULL, 10))];
-    if (st->disposition & AV_DISPOSITION_DEFAULT) [f addObject:@"default"];
-    if (st->disposition & AV_DISPOSITION_FORCED) [f addObject:@"forced"];
-    if (st->disposition & AV_DISPOSITION_HEARING_IMPAIRED) [f addObject:@"SDH"];
-    if (st->disposition & AV_DISPOSITION_COMMENT) [f addObject:@"commentary"];
-    if (st->disposition & AV_DISPOSITION_ATTACHED_PIC) [f addObject:@"cover art"];
-
-    const char *type = av_get_media_type_string(p->codec_type) ?: "data";
-    const AVDictionaryEntry *lang = av_dict_get(st->metadata, "language", NULL, 0);
-    const AVDictionaryEntry *title = av_dict_get(st->metadata, "title", NULL, 0);
-    if (p->codec_type == AVMEDIA_TYPE_ATTACHMENT) title = av_dict_get(st->metadata, "filename", NULL, 0);
-    NSString *lg = lang && strcmp(lang->value, "und") ? tagString(lang->value) : @"";
-    lg = [lg stringByPaddingToLength:MAX(lg.length, 3) withString:@" " startingAtIndex:0];
-    NSString *line = [NSString stringWithFormat:@"%@ #%-2u %-9s %@  %@", (int)i == _v.st || (int)i == _a.st ? @"▶" : @" ",
-                      i, type, lg, [f componentsJoinedByString:@", "]];
-    if (title && title->value[0]) line = [line stringByAppendingFormat:@"  “%@”", tagString(title->value)];
-    NSString *more = p->codec_type == AVMEDIA_TYPE_VIDEO && !(st->disposition & AV_DISPOSITION_ATTACHED_PIC) ? videoDetails(st) : nil;
-    if (more) line = [line stringByAppendingFormat:@"\n%21s%@", "", more];
-    return line;
-}
-
-// Title/artist/album tags, cover art and a short audio line, for the audio-only
-// window and Now Playing. Matroska tag names are matched case-insensitively.
-- (void)readTags {
-    NSString *(^tag)(const char *) = ^NSString *(const char *k) {
-        const AVDictionaryEntry *e = av_dict_get(self->_fmt->metadata, k, NULL, 0);
-        return e && e->value[0] ? tagString(e->value) : nil;
-    };
-    _title = tag("title");
-    _artist = tag("artist") ?: tag("album_artist");
-    _album = tag("album");
-
-    // Cover: an attached picture (FFmpeg turns Matroska image attachments into these),
-    // else any image attachment; a picture named "cover…" wins.
-    int bestScore = -1;
-    for (unsigned i = 0; i < _fmt->nb_streams; i++) {
-        AVStream *st = _fmt->streams[i];
-        const AVDictionaryEntry *fn = av_dict_get(st->metadata, "filename", NULL, 0);
-        const AVDictionaryEntry *mt = av_dict_get(st->metadata, "mimetype", NULL, 0);
-        const uint8_t *d = NULL; int n = 0;
-        if (st->disposition & AV_DISPOSITION_ATTACHED_PIC) { d = st->attached_pic.data; n = st->attached_pic.size; }
-        else if (st->codecpar->codec_type == AVMEDIA_TYPE_ATTACHMENT && mt && !strncmp(mt->value, "image/", 6)) {
-            d = st->codecpar->extradata; n = st->codecpar->extradata_size;
-        }
-        if (!d || n <= 0) continue;
-        int score = fn && !strncasecmp(fn->value, "cover", 5) ? 1 : 0;
-        if (score > bestScore) { bestScore = score; _coverArt = [NSData dataWithBytes:d length:(NSUInteger)n]; }
-    }
-    if (!_coverArt) [self readFolderCover];
-
+// Short audio line for the audio-only window.
+- (void)describeBrief {
     if (_a.st < 0) { _audioBrief = @"No playable audio"; return; }
     const AVCodecParameters *p = _fmt->streams[_a.st]->codecpar;
     char lay[64] = "";
@@ -755,79 +286,22 @@ static NSString *hms(double s) {
         _audioBrief = [_audioBrief stringByAppendingString:@" · Atmos bed only"];
 }
 
-// Cover art from the file's folder, for files with none embedded: an image named
-// after the file, else cover/folder/front/albumart. Names match case-insensitively
-// (one directory listing, so it also works on case-sensitive NFS shares).
-- (void)readFolderCover {
-    NSString *dir = _path.stringByDeletingLastPathComponent;
-    NSArray<NSString *> *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
-    if (!names.count) return;
-    NSString *stem = _path.lastPathComponent.stringByDeletingPathExtension.lowercaseString;
-    NSArray<NSString *> *stems = @[stem, @"cover", @"folder", @"front", @"albumart"];
-    NSArray<NSString *> *exts = @[@"jpg", @"jpeg", @"png"];
-    NSString *best = nil; NSUInteger bestRank = NSNotFound;
-    for (NSString *n in names) {
-        NSString *lc = n.lowercaseString;
-        if (![exts containsObject:lc.pathExtension]) continue;
-        NSUInteger r = [stems indexOfObject:lc.stringByDeletingPathExtension];
-        if (r < bestRank) { bestRank = r; best = n; }
-    }
-    if (!best) return;
-    NSString *file = [dir stringByAppendingPathComponent:best];
-    unsigned long long size = [[NSFileManager.defaultManager attributesOfItemAtPath:file error:nil] fileSize];
-    if (size == 0 || size > 32u << 20) return;  // skip empty or implausibly large files
-    NSData *d = [NSData dataWithContentsOfFile:file];
-    if (!d) return;
-    _coverArt = d;
-    _coverFile = best;
-}
-
 - (NSString *)describeFile {
+    if (!_folderAlbum) {
+        NSString *playing = [NSString stringWithFormat:@"  Video    %@\n  Audio    %@\n  Served   as HLS, %lu segments of about %.0f s\n",
+                             _videoSummary ?: @"none", _audioSummary, (unsigned long)_nseg, kTargetSegmentSeconds];
+        return describeMediaFile(_fmt, _path, _coverFile, _duration, _v.st, _a.st, playing);
+    }
     NSMutableString *s = [NSMutableString string];
-    if (_parts) {
-        [s appendFormat:@"Album      %@\n", _album];
-        [s appendFormat:@"Folder     %@\n", _folder];
-        [s appendFormat:@"Duration   %@\n", hms(_duration)];
-        if (_coverFile) [s appendFormat:@"Cover      %@ (from folder)\n", _coverFile];
-        [s appendFormat:@"\nPlaying\n  Audio    %@\n  Served   as one HLS stream, %lu segments of about %.0f s\n",
-                         _audioSummary, (unsigned long)_nseg, kTargetSegmentSeconds];
-        [s appendFormat:@"\nTracks (%lu)\n", (unsigned long)_parts.count];
-        int n = 0;
-        for (AlbumPart *p in _parts) [s appendFormat:@"  %2d  %@  %@  (%@)\n", ++n, hms(p->first / (double)_outRate), p->title, p->path.lastPathComponent];
-        return s;
-    }
-    [s appendFormat:@"File       %@\n", _path.lastPathComponent];
-    [s appendFormat:@"Folder     %@\n", [NSURL fileURLWithPath:_path].URLByDeletingLastPathComponent.path];
-    unsigned long long size = [[NSFileManager.defaultManager attributesOfItemAtPath:_path error:nil] fileSize];
-    if (size) [s appendFormat:@"Size       %@\n", sizeString((long long)size)];
-    [s appendFormat:@"Container  %s\n", _fmt->iformat->long_name ?: _fmt->iformat->name];
+    [s appendFormat:@"Album      %@\n", _album];
+    [s appendFormat:@"Folder     %@\n", _folderAlbum.folder];
     [s appendFormat:@"Duration   %@\n", hms(_duration)];
-    if (_fmt->bit_rate > 0) [s appendFormat:@"Bitrate    %.1f Mb/s overall\n", _fmt->bit_rate / 1e6];
-    const AVDictionaryEntry *title = av_dict_get(_fmt->metadata, "title", NULL, 0);
-    if (title && title->value[0]) [s appendFormat:@"Title      %@\n", tagString(title->value)];
-    const AVDictionaryEntry *enc = av_dict_get(_fmt->metadata, "encoder", NULL, 0);
-    if (enc && enc->value[0]) [s appendFormat:@"Written by %@\n", tagString(enc->value)];
     if (_coverFile) [s appendFormat:@"Cover      %@ (from folder)\n", _coverFile];
-    const AVDictionaryEntry *ct = av_dict_get(_fmt->metadata, "creation_time", NULL, 0);
-    if (ct && ct->value[0]) {
-        NSString *t = [tagString(ct->value) stringByReplacingOccurrencesOfString:@"T" withString:@" "];
-        [s appendFormat:@"Created    %@\n", [t substringToIndex:MIN(t.length, 19)]];
-    }
-
-    [s appendString:@"\nPlaying\n"];
-    [s appendFormat:@"  Video    %@\n", _videoSummary ?: @"none"];
-    [s appendFormat:@"  Audio    %@\n", _audioSummary];
-    [s appendFormat:@"  Served   as HLS, %lu segments of about %.0f s\n", (unsigned long)_nseg, kTargetSegmentSeconds];
-
-    [s appendString:@"\nStreams (▶ = playing)\n"];
-    for (unsigned i = 0; i < _fmt->nb_streams; i++) [s appendFormat:@"%@\n", [self describeStream:i]];
-
-    if (_fmt->nb_chapters) [s appendFormat:@"\nChapters (%u)\n", _fmt->nb_chapters];
-    for (unsigned i = 0; i < _fmt->nb_chapters; i++) {
-        const AVChapter *c = _fmt->chapters[i];
-        const AVDictionaryEntry *ctitle = av_dict_get(c->metadata, "title", NULL, 0);
-        [s appendFormat:@"  %2u  %@  %@\n", i + 1, hms(c->start * av_q2d(c->time_base)), ctitle ? tagString(ctitle->value) : @""];
-    }
+    [s appendFormat:@"\nPlaying\n  Audio    %@\n  Served   as one HLS stream, %lu segments of about %.0f s\n",
+                     _audioSummary, (unsigned long)_nseg, kTargetSegmentSeconds];
+    [s appendFormat:@"\nTracks (%lu)\n", (unsigned long)_folderAlbum.parts.count];
+    int n = 0;
+    for (AlbumPart *p in _folderAlbum.parts) [s appendFormat:@"  %2d  %@  %@  (%@)\n", ++n, hms(p->first / (double)_folderAlbum.rate), p->title, p->path.lastPathComponent];
     return s;
 }
 
@@ -836,12 +310,12 @@ static NSString *hms(double s) {
 // starts at the first keyframe at/after its grid time (same rule on both
 // sides of every boundary, so segments always tile exactly).
 - (void)buildSegments {
-    int64_t start = _parts || _fmt->start_time == AV_NOPTS_VALUE ? 0 : _fmt->start_time;
-    int64_t end = start + (_parts ? av_rescale(_albumSamples, AV_TIME_BASE, _outRate) : _fmt->duration);
+    int64_t start = _folderAlbum || _fmt->start_time == AV_NOPTS_VALUE ? 0 : _fmt->start_time;
+    int64_t end = start + (_folderAlbum ? av_rescale(_folderAlbum.samples, AV_TIME_BASE, _folderAlbum.rate) : _fmt->duration);
     int64_t target = (int64_t)(kTargetSegmentSeconds * AV_TIME_BASE);
     NSMutableArray<NSNumber *> *b = [NSMutableArray array];
 
-    if (_idxSt >= 0 && !_parts) {
+    if (_idxSt >= 0 && !_folderAlbum) {
         AVStream *st = _fmt->streams[_idxSt];
         // Matroska loads Cues lazily, on the first seek.
         av_seek_frame(_fmt, _idxSt, av_rescale_q(start + _fmt->duration / 2, AV_TIME_BASE_Q, st->time_base), AVSEEK_FLAG_BACKWARD);
@@ -961,67 +435,6 @@ static NSString *hms(double s) {
 - (NSString *)playlist { return _playlist; }
 - (NSData *)initializationSegment { return _init; }
 
-static int64_t pktTime(const AVPacket *p) { return p->pts != AV_NOPTS_VALUE ? p->pts : p->dts; }
-
-// --- Fast seeking in WavPack ----------------------------------------------------
-// FFmpeg has no index for .wv files and reaches a new position by reading everything
-// before it (many seconds for a whole album on a network share).  Every WavPack block
-// header holds its sample position, so find the block near the target by bisection and
-// give it to FFmpeg as an index entry; its normal seek then starts there.
-typedef struct { int64_t pos, sample; } WvBlock;
-
-static BOOL wvHeader(const uint8_t *h, uint32_t *next) {
-    uint32_t size = AV_RL32(h + 4), version = AV_RL16(h + 8);
-    *next = size + 8;
-    return !memcmp(h, "wvpk", 4) && version >= 0x402 && version <= 0x410 && size >= 24 && size < 1 << 20;
-}
-
-// First block at or after `from` that starts a frame (multichannel frames are several blocks).
-static BOOL wvFrameAfter(int fd, int64_t from, uint8_t *buf, size_t cap, WvBlock *b) {
-    ssize_t n = pread(fd, buf, cap, from);
-    for (ssize_t i = 0; i + 32 <= n; i++) {
-        uint32_t next, next2;
-        if (buf[i] != 'w' || !wvHeader(buf + i, &next)) continue;
-        if (i + next + 32 > n || !wvHeader(buf + i + next, &next2)) continue;   // chance match, or cut off
-        uint32_t samples = AV_RL32(buf + i + 20), flags = AV_RL32(buf + i + 24);
-        if (!samples || !(flags & 0x800)) continue;
-        b->pos = from + i;
-        b->sample = AV_RL32(buf + i + 16) | (int64_t)buf[i + 10] << 32;
-        return YES;
-    }
-    return NO;
-}
-
-- (void)indexWavPackNear:(int64_t)ts {
-    AVStream *st = _fmt->streams[_a.st];
-    if (strcmp(_fmt->iformat->name, "wv") || ts <= 0 || av_cmp_q(st->time_base, (AVRational){1, st->codecpar->sample_rate})) return;
-    const int64_t nearby = 2 * (int64_t)st->codecpar->sample_rate;
-    int e = av_index_search_timestamp(st, ts, AVSEEK_FLAG_BACKWARD);
-    if (e >= 0 && avformat_index_get_entry(st, e)->timestamp >= ts - nearby) return;   // e.g. playing on
-    int fd = open(_path.fileSystemRepresentation, O_RDONLY);
-    if (fd < 0) return;
-    const size_t cap = 2 << 20;
-    uint8_t *buf = malloc(cap);
-    struct stat sb;
-    WvBlock lo = {0, 0}, b = {0, 0};
-    int64_t hi = fstat(fd, &sb) ? 0 : sb.st_size;
-    double hiSample = st->duration > 0 ? st->duration : 0;
-    for (int k = 0; buf && k < 24 && hiSample > lo.sample && hi - lo.pos > (int64_t)cap / 2 && ts - lo.sample > nearby; k++) {
-        // Bit rates are fairly even: interpolate, aiming a little early; bisect if that stalls.
-        double f = k < 8 ? (ts - nearby / 2 - lo.sample) / (hiSample - lo.sample) : 0.5;
-        int64_t at = lo.pos + (int64_t)((hi - lo.pos) * MIN(MAX(f, 0.02), 0.98));
-        if (!wvFrameAfter(fd, at, buf, cap, &b) || b.sample > ts || b.pos >= hi) {
-            if (at >= hi) break;
-            hi = at;
-            if (b.sample > ts && b.sample < hiSample) hiSample = b.sample;
-        } else if (b.sample <= lo.sample) break;
-        else lo = b;
-    }
-    if (lo.sample > 0) av_add_index_entry(st, lo.pos, lo.sample, 0, 0, AVINDEX_KEYFRAME);
-    free(buf);
-    close(fd);
-}
-
 // Matroska only: YES when a time is at or past the video track's last indexed keyframe.  With a
 // still picture as video, or a video that ends long before the audio, FFmpeg's seek on the
 // video track then reports success but can land near the end of the file, skipping the
@@ -1044,45 +457,29 @@ static BOOL wvFrameAfter(int fd, int64_t from, uint8_t *buf, size_t cap, WvBlock
 }
 
 - (void)collect:(NSUInteger)k video:(PktList *)vl audio:(PktList *)al vNext:(int64_t *)vNext aNext:(int64_t *)aNext eof:(BOOL *)eof {
-    if (_parts) { if (eof) *eof = NO; *vNext = *aNext = AV_NOPTS_VALUE; return; }   // read by albumPCMFrom:
+    if (_folderAlbum) { if (eof) *eof = NO; *vNext = *aNext = AV_NOPTS_VALUE; return; }   // read by the album itself
     int64_t s0 = _starts[k], s1 = _starts[k + 1];
-    // Transcoded audio is trimmed sample-accurately after decoding, so collect
-    // packets with decoder pre-roll before s0 and a margin past s1.
-    int64_t a0 = _transcode ? s0 - 1000000 : s0;
-    int64_t a1 = _transcode && s1 != INT64_MAX ? s1 + 200000 : s1;
+    AudioWindow aw = { .from = s0, .to = s1, .keepUntimed = _transcode, .done = _a.st < 0, .next = AV_NOPTS_VALUE };
+    if (_transcode) {
+        aw.from -= kDecodePrerollUs;
+        if (s1 != INT64_MAX) aw.to += kDecodeMarginUs;
+    }
     if (eof) *eof = NO;
-    *vNext = *aNext = AV_NOPTS_VALUE;
+    *vNext = AV_NOPTS_VALUE;
     int seekSt = _idxSt >= 0 ? _idxSt : _a.st;
     if (_a.st >= 0 && [self isPastVideoIndex:s0 - kSeekMarginUs]) seekSt = _a.st;
-    AVRational stb = _fmt->streams[seekSt]->time_base;
-    int64_t ts = av_rescale_q(s0 - kSeekMarginUs, AV_TIME_BASE_Q, stb);
-    // A just-opened file is already at its start (and a one-frame FLAC can't seek back to it).
-    BOOL skipSeek = _atStart && s0 == 0;
-    _atStart = NO;
-    if (!skipSeek) [self indexWavPackNear:ts];
-    if (!skipSeek && avformat_seek_file(_fmt, seekSt, INT64_MIN, ts, ts, 0) < 0)
-        avformat_seek_file(_fmt, seekSt, INT64_MIN, INT64_MIN, INT64_MIN, 0);
+    seekBefore(_fmt, _path, seekSt, _a.st, av_rescale_q(s0 - kSeekMarginUs, AV_TIME_BASE_Q, _fmt->streams[seekSt]->time_base));
 
     int vState = _v.st >= 0 ? 0 : 2;   // 0 waiting for keyframe, 1 collecting, 2 done
     int vExtra = 0;
     BOOL tagNext = NO;   // the next pushed video packet starts the following segment
-    BOOL aDone = _a.st < 0;
-    BOOL aIn = NO;   // the last timestamped audio packet fell inside the window
     AVPacket *pk = av_packet_alloc();
     for (;;) {
-        if (vState == 2 && aDone) break;
+        if (vState == 2 && aw.done) break;
         if (av_read_frame(_fmt, pk) < 0) { if (eof) *eof = YES; break; }
         int64_t t = pktTime(pk);
-        if (t == AV_NOPTS_VALUE) {
-            // Laced Matroska frames (mkvmerge TrueHD: ~20 access units per block) carry
-            // a timestamp on the first frame only.  Decoded audio needs every frame, and
-            // takes its timing from the decoder, so keep the rest of a lace that started
-            // inside the window.
-            if (pk->stream_index == _a.st && !aDone && aIn && _transcode) pl_push(al, av_packet_clone(pk));
-            av_packet_unref(pk);
-            continue;
-        }
-        if (pk->stream_index == _v.st && vState != 2) {
+        if (pk->stream_index == _a.st) takeAudio(&aw, pk, _a.tb, al);
+        else if (pk->stream_index == _v.st && vState != 2 && t != AV_NOPTS_VALUE) {
             int64_t us = av_rescale_q(t, _v.tb, AV_TIME_BASE_Q);
             BOOL key = [self isRandomAccess:pk];
             if (vState == 0 && key && us >= s0) vState = 1;
@@ -1099,15 +496,11 @@ static BOOL wvFrameAfter(int fd, int64_t from, uint8_t *buf, size_t cap, WvBlock
                 pl_push(vl, q);
                 if (*vNext != AV_NOPTS_VALUE && --vExtra <= 0) vState = 2;
             }
-        } else if (pk->stream_index == _a.st && !aDone) {
-            int64_t us = av_rescale_q(t, _a.tb, AV_TIME_BASE_Q);
-            aIn = us >= a0 && us < a1;
-            if (us >= a1) { *aNext = t; aDone = YES; }
-            else if (us >= a0) pl_push(al, av_packet_clone(pk));
         }
         av_packet_unref(pk);
     }
     av_packet_free(&pk);
+    *aNext = aw.next;
     if (_silence) {   // prepend filler frames that fall in this segment's audio window
         PktList syn = {0};
         int64_t startTb = av_rescale_q(_starts[0], AV_TIME_BASE_Q, _a.tb);
@@ -1115,7 +508,7 @@ static BOOL wvFrameAfter(int fd, int64_t from, uint8_t *buf, size_t cap, WvBlock
         for (int64_t j = n; j >= 1; j--) {
             int64_t pts = _firstAudioPts - j * _silenceDur;
             int64_t us = av_rescale_q(pts, _a.tb, AV_TIME_BASE_Q);
-            if (us < a0 || us >= a1) continue;
+            if (us < aw.from || us >= aw.to) continue;
             AVPacket *q = av_packet_clone(_silence);
             q->pts = q->dts = pts; q->duration = _silenceDur; q->stream_index = _a.st; q->opaque = kSynthetic;
             pl_push(&syn, q);
@@ -1128,170 +521,8 @@ static BOOL wvFrameAfter(int fd, int64_t from, uint8_t *buf, size_t cap, WvBlock
     }
 }
 
-// --- Transcode fallback ----------------------------------------------------
-- (NSString *)setupTranscode {
-    AVCodecParameters *p = _fmt->streams[_a.st]->codecpar;
-    const AVCodec *dc = avcodec_find_decoder(p->codec_id);
-    if (!dc) return @"No decoder for the audio track.";
-    if (_dec) avcodec_free_context(&_dec);
-    _dec = avcodec_alloc_context3(dc);
-    avcodec_parameters_to_context(_dec, p);
-    _dec->pkt_timebase = _a.tb;
-    if (avcodec_open2(_dec, dc, NULL) < 0) return @"Could not open the audio decoder.";
-    _outRate = p->sample_rate;
-    av_channel_layout_uninit(&_outLayout);
-    // Stereo/mono stay as they are; anything else becomes 5.1 (7.1 rears folded
-    // into the side surrounds).  ALAC's 8-channel layout is "7.1 wide" (front
-    // Lc/Rc), so true 7.1 cannot be carried.  The DRP path outputs 7.1.4.
-    // So does a source labeled 7.1.4, channel for channel.
-    const AVChannelLayout l714 = AV_CHANNEL_LAYOUT_7POINT1POINT4_BACK;
-    _pcm714 = _drp || av_channel_layout_compare(&p->ch_layout, &l714) == 0;
-    if (_pcm714) _outLayout = l714;
-    else if (p->ch_layout.nb_channels <= 2) av_channel_layout_default(&_outLayout, p->ch_layout.nb_channels);
-    else _outLayout = (AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1_BACK;
-    return nil;
-}
-
-// --- Album: a folder of tracks -------------------------------------------------
-static NSString *dictTag(const AVFormatContext *f, const char *k) {
-    const AVDictionaryEntry *e = av_dict_get(f->metadata, k, NULL, 0);
-    return e && e->value[0] ? tagString(e->value) : nil;
-}
-
-static AlbumPart *probePart(NSString *path) {
-    AVFormatContext *f = NULL;
-    if (avformat_open_input(&f, path.fileSystemRepresentation, NULL, NULL) < 0) return nil;
-    AlbumPart *p = nil;
-    int a = avformat_find_stream_info(f, NULL) < 0 ? -1 : av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
-    if (a >= 0) {
-        AVStream *st = f->streams[a];
-        p = [AlbumPart new];
-        p->path = path;
-        p->codec = st->codecpar->codec_id;
-        p->rate = st->codecpar->sample_rate;
-        av_channel_layout_copy(&p->layout, &st->codecpar->ch_layout);
-        // The length must be known to the sample, or later tracks would be misplaced.
-        BOOL exact = p->rate > 0 && av_cmp_q(st->time_base, (AVRational){1, p->rate}) == 0;
-        p->count = exact && st->duration != AV_NOPTS_VALUE ? st->duration : 0;
-        p->title = dictTag(f, "title"); p->artist = dictTag(f, "artist");
-        p->album = dictTag(f, "album"); p->albumArtist = dictTag(f, "album_artist");
-        p->track = dictTag(f, "track").intValue; p->disc = dictTag(f, "disc").intValue;   // "1/21" -> 1
-        if (!p->title) {   // "03 - Name" / "1-03 Name" -> "Name"
-            NSString *n = path.lastPathComponent.stringByDeletingPathExtension;
-            NSRange r = [n rangeOfString:@"^\\d{1,3}(-\\d{1,3})?([\\s._]+-?|-)\\s*(?=\\S)" options:NSRegularExpressionSearch];
-            p->title = r.location == NSNotFound ? n : [n substringFromIndex:NSMaxRange(r)];
-        }
-    }
-    avformat_close_input(&f);
-    return p;
-}
-
-// _path is a folder: find its tracks. One track: play it as a plain file. Several: set up
-// _parts. A folder may hold an album twice (e.g. one .wv plus WAVs cut from it), so only one
-// file type is used: the one with most files. Returns an error message or nil.
-- (NSString *)findAlbum {
-    _folder = _path;
-    NSMutableArray<NSString *> *names = nil;
-    NSArray *all = [NSFileManager.defaultManager contentsOfDirectoryAtPath:_folder error:nil];
-    for (NSString *ext in @[@"wv", @"flac", @"wav"]) {
-        NSMutableArray *m = [NSMutableArray array];
-        for (NSString *n in all) if (![n hasPrefix:@"."] && [n.pathExtension.lowercaseString isEqualToString:ext]) [m addObject:n];
-        if (m.count > names.count) names = m;
-    }
-    if (!names.count) return @"This folder has no WavPack, FLAC or WAV files. (Subfolders aren't searched.)";
-    if (names.count > 999) return @"This folder has too many files to play as an album.";
-    [names sortUsingSelector:@selector(localizedStandardCompare:)];
-    if (names.count == 1) { _path = [_folder stringByAppendingPathComponent:names[0]]; return nil; }
-
-    NSMutableArray<AlbumPart *> *parts = [NSMutableArray array];
-    NSMutableSet *slots = [NSMutableSet set];
-    for (NSString *n in names) {
-        AlbumPart *p = probePart([_folder stringByAppendingPathComponent:n]);
-        if (!p) return [NSString stringWithFormat:@"“%@” could not be read.", n];
-        if (p->count <= 0) return [NSString stringWithFormat:@"The exact length of “%@” is unknown, so the folder can't be played as an album.", n];
-        AlbumPart *f = parts.firstObject;
-        if (f && (p->rate != f->rate || av_channel_layout_compare(&p->layout, &f->layout) != 0)) {
-            char a[64] = "", b[64] = "";
-            av_channel_layout_describe(&f->layout, a, sizeof a); av_channel_layout_describe(&p->layout, b, sizeof b);
-            return [NSString stringWithFormat:@"The tracks have different formats, so they can't be played as one album: “%@” is %s, %.4g kHz, but “%@” is %s, %.4g kHz.",
-                    f->path.lastPathComponent, a, f->rate / 1000.0, n, b, p->rate / 1000.0];
-        }
-        if (p->track > 0) [slots addObject:@(p->disc * 10000 + p->track)];
-        [parts addObject:p];
-    }
-    // Disc and track tags decide the order if every file has a place of its own, else file names.
-    if (slots.count == parts.count)
-        [parts sortUsingComparator:^NSComparisonResult(AlbumPart *a, AlbumPart *b) {
-            return [@(a->disc * 10000 + a->track) compare:@(b->disc * 10000 + b->track)];
-        }];
-    for (AlbumPart *p in parts) { p->first = _albumSamples; _albumSamples += p->count; }
-    _parts = parts;
-    _partReaders = [NSMutableDictionary dictionary];
-    _path = parts[0]->path;
-    return nil;
-}
-
-- (BOOL)isAlbum { return _parts != nil; }
+- (BOOL)isAlbum { return _folderAlbum != nil; }
 - (NSString *)mediaPath { return _path; }
-
-// Reader for one part: a Segmenter with just the demuxer and decoder set up.
-- (nullable Segmenter *)readerForPart:(NSUInteger)i {
-    Segmenter *s = _partReaders[@(i)];
-    if (s) return s;
-    for (NSNumber *k in _partReaders.allKeys)   // keep the neighbors only
-        if (k.unsignedIntegerValue + 1 < i || k.unsignedIntegerValue > i + 1) [_partReaders removeObjectForKey:k];
-    s = [[Segmenter alloc] init];
-    s->_path = _parts[i]->path;
-    s->_v.st = s->_a.st = s->_idxSt = -1;
-    if (avformat_open_input(&s->_fmt, s->_path.fileSystemRepresentation, NULL, NULL) < 0 || avformat_find_stream_info(s->_fmt, NULL) < 0) return nil;
-    s->_a.st = av_find_best_stream(s->_fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
-    if (s->_a.st < 0) return nil;
-    s->_a.tb = s->_fmt->streams[s->_a.st]->time_base;
-    s->_transcode = YES;
-    s->_atStart = YES;
-    // The file may have been replaced since the folder was read.
-    if ([s setupTranscode] || s->_outRate != _outRate || av_channel_layout_compare(&s->_outLayout, &_outLayout) != 0) return nil;
-    s->_nseg = 1;
-    s->_starts = calloc(2, sizeof(int64_t));
-    _partReaders[@(i)] = s;
-    return s;
-}
-
-// Samples [n0, n1) of the album. Always the full count: whatever a part fails to deliver is
-// silent, so the tracks after it stay in place.
-- (int32_t **)albumPCMFrom:(int64_t)n0 to:(int64_t)n1 count:(size_t *)count {
-    const int nch = _outLayout.nb_channels;
-    if (n1 <= n0) return NULL;
-    int32_t **pcm = calloc((size_t)nch, sizeof(int32_t *));
-    for (int c = 0; c < nch; c++) pcm[c] = calloc((size_t)(n1 - n0), sizeof(int32_t));
-    for (NSUInteger i = 0; i < _parts.count; i++) {
-        AlbumPart *p = _parts[i];
-        int64_t a = MAX(n0, p->first), b = MIN(n1, p->first + p->count);
-        if (a >= b) continue;
-        size_t got = 0;
-        // A short read (network trouble, a file that can't seek) is retried once, reopened.
-        for (int try = 0; try < 2 && (int64_t)got < b - a; try++) {
-            if (try) [_partReaders removeObjectForKey:@(i)];
-            Segmenter *r = [self readerForPart:i];
-            if (!r) continue;
-            int64_t la = a - p->first, lb = b - p->first, vn, an; BOOL eof = NO;
-            r->_starts[0] = av_rescale_rnd(la, AV_TIME_BASE, _outRate, AV_ROUND_DOWN);
-            r->_starts[1] = lb >= p->count ? INT64_MAX : av_rescale_rnd(lb, AV_TIME_BASE, _outRate, AV_ROUND_UP);
-            PktList v = {0}, raw = {0};
-            [r collect:0 video:&v audio:&raw vNext:&vn aNext:&an eof:&eof];
-            int32_t **x = [r decode:&raw eof:eof from:la to:lb count:&got];
-            for (int c = 0; x && c < nch; c++) if (got) memcpy(pcm[c] + (a - n0), x[c], got * sizeof(int32_t));
-            freePCM(x, nch);
-            pl_free(&raw); pl_free(&v);
-        }
-        if ((int64_t)got < b - a) {
-            _standIn = YES;
-            NSLog(@"PlayAtmos: %@: %lld samples missing, played as silence", p->path.lastPathComponent, b - a - (int64_t)got);
-        }
-    }
-    *count = (size_t)(n1 - n0);
-    return pcm;
-}
 
 - (void)describeTranscode {
     AVCodecParameters *p = _fmt->streams[_a.st]->codecpar;
@@ -1302,120 +533,35 @@ static AlbumPart *probePart(NSString *path) {
                          avcodec_get_name(p->codec_id), prof ? " " : "", prof ? prof : "", p->ch_layout.nb_channels];
         return;
     }
-    if (_pcm714) {
+    if (_dec.is714) {
         _audioSummary = [NSString stringWithFormat:@"%s%s%s 7.1.4 → 24-bit PCM, all 12 channels", avcodec_get_name(p->codec_id),
                          prof ? " " : "", prof ? prof : ""];
         return;
     }
     _audioSummary = [NSString stringWithFormat:@"%s%s%s %d ch → ALAC %d ch (lossless re-encode)", avcodec_get_name(p->codec_id),
-                     prof ? " " : "", prof ? prof : "", p->ch_layout.nb_channels, _outLayout.nb_channels];
+                     prof ? " " : "", prof ? prof : "", p->ch_layout.nb_channels, _dec.layout->nb_channels];
     // Non-ASCII text must go through NSString, not %s (which assumes MacRoman).
     if (isAtmosTrueHD(p)) _audioSummary = [_audioSummary stringByAppendingString:@" — TrueHD Atmos objects NOT rendered, bed only"];
 }
 
-// Explicit downmix matrix (out x in) for the fallback path.  Same-named channels
-// pass through at unity (no normalisation, no LFE bleed, unlike swr's default);
-// side + rear surrounds fold into the 5.1 surrounds at -3 dB each; a 6.1 back
-// centre feeds both surrounds at -3 dB; front-wide channels fold into L/R.
-// Outputs with both side and rear surrounds (the 7.1.4 bed stand-in) take each
-// directly, and a back centre feeds the rears at -3 dB.
-static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, double *m) {
-    const double h = M_SQRT1_2;
-    int ni = in->nb_channels, no = out->nb_channels;
-    for (int o = 0; o < no; o++) {
-        enum AVChannel oc = av_channel_layout_channel_from_index(out, o);
-        double *row = m + o * ni;
-        for (int i = 0; i < ni; i++) row[i] = 0;
-        // Direct match first.
-        int di = av_channel_layout_index_from_channel(in, oc);
-        // Surround output: gather side/rear inputs.
-        BOOL outHasSides = av_channel_layout_index_from_channel(out, AV_CHAN_SIDE_LEFT) >= 0;
-        if ((oc == AV_CHAN_BACK_LEFT || oc == AV_CHAN_BACK_RIGHT) && !outHasSides) {
-            BOOL left = oc == AV_CHAN_BACK_LEFT;
-            int side = av_channel_layout_index_from_channel(in, left ? AV_CHAN_SIDE_LEFT : AV_CHAN_SIDE_RIGHT);
-            int back = av_channel_layout_index_from_channel(in, left ? AV_CHAN_BACK_LEFT : AV_CHAN_BACK_RIGHT);
-            int bc = av_channel_layout_index_from_channel(in, AV_CHAN_BACK_CENTER);
-            if (side >= 0 && back >= 0) { row[side] = h; row[back] = h; }
-            else if (side >= 0) row[side] = 1;
-            else if (back >= 0) row[back] = 1;
-            if (bc >= 0) row[bc] = h;
-            continue;
-        }
-        if (di >= 0) row[di] = 1;
-        if (oc == AV_CHAN_BACK_LEFT || oc == AV_CHAN_BACK_RIGHT) {
-            int bc = av_channel_layout_index_from_channel(in, AV_CHAN_BACK_CENTER);
-            if (bc >= 0) row[bc] = h;
-        }
-        if (oc == AV_CHAN_FRONT_LEFT || oc == AV_CHAN_FRONT_RIGHT) {
-            int wide = av_channel_layout_index_from_channel(in, oc == AV_CHAN_FRONT_LEFT ? AV_CHAN_FRONT_LEFT_OF_CENTER : AV_CHAN_FRONT_RIGHT_OF_CENTER);
-            if (wide >= 0) row[wide] = h;
-        }
-        // Mono source to stereo/5.1 output: centre-only input feeds front centre (or L+R).
-        if (ni == 1 && no == 2) row[0] = h;
-    }
-}
-
-static void freePCM(int32_t **pcm, int nch);
-
 - (AVCodecContext *)newEncoder {
     // 7.1.4 PCM: the "encoder" only supplies codec parameters for the init segment
     // (24-bit PCM -> 'ipcm' with a 'chnl' layout); segments are written directly.
-    const AVCodec *ec = avcodec_find_encoder(_pcm714 ? AV_CODEC_ID_PCM_S24LE : AV_CODEC_ID_ALAC);
+    const AVCodec *ec = avcodec_find_encoder(_dec.is714 ? AV_CODEC_ID_PCM_S24LE : AV_CODEC_ID_ALAC);
     AVCodecContext *e = avcodec_alloc_context3(ec);
-    e->sample_rate = _outRate;
-    e->sample_fmt = _pcm714 ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S32P;
+    e->sample_rate = _dec.rate;
+    e->sample_fmt = _dec.is714 ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S32P;
     e->bits_per_raw_sample = 24;
-    av_channel_layout_copy(&e->ch_layout, &_outLayout);
-    e->time_base = (AVRational){1, _outRate};
+    av_channel_layout_copy(&e->ch_layout, _dec.layout);
+    e->time_base = (AVRational){1, _dec.rate};
     if (avcodec_open2(e, ec, NULL) < 0) avcodec_free_context(&e);
     return e;
-}
-
-// Sample position (1/sr) of every packet of a TrueHD/MLP list, or NULL for other
-// codecs.  Each packet is one access unit (AU), on a grid anchored at the stream
-// start.  Only the first AU of a Matroska lace has a timestamp, and it is rounded
-// to 1 ms, which is more than half an AU (0.83 ms at 48 kHz): rounding each one to
-// the grid picks a neighbouring AU now and then, so segments would disagree.
-// Instead AUs are counted from the first timestamped one, and the AU index of
-// that one is fitted to all lace timestamps of the run (mean of the residuals,
-// ~60 laces per segment), which is exact.  A timestamp more than 2 AUs off the
-// fit is a real discontinuity and starts a new run.  Caller frees.
-- (int64_t *)accessUnitPositions:(PktList *)raw rate:(int64_t)sr {
-    AVCodecParameters *cp = _fmt->streams[_a.st]->codecpar;
-    if (cp->codec_id != AV_CODEC_ID_TRUEHD && cp->codec_id != AV_CODEC_ID_MLP) return NULL;
-    int au = cp->frame_size > 0 ? cp->frame_size : 40;
-    int64_t st0 = _fmt->streams[_a.st]->start_time;
-    if (st0 == AV_NOPTS_VALUE) st0 = 0;
-    AVRational str = (AVRational){1, (int)sr};
-    int64_t base = av_rescale_q(st0, _a.tb, str);
-    int64_t *pos = malloc(sizeof(int64_t) * (raw->n + 1));
-    for (int i = 0; i < raw->n; i++) pos[i] = AV_NOPTS_VALUE;
-    int i = 0;
-    while (i < raw->n) {
-        while (i < raw->n && pktTime(raw->p[i]) == AV_NOPTS_VALUE) i++;   // run starts at a timestamp
-        if (i >= raw->n) break;
-        int start = i, end = i;
-        double sum = 0; int nts = 0;   // residuals: timestamp in AUs minus AU count within the run
-        for (int j = i, c = 0; j < raw->n; j++, c++) {
-            int64_t t = pktTime(raw->p[j]);
-            if (t != AV_NOPTS_VALUE) {
-                double r = av_rescale_q(t - st0, _a.tb, str) / (double)au - c;
-                if (nts && fabs(r - sum / nts) > 2) break;   // discontinuity: next run
-                sum += r; nts++;
-            }
-            end = j + 1;
-        }
-        int64_t n0 = llround(sum / nts);
-        for (int j = start; j < end; j++) pos[j] = base + (n0 + (j - start)) * au;
-        i = end;
-    }
-    return pos;
 }
 
 // Decode `raw` and keep exactly the samples [ceil(s0*sr), ceil(s1*sr)) of segment k,
 // then encode them to ALAC.  Output packets get pts in samples (1/sr).
 - (void)transcodeSegment:(NSUInteger)k raw:(PktList *)raw eof:(BOOL)eof out:(PktList *)out firstSample:(int64_t *)firstSample {
-    const int64_t sr = _outRate;
+    const int64_t sr = _dec.rate;
     int64_t n0 = av_rescale_rnd(_starts[k], sr, AV_TIME_BASE, AV_ROUND_UP);
     int64_t n1 = k + 1 < _nseg ? av_rescale_rnd(_starts[k + 1], sr, AV_TIME_BASE, AV_ROUND_UP) : INT64_MAX;
     *firstSample = n0;
@@ -1428,13 +574,17 @@ static void freePCM(int32_t **pcm, int nch);
         if (f) { pushPCM24(out, f.bytes, (int64_t)f.length / kFrameBytes, n0); return; }
         _standIn = YES;
     }
-    const int nch = _outLayout.nb_channels;
+    const int nch = _dec.layout->nb_channels;
     size_t have = 0;
-    int32_t **pcm = _parts ? [self albumPCMFrom:n0 to:MIN(n1, _albumSamples) count:&have]
-                           : [self decode:raw eof:eof from:n0 to:n1 count:&have];
+    int32_t **pcm;
+    if (_folderAlbum) {
+        n1 = MIN(n1, _folderAlbum.samples);
+        pcm = [_folderAlbum pcmFrom:n0 to:n1 like:_dec missing:&_standIn];
+        have = pcm ? (size_t)(n1 - n0) : 0;
+    } else pcm = [_dec decode:raw eof:eof from:n0 to:n1 count:&have];
     if (!pcm) return;
 
-    if (_pcm714) {   // interleave as 24-bit (with DRP this is the bed stand-in, heights silent)
+    if (_dec.is714) {   // interleave as 24-bit (with DRP this is the bed stand-in, heights silent)
         NSMutableData *fb = [NSMutableData dataWithLength:have * kFrameBytes];
         uint8_t *d = fb.mutableBytes;
         for (size_t j = 0; j < have; j++)
@@ -1453,7 +603,7 @@ static void freePCM(int32_t **pcm, int nch);
         if (off < have) {
             int n = (int)MIN((size_t)enc->frame_size, have - off);
             fr->nb_samples = n; fr->format = AV_SAMPLE_FMT_S32P; fr->sample_rate = (int)sr;
-            av_channel_layout_copy(&fr->ch_layout, &_outLayout);
+            av_channel_layout_copy(&fr->ch_layout, _dec.layout);
             av_frame_get_buffer(fr, 0);
             for (int c = 0; c < nch; c++) memcpy(fr->extended_data[c], pcm[c] + off, n * 4);
             fr->pts = (int64_t)off;
@@ -1472,89 +622,6 @@ static void freePCM(int32_t **pcm, int nch);
     av_frame_free(&fr);
     if (enc) avcodec_free_context(&enc);
     freePCM(pcm, nch);
-}
-
-static void freePCM(int32_t **pcm, int nch) {
-    for (int c = 0; pcm && c < nch; c++) free(pcm[c]);
-    free(pcm);
-}
-
-// Decode `raw` to 32-bit planar samples in the output layout, exactly [n0, n1) of the
-// source's own timeline (fewer at its end; gaps are padded with silence). NULL on failure.
-- (int32_t **)decode:(PktList *)raw eof:(BOOL)eof from:(int64_t)n0 to:(int64_t)n1 count:(size_t *)count {
-    const int64_t sr = _outRate;
-    const int nch = _outLayout.nb_channels;
-    // Channels go to the ALAC encoder in FFmpeg's native 5.1 order (FL FR FC LFE BL BR);
-    // the encoder and Apple's decoder handle ALAC's own ordering.  (Verified against
-    // FFmpeg's decode of the source; an earlier reorder here compensated for a test
-    // file whose front channels had been rotated by FFmpeg's encoder.)
-    SwrContext *swr = NULL;
-    swr_alloc_set_opts2(&swr, &_outLayout, AV_SAMPLE_FMT_S32P, (int)sr, &_dec->ch_layout, _dec->sample_fmt, _dec->sample_rate, 0, NULL);
-    if (swr && _dec->ch_layout.nb_channels > 2 && _dec->ch_layout.order != AV_CHANNEL_ORDER_UNSPEC) {
-        double *mx = calloc((size_t)_outLayout.nb_channels * _dec->ch_layout.nb_channels, sizeof(double));
-        buildMatrix(&_dec->ch_layout, &_outLayout, mx);
-        swr_set_matrix(swr, mx, _dec->ch_layout.nb_channels);
-        free(mx);
-    }
-    if (!swr || swr_init(swr) < 0) { swr_free(&swr); return NULL; }
-
-    size_t cap = 0, have = 0;
-    int32_t **pcm = calloc(nch, sizeof(int32_t *));
-    int64_t pos = AV_NOPTS_VALUE;   // sample index of the next decoded sample
-    BOOL done = NO;
-    avcodec_flush_buffers(_dec);
-    AVFrame *fr = av_frame_alloc();
-    int32_t *tmp[16] = {0}; int tmpCap = 0;
-    // TrueHD/MLP: one frame per packet once the decoder has synced, so the first
-    // frame's position is that of the packet just sent (the decoder's own timestamp
-    // is a guess when that packet is inside a lace).
-    int64_t *auPos = [self accessUnitPositions:raw rate:sr];
-    for (int i = 0; i <= raw->n && !done; i++) {
-        if (i < raw->n) { if (avcodec_send_packet(_dec, raw->p[i]) < 0) continue; }
-        else if (eof) avcodec_send_packet(_dec, NULL);
-        else break;
-        while (!done && avcodec_receive_frame(_dec, fr) >= 0) {
-            if (pos == AV_NOPTS_VALUE && auPos && i < raw->n && auPos[i] != AV_NOPTS_VALUE) pos = auPos[i];
-            if (pos == AV_NOPTS_VALUE) {
-                int64_t t = fr->best_effort_timestamp;
-                if (t == AV_NOPTS_VALUE) { av_frame_unref(fr); continue; }
-                // Container timestamps are often ms-rounded: snap to the codec's frame
-                // grid, anchored at the stream's first timestamp, so every segment
-                // derives the same sample positions (exact for constant frame sizes).
-                int64_t st0 = _fmt->streams[_a.st]->start_time;
-                if (st0 == AV_NOPTS_VALUE) st0 = 0;
-                AVRational str = (AVRational){1, (int)sr};
-                int64_t base = av_rescale_q(st0, _a.tb, str), rel = av_rescale_q(t - st0, _a.tb, str);
-                // Sample-exact timestamps (WAV, WavPack, FLAC files) are used as they are:
-                // a seek in a WAV lands between multiples of its packet size.
-                BOOL exact = av_cmp_q(_a.tb, str) == 0;
-                if (!exact && fr->nb_samples > 0) rel = (rel + fr->nb_samples / 2) / fr->nb_samples * fr->nb_samples;
-                pos = base + rel;
-            }
-            if (fr->nb_samples > tmpCap) { tmpCap = fr->nb_samples; for (int c = 0; c < nch; c++) tmp[c] = realloc(tmp[c], tmpCap * 4); }
-            int got = swr_convert(swr, (uint8_t **)tmp, tmpCap, (const uint8_t **)fr->extended_data, fr->nb_samples);
-            for (int j = 0; j < got; j++, pos++) {
-                if (pos < n0) continue;
-                if (pos >= n1) { done = YES; break; }
-                while (n0 + (int64_t)have < pos) {   // gap in the source audio: pad with silence
-                    if (have == cap) { cap = cap ? cap * 2 : 1 << 16; for (int c = 0; c < nch; c++) pcm[c] = realloc(pcm[c], cap * 4); }
-                    for (int c = 0; c < nch; c++) pcm[c][have] = 0;
-                    have++;
-                }
-                if (have == cap) { cap = cap ? cap * 2 : 1 << 16; for (int c = 0; c < nch; c++) pcm[c] = realloc(pcm[c], cap * 4); }
-                for (int c = 0; c < nch; c++) pcm[c][have] = tmp[c][j];
-                have++;
-            }
-            av_frame_unref(fr);
-        }
-    }
-    for (int c = 0; c < 16; c++) free(tmp[c]);
-    free(auPos);
-    swr_free(&swr);
-
-    av_frame_free(&fr);
-    *count = have;
-    return pcm;
 }
 
 // 24-bit 7.1.4 frames (kFrameBytes each) -> PCM packets starting at sample n0,
@@ -1814,7 +881,7 @@ typedef struct { uint64_t baseDts; uint32_t *dur; int32_t *cto; } Timing;
         }
         free(sorted);
     } else if (_transcode) {
-        AVRational str = (AVRational){1, _outRate};
+        AVRational str = (AVRational){1, _dec.rate};
         T.baseDts = (uint64_t)(av_rescale_q(l->p[0]->pts, str, ots) + av_rescale_q(kPresentationOffsetUs, AV_TIME_BASE_Q, ots));
         for (int i = 0; i < l->n; i++) T.dur[i] = (uint32_t)MAX(1, av_rescale_q(l->p[i]->duration, str, ots));
     } else {
@@ -1837,81 +904,6 @@ typedef struct { uint64_t baseDts; uint32_t *dur; int32_t *cto; } Timing;
 static int memWrite(void *opaque, const uint8_t *buf, int size) {
     [(__bridge NSMutableData *)opaque appendBytes:buf length:size];
     return size;
-}
-
-// 'hev1' sources carry VPS/SPS/PPS in-band and an hvcC with no parameter-set
-// arrays; under 'hvc1' AVFoundation needs them in hvcC.  Extract them from the
-// first keyframe and hand them to the muxer as Annex-B extradata (movenc
-// converts that into a complete hvcC).
-static void fillHEVCParameterSets(AVCodecParameters *par, const AVPacket *key) {
-    const uint8_t *x = par->extradata;
-    BOOL hvcc = par->extradata_size >= 23 && x[0] == 1;
-    if (!hvcc || x[22] != 0) return;            // Annex-B, or arrays already present
-    int lenSize = (x[21] & 3) + 1;
-    NSMutableData *annexb = [NSMutableData data];
-    static const uint8_t sc[4] = {0, 0, 0, 1};
-    for (int o = 0; o + lenSize <= key->size; ) {
-        uint32_t n = 0;
-        for (int i = 0; i < lenSize; i++) n = n << 8 | key->data[o + i];
-        o += lenSize;
-        if (n == 0 || o + (int)n > key->size) break;
-        int type = (key->data[o] >> 1) & 0x3f;
-        if (type >= 32 && type <= 34) { [annexb appendBytes:sc length:4]; [annexb appendBytes:key->data + o length:n]; }
-        o += (int)n;
-    }
-    if (annexb.length == 0) return;
-    av_freep(&par->extradata);
-    par->extradata = av_mallocz(annexb.length + AV_INPUT_BUFFER_PADDING_SIZE);
-    memcpy(par->extradata, annexb.bytes, annexb.length);
-    par->extradata_size = (int)annexb.length;
-}
-
-// libavformat's mp4 muxer omits the JOC extension (flag_ec3_extension_type_a,
-// complexity_index_type_a) from dec3 when the E-AC-3 stream has a dependent
-// substream (7.1 bed).  Without it AVPlayer decodes the bed only.  Append it.
-// The true complexity index (object count) lives in the bitstream's addbsi and
-// is not exposed by libavformat; 16 (the value seen in 5.1-bed JOC streams and
-// the maximum for streaming bitrates) is used.
-static const uint32_t kContainerSkip[][2] = {   // box type, bytes before first child
-    {'moov', 0}, {'trak', 0}, {'mdia', 0}, {'minf', 0}, {'stbl', 0}, {'stsd', 8}, {'ec-3', 28} };
-
-static BOOL dec3HasJOCExtension(const uint8_t *b, uint32_t sz) {
-    // payload: data_rate(13) num_ind_sub(3) then per substream 3 bytes (+1 if num_dep_sub>0)
-    if (sz < 8 + 2) return YES;
-    const uint8_t *p = b + 8; uint32_t len = sz - 8;
-    int nind = (p[1] & 7) + 1; uint32_t need = 2;
-    for (int i = 0; i < nind; i++) {
-        if (need + 3 > len) return YES;
-        int ndep = (p[need + 2] >> 1) & 0xF;
-        need += ndep ? 4 : 3;
-    }
-    return len > need;
-}
-
-static BOOL patchDec3(NSMutableData *buf, NSUInteger o, NSUInteger end) {
-    while (o + 8 <= end) {
-        uint8_t *d = buf.mutableBytes;
-        uint32_t sz = rd32(d + o), type = rd32(d + o + 4);
-        if (sz < 8 || o + sz > end) return NO;
-        if (type == 'dec3') {
-            if (dec3HasJOCExtension(d + o, sz)) return NO;
-            static const uint8_t ext[2] = { 0x01, 16 };
-            [buf replaceBytesInRange:NSMakeRange(o + sz, 0) withBytes:ext length:2];
-            uint32_t nsz = CFSwapInt32HostToBig(sz + 2);
-            [buf replaceBytesInRange:NSMakeRange(o, 4) withBytes:&nsz];
-            return YES;
-        }
-        for (size_t i = 0; i < sizeof kContainerSkip / sizeof kContainerSkip[0]; i++) {
-            if (type != kContainerSkip[i][0]) continue;
-            if (patchDec3(buf, o + 8 + kContainerSkip[i][1], o + sz)) {
-                uint32_t nsz = CFSwapInt32HostToBig(sz + 2);
-                [buf replaceBytesInRange:NSMakeRange(o, 4) withBytes:&nsz];
-                return YES;
-            }
-        }
-        o += sz;
-    }
-    return NO;
 }
 
 - (BOOL)buildInit {
@@ -1950,10 +942,12 @@ static BOOL patchDec3(NSMutableData *buf, NSUInteger o, NSUInteger end) {
             pl_free(&vl); pl_free(&al);
             if (vpar) avcodec_parameters_free(&vpar);
             _drp = NO;
-            if ([self setupTranscode]) return NO;
+            NSString *msg;
+            _dec = [AudioDecoder decoderForStream:_fmt->streams[_a.st] as714:NO message:&msg];
+            if (!_dec) return NO;
             [self describeTranscode];
             _audioSummary = [_audioSummary stringByAppendingString:@" (Dolby Reference Player found but failed to decode)"];
-            [self readTags];   // audioBrief
+            [self describeBrief];
             return [self buildInitSegment];
         }
         enc = [self newEncoder];

@@ -1,0 +1,35 @@
+// A folder of tracks played as one gapless album: finds the tracks, puts them in order on
+// one timeline (in samples), and reads any stretch of it across track boundaries.
+
+#import <Foundation/Foundation.h>
+#import "AudioDecoder.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+// One file of an album: where it lies on the album's timeline.
+@interface AlbumPart : NSObject {
+@public
+    NSString *path, *title, *artist, *album, *albumArtist;
+    int disc, track;
+    enum AVCodecID codec;
+    int rate;
+    AVChannelLayout layout;
+    int64_t first, count;     // samples
+}
+@end
+
+@interface Album : NSObject
+/// Finds the folder's tracks.  Returns nil with `*single` set if it has only one (to be played
+/// as a plain file), or nil with `*message` set if it can't be played.
++ (nullable instancetype)albumInFolder:(NSString *)folder single:(NSString *_Nullable *_Nonnull)single
+                               message:(NSString *_Nullable *_Nonnull)message;
+@property (readonly) NSString *folder;
+@property (readonly) NSArray<AlbumPart *> *parts;   // in playing order
+@property (readonly) int64_t samples;
+@property (readonly) int rate;
+/// Samples [n0, n1) of the album, in the output format of `like`.  Always the full count: whatever
+/// a part fails to deliver is silent, so the tracks after it stay in place; `*missing` is then YES.
+- (int32_t *_Nullable *_Nullable)pcmFrom:(int64_t)n0 to:(int64_t)n1 like:(AudioDecoder *)like missing:(BOOL *)missing;
+@end
+
+NS_ASSUME_NONNULL_END

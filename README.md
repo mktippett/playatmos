@@ -345,9 +345,16 @@ per-channel RMS:
 
 ## Layout
 
-- `src/Segmenter.[hm]`: demux, track choice, segment index, init/media segment writer, ALAC fallback,
-  DRP stream (continuous TrueHD Atmos decode; `PLAYATMOS_DRP_DEBUG=1` logs each segment
-  request as Atmos or bed)
+- `src/Segmenter.[hm]`: demux, track choice, segment index, init/media segment writer, ALAC and
+  H.264 fallbacks
+- `src/AudioDecoder.[hm]`: sample-exact audio decoding and downmix, packet selection, WavPack seeking
+  (shared by single files and albums)
+- `src/Album.[hm]`: a folder of tracks as one timeline, and the reader for its tracks
+- `src/DRPStream.[hm]`: continuous TrueHD Atmos decode by the Dolby Reference Player
+  (`PLAYATMOS_DRP_DEBUG=1` logs each segment request as Atmos or bed)
+- `src/FileInfo.[hm]`: tags, cover art and the File ▸ Info report
+- `src/MP4Boxes.[hm]`: MP4 box writer, `hvcC` and `dec3` repairs
+- `src/Packets.h`: small FFmpeg helpers these files share
 - `src/Tracks.[hm]`: cue sheet reader and the track list (cue sheet or chapters)
 - `src/HLSServer.[hm]`: minimal keep-alive HTTP server on 127.0.0.1
 - `src/Subtitles.[hm]`: subtitle reader/decoder and the overlay view

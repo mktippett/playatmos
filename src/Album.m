@@ -1,0 +1,187 @@
+#import "Album.h"
+
+@implementation AlbumPart
+- (void)dealloc { av_channel_layout_uninit(&layout); }
+@end
+
+// Reads samples from one track, which stays open between requests.
+@interface TrackReader : NSObject
+/// nil if the file can't be read, or no longer decodes to the output format of `like`.
++ (nullable instancetype)readerForPath:(NSString *)path like:(AudioDecoder *)like;
+/// Samples [n0, n1) of the track, fewer if it can't deliver them; toEnd: n1 is the track's end.
+- (int32_t **)pcmFrom:(int64_t)n0 to:(int64_t)n1 toEnd:(BOOL)toEnd count:(size_t *)count;
+@end
+
+@implementation TrackReader {
+    NSString *_path;
+    AVFormatContext *_fmt;
+    int _st;
+    AudioDecoder *_dec;
+    BOOL _atStart;        // just opened, nothing read yet
+}
+
++ (instancetype)readerForPath:(NSString *)path like:(AudioDecoder *)like {
+    TrackReader *r = [[TrackReader alloc] init];
+    r->_path = path;
+    if (avformat_open_input(&r->_fmt, path.fileSystemRepresentation, NULL, NULL) < 0 || avformat_find_stream_info(r->_fmt, NULL) < 0) return nil;
+    r->_st = av_find_best_stream(r->_fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    if (r->_st < 0) return nil;
+    NSString *msg;
+    r->_dec = [AudioDecoder decoderForStream:r->_fmt->streams[r->_st] as714:NO message:&msg];
+    // The file may have been replaced since the folder was read.
+    if (!r->_dec || ![r->_dec hasSameOutputAs:like]) return nil;
+    r->_atStart = YES;
+    return r;
+}
+
+- (void)dealloc {
+    _dec = nil;           // before the stream it refers to
+    if (_fmt) avformat_close_input(&_fmt);
+}
+
+- (int32_t **)pcmFrom:(int64_t)n0 to:(int64_t)n1 toEnd:(BOOL)toEnd count:(size_t *)count {
+    AVRational tb = _fmt->streams[_st]->time_base;
+    int64_t s0 = av_rescale_rnd(n0, AV_TIME_BASE, _dec.rate, AV_ROUND_DOWN);
+    AudioWindow w = { .from = s0 - kDecodePrerollUs, .to = INT64_MAX, .keepUntimed = YES, .next = AV_NOPTS_VALUE };
+    if (!toEnd) w.to = av_rescale_rnd(n1, AV_TIME_BASE, _dec.rate, AV_ROUND_UP) + kDecodeMarginUs;
+    // A just-opened file is already at its start (and a one-frame FLAC can't seek back to it).
+    if (!_atStart || s0 > 0) seekBefore(_fmt, _path, _st, _st, av_rescale_q(s0 - kSeekMarginUs, AV_TIME_BASE_Q, tb));
+    _atStart = NO;
+
+    PktList raw = {0};
+    BOOL eof = NO;
+    AVPacket *pk = av_packet_alloc();
+    while (!w.done) {
+        if (av_read_frame(_fmt, pk) < 0) { eof = YES; break; }
+        if (pk->stream_index == _st) takeAudio(&w, pk, tb, &raw);
+        av_packet_unref(pk);
+    }
+    av_packet_free(&pk);
+    int32_t **pcm = [_dec decode:&raw eof:eof from:n0 to:n1 count:count];
+    pl_free(&raw);
+    return pcm;
+}
+@end
+
+static NSString *dictTag(const AVFormatContext *f, const char *k) {
+    const AVDictionaryEntry *e = av_dict_get(f->metadata, k, NULL, 0);
+    return e && e->value[0] ? tagString(e->value) : nil;
+}
+
+static AlbumPart *probePart(NSString *path) {
+    AVFormatContext *f = NULL;
+    if (avformat_open_input(&f, path.fileSystemRepresentation, NULL, NULL) < 0) return nil;
+    AlbumPart *p = nil;
+    int a = avformat_find_stream_info(f, NULL) < 0 ? -1 : av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    if (a >= 0) {
+        AVStream *st = f->streams[a];
+        p = [AlbumPart new];
+        p->path = path;
+        p->codec = st->codecpar->codec_id;
+        p->rate = st->codecpar->sample_rate;
+        av_channel_layout_copy(&p->layout, &st->codecpar->ch_layout);
+        // The length must be known to the sample, or later tracks would be misplaced.
+        BOOL exact = p->rate > 0 && av_cmp_q(st->time_base, (AVRational){1, p->rate}) == 0;
+        p->count = exact && st->duration != AV_NOPTS_VALUE ? st->duration : 0;
+        p->title = dictTag(f, "title"); p->artist = dictTag(f, "artist");
+        p->album = dictTag(f, "album"); p->albumArtist = dictTag(f, "album_artist");
+        p->track = dictTag(f, "track").intValue; p->disc = dictTag(f, "disc").intValue;   // "1/21" -> 1
+        if (!p->title) {   // "03 - Name" / "1-03 Name" -> "Name"
+            NSString *n = path.lastPathComponent.stringByDeletingPathExtension;
+            NSRange r = [n rangeOfString:@"^\\d{1,3}(-\\d{1,3})?([\\s._]+-?|-)\\s*(?=\\S)" options:NSRegularExpressionSearch];
+            p->title = r.location == NSNotFound ? n : [n substringFromIndex:NSMaxRange(r)];
+        }
+    }
+    avformat_close_input(&f);
+    return p;
+}
+
+@implementation Album {
+    // Opened on demand, few at a time: apps have a low open-file limit.
+    NSMutableDictionary<NSNumber *, TrackReader *> *_readers;
+}
+
+// A folder may hold an album twice (e.g. one .wv plus WAVs cut from it), so only one
+// file type is used: the one with most files.
++ (instancetype)albumInFolder:(NSString *)folder single:(NSString **)single message:(NSString **)message {
+    NSMutableArray<NSString *> *names = nil;
+    NSArray *all = [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil];
+    for (NSString *ext in @[@"wv", @"flac", @"wav"]) {
+        NSMutableArray *m = [NSMutableArray array];
+        for (NSString *n in all) if (![n hasPrefix:@"."] && [n.pathExtension.lowercaseString isEqualToString:ext]) [m addObject:n];
+        if (m.count > names.count) names = m;
+    }
+    if (!names.count) { *message = @"This folder has no WavPack, FLAC or WAV files. (Subfolders aren't searched.)"; return nil; }
+    if (names.count > 999) { *message = @"This folder has too many files to play as an album."; return nil; }
+    [names sortUsingSelector:@selector(localizedStandardCompare:)];
+    if (names.count == 1) { *single = [folder stringByAppendingPathComponent:names[0]]; return nil; }
+
+    NSMutableArray<AlbumPart *> *parts = [NSMutableArray array];
+    NSMutableSet *slots = [NSMutableSet set];
+    for (NSString *n in names) {
+        AlbumPart *p = probePart([folder stringByAppendingPathComponent:n]);
+        if (!p) { *message = [NSString stringWithFormat:@"“%@” could not be read.", n]; return nil; }
+        if (p->count <= 0) { *message = [NSString stringWithFormat:@"The exact length of “%@” is unknown, so the folder can't be played as an album.", n]; return nil; }
+        AlbumPart *f = parts.firstObject;
+        if (f && (p->rate != f->rate || av_channel_layout_compare(&p->layout, &f->layout) != 0)) {
+            char a[64] = "", b[64] = "";
+            av_channel_layout_describe(&f->layout, a, sizeof a); av_channel_layout_describe(&p->layout, b, sizeof b);
+            *message = [NSString stringWithFormat:@"The tracks have different formats, so they can't be played as one album: “%@” is %s, %.4g kHz, but “%@” is %s, %.4g kHz.",
+                    f->path.lastPathComponent, a, f->rate / 1000.0, n, b, p->rate / 1000.0];
+            return nil;
+        }
+        if (p->track > 0) [slots addObject:@(p->disc * 10000 + p->track)];
+        [parts addObject:p];
+    }
+    // Disc and track tags decide the order if every file has a place of its own, else file names.
+    if (slots.count == parts.count)
+        [parts sortUsingComparator:^NSComparisonResult(AlbumPart *a, AlbumPart *b) {
+            return [@(a->disc * 10000 + a->track) compare:@(b->disc * 10000 + b->track)];
+        }];
+    Album *s = [[Album alloc] init];
+    for (AlbumPart *p in parts) { p->first = s->_samples; s->_samples += p->count; }
+    s->_folder = folder;
+    s->_parts = parts;
+    s->_rate = parts[0]->rate;
+    s->_readers = [NSMutableDictionary dictionary];
+    return s;
+}
+
+- (nullable TrackReader *)readerForPart:(NSUInteger)i like:(AudioDecoder *)like {
+    TrackReader *r = _readers[@(i)];
+    if (r) return r;
+    for (NSNumber *k in _readers.allKeys)   // keep the neighbors only
+        if (k.unsignedIntegerValue + 1 < i || k.unsignedIntegerValue > i + 1) [_readers removeObjectForKey:k];
+    r = [TrackReader readerForPath:_parts[i]->path like:like];
+    if (r) _readers[@(i)] = r;
+    return r;
+}
+
+- (int32_t **)pcmFrom:(int64_t)n0 to:(int64_t)n1 like:(AudioDecoder *)like missing:(BOOL *)missing {
+    const int nch = like.layout->nb_channels;
+    if (n1 <= n0) return NULL;
+    int32_t **pcm = calloc((size_t)nch, sizeof(int32_t *));
+    for (int c = 0; c < nch; c++) pcm[c] = calloc((size_t)(n1 - n0), sizeof(int32_t));
+    for (NSUInteger i = 0; i < _parts.count; i++) {
+        AlbumPart *p = _parts[i];
+        int64_t a = MAX(n0, p->first), b = MIN(n1, p->first + p->count);
+        if (a >= b) continue;
+        size_t got = 0;
+        // A short read (network trouble, a file that can't seek) is retried once, reopened.
+        for (int try = 0; try < 2 && (int64_t)got < b - a; try++) {
+            if (try) [_readers removeObjectForKey:@(i)];
+            TrackReader *r = [self readerForPart:i like:like];
+            if (!r) continue;
+            int64_t la = a - p->first, lb = b - p->first;
+            int32_t **x = [r pcmFrom:la to:lb toEnd:lb >= p->count count:&got];
+            for (int c = 0; x && c < nch; c++) if (got) memcpy(pcm[c] + (a - n0), x[c], got * sizeof(int32_t));
+            freePCM(x, nch);
+        }
+        if ((int64_t)got < b - a) {
+            *missing = YES;
+            NSLog(@"PlayAtmos: %@: %lld samples missing, played as silence", p->path.lastPathComponent, b - a - (int64_t)got);
+        }
+    }
+    return pcm;
+}
+@end
