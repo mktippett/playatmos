@@ -390,7 +390,9 @@ typedef struct {
     int64_t _albumSamples;
     NSMutableDictionary<NSNumber *, Segmenter *> *_partReaders;
     BOOL _atStart;        // part reader: just opened, nothing read yet
-    BOOL _servedBed;      // the last transcoded segment fell back to the bed (not cached)
+    // The last transcoded segment has stand-in audio: the bed instead of Atmos, or silence
+    // for album samples that could not be read.  Not cached, so a later request tries again.
+    BOOL _standIn;
     BOOL _initializing;   // building the init segment
     // Leading-gap filler for passthrough E-AC-3/AC-3 whose audio starts after the
     // video: AVPlayer will not start until every track has data, so it would skip
@@ -807,7 +809,10 @@ static NSString *hms(double s) {
     if (enc && enc->value[0]) [s appendFormat:@"Written by %@\n", tagString(enc->value)];
     if (_coverFile) [s appendFormat:@"Cover      %@ (from folder)\n", _coverFile];
     const AVDictionaryEntry *ct = av_dict_get(_fmt->metadata, "creation_time", NULL, 0);
-    if (ct && ct->value[0]) [s appendFormat:@"Created    %@\n", [[tagString(ct->value) stringByReplacingOccurrencesOfString:@"T" withString:@" "] substringToIndex:MIN(strlen(ct->value), 19)]];
+    if (ct && ct->value[0]) {
+        NSString *t = [tagString(ct->value) stringByReplacingOccurrencesOfString:@"T" withString:@" "];
+        [s appendFormat:@"Created    %@\n", [t substringToIndex:MIN(t.length, 19)]];
+    }
 
     [s appendString:@"\nPlaying\n"];
     [s appendFormat:@"  Video    %@\n", _videoSummary ?: @"none"];
@@ -1017,6 +1022,18 @@ static BOOL wvFrameAfter(int fd, int64_t from, uint8_t *buf, size_t cap, WvBlock
     close(fd);
 }
 
+// Matroska only: YES when a time is at or past the video track's last indexed keyframe.  With a
+// still picture as video, or a video that ends long before the audio, FFmpeg's seek on the
+// video track then reports success but can land near the end of the file, skipping the
+// audio in between; with a single keyframe that happens at any time.  (Films don't get
+// here: their segments start at indexed keyframes.)
+- (BOOL)isPastVideoIndex:(int64_t)us {
+    if (_idxSt < 0 || strncmp(_fmt->iformat->name, "matroska", 8)) return NO;
+    AVStream *st = _fmt->streams[_idxSt];
+    int n = avformat_index_get_entries_count(st);
+    return n == 1 || (n > 0 && us >= av_rescale_q(avformat_index_get_entry(st, n - 1)->timestamp, st->time_base, AV_TIME_BASE_Q));
+}
+
 // Read the packets belonging to segment k.  Video: from the first keyframe
 // with pts >= start(k) up to (excluding) the first keyframe with
 // pts >= start(k+1).  Audio: packets with pts in [start(k), start(k+1)).
@@ -1036,6 +1053,7 @@ static BOOL wvFrameAfter(int fd, int64_t from, uint8_t *buf, size_t cap, WvBlock
     if (eof) *eof = NO;
     *vNext = *aNext = AV_NOPTS_VALUE;
     int seekSt = _idxSt >= 0 ? _idxSt : _a.st;
+    if (_a.st >= 0 && [self isPastVideoIndex:s0 - kSeekMarginUs]) seekSt = _a.st;
     AVRational stb = _fmt->streams[seekSt]->time_base;
     int64_t ts = av_rescale_q(s0 - kSeekMarginUs, AV_TIME_BASE_Q, stb);
     // A just-opened file is already at its start (and a one-frame FLAC can't seek back to it).
@@ -1266,7 +1284,10 @@ static AlbumPart *probePart(NSString *path) {
             freePCM(x, nch);
             pl_free(&raw); pl_free(&v);
         }
-        if ((int64_t)got < b - a) NSLog(@"PlayAtmos: %@: %lld samples missing, played as silence", p->path.lastPathComponent, b - a - (int64_t)got);
+        if ((int64_t)got < b - a) {
+            _standIn = YES;
+            NSLog(@"PlayAtmos: %@: %lld samples missing, played as silence", p->path.lastPathComponent, b - a - (int64_t)got);
+        }
     }
     *count = (size_t)(n1 - n0);
     return pcm;
@@ -1398,14 +1419,14 @@ static void freePCM(int32_t **pcm, int nch);
     int64_t n0 = av_rescale_rnd(_starts[k], sr, AV_TIME_BASE, AV_ROUND_UP);
     int64_t n1 = k + 1 < _nseg ? av_rescale_rnd(_starts[k + 1], sr, AV_TIME_BASE, AV_ROUND_UP) : INT64_MAX;
     *firstSample = n0;
-    _servedBed = NO;
+    _standIn = NO;
     if (_drp) {
         // Atmos from the continuous DRP decode when it has (or soon will have) these
         // frames; otherwise the lossless bed below, in the same 12-channel format.
         // The first request (init segment) may wait for DRP's one-time plugin scan.
         NSData *f = [_drpStream framesFrom:n0 to:n1 wait:_initializing ? 40 : 8];
         if (f) { pushPCM24(out, f.bytes, (int64_t)f.length / kFrameBytes, n0); return; }
-        _servedBed = YES;
+        _standIn = YES;
     }
     const int nch = _outLayout.nb_channels;
     size_t have = 0;
@@ -2036,7 +2057,7 @@ static BOOL patchDec3(NSMutableData *buf, NSUInteger o, NSUInteger end) {
     if (cached) return cached;
 
     NSData *result;
-    BOOL bed = NO;
+    BOOL standIn = NO;
     @synchronized (self) {
         PktList vl = {0}, al = {0}; int64_t vn, an; BOOL eof;
         [self collect:k video:&vl audio:&al vNext:&vn aNext:&an eof:&eof];
@@ -2049,7 +2070,7 @@ static BOOL patchDec3(NSMutableData *buf, NSUInteger o, NSUInteger end) {
             PktList enc = {0}; int64_t first;
             [self transcodeSegment:k raw:&al eof:eof out:&enc firstSample:&first];
             pl_free(&al); al = enc;
-            bed = _servedBed;
+            standIn = _standIn;
         }
         Timing vt = [self timingFor:&_v packets:&vl next:vn video:YES];
         Timing at = [self timingFor:&_a packets:&al next:an video:NO];
@@ -2094,7 +2115,7 @@ static BOOL patchDec3(NSMutableData *buf, NSUInteger o, NSUInteger end) {
         pl_free(&vl); pl_free(&al);
         result = w->d;
     }
-    if (!bed) [_cache setObject:result forKey:@(k)];   // bed stand-ins are retried later
+    if (!standIn) [_cache setObject:result forKey:@(k)];
     return result;
 }
 

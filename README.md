@@ -4,7 +4,9 @@ A small native macOS player for MKV files with Dolby Atmos. It renders E-AC-3 JO
 (Dolby Digital Plus Atmos) objects to whatever speaker layout the Core Audio output
 device has, e.g. 7.1.4 speakers driven directly by an audio interface (no AVR or HDMI
 passthrough). No offline conversion: the MKV is remuxed on the fly,
-segment by segment, as playback needs it.
+segment by segment, as playback needs it. It also plays 7.1.4 WAV and WavPack files, albums
+with cue sheets and folders of lossless tracks, and TrueHD Atmos if Dolby's Reference Player
+is installed.
 
 **Status:** early prototype. Developed and tested on one Apple Silicon Mac running
 macOS 26 with a 12-channel 7.1.4 output device.
@@ -85,6 +87,9 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
   For each request the segmenter seeks, collects that segment's packets, and writes
   `moof`+`mdat` itself (≈5 ms per segment). The init segment (`moov`) comes from
   libavformat's mp4 muxer, which builds `avcC`/`hvcC`/`dec3`.
+- **Still pictures and short videos in MKV.** Seeks normally go by the video track. Past its last
+  indexed keyframe (or with only one, as when a cover is stored as video), FFmpeg's seek can
+  report success but land near the end of the file, so PlayAtmos seeks by the audio track there.
 - **dec3 JOC fix.** For E-AC-3 with a 7.1 bed (dependent substream), libavformat
   omits the JOC extension from `dec3`. ffmpeg's own `-c copy` to MP4 has the same
   problem. AVPlayer then plays the bed only, and height objects fold into the fronts.
@@ -364,6 +369,9 @@ per-channel RMS:
   extra warnings), `sanitize` and `fuzz` (ASan/UBSan on test files and corrupted copies),
   `library <dir>` (sanitizer check over a media folder), `tsan` (Thread Sanitizer build of
   the app driven by `PLAYATMOS_STRESS`)
+- `tools/segcompare.sh`: `save` records checksums of every segment served for the given files,
+  `check` compares them after a code change (offline, silent; not for converted video, and
+  TrueHD Atmos with DRP off)
 - `tools/atmos2wav.sh`: TrueHD Atmos MKV → 7.1.4 WavPack + cue sheet (+ per-chapter WAVs) via DRP
 - `tools/mbalbum.sh`: drafts atmos2wav's album metadata and cover from MusicBrainz
 - `tools/adm2wv.py`: ADM BWF albums that are a plain 7.1.4 mix → tagged 7.1.4 WavPack per track
