@@ -2,6 +2,7 @@
 #import "Packets.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static NSString *drpResources(NSString *app) {
@@ -41,6 +42,7 @@ static const int64_t kDrpCatchupFrames = 60 * 48000;// wait for the decoder (~2 
     int64_t _bufStart, _decoded;
     int64_t _want;          // start of the most recent request
     BOOL _ended, _complete, _fedAll, _everOutput, _stopping;
+    BOOL _stalled;          // the feeder can't read the file at the moment
 }
 
 - (instancetype)initWithApp:(NSString *)app path:(NSString *)path stream:(int)st firstFrame:(int64_t)p0 {
@@ -69,7 +71,7 @@ static const int64_t kDrpCatchupFrames = 60 * 48000;// wait for the decoder (~2 
     if (_task.isRunning) [_task terminate];
     unsigned gen = ++_gen;
     _buf.length = 0; _bufStart = _decoded = _p0;
-    _ended = _complete = _fedAll = NO;
+    _ended = _complete = _fedAll = _stalled = NO;
     NSString *res = drpResources(_app);
     NSString *cache = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"PlayAtmos"];
     [NSFileManager.defaultManager createDirectoryAtPath:cache withIntermediateDirectories:YES attributes:nil error:nil];
@@ -97,16 +99,67 @@ static const int64_t kDrpCatchupFrames = 60 * 48000;// wait for the decoder (~2 
 
 - (BOOL)current:(unsigned)gen { [_cv lock]; BOOL c = gen == _gen && !_stopping; [_cv unlock]; return c; }
 
+- (void)setStalled:(BOOL)on gen:(unsigned)gen {
+    [_cv lock];
+    if (gen == _gen) { _stalled = on; [_cv broadcast]; }
+    [_cv unlock];
+}
+
+// The feeder's file access.  A lost access unit would shift the audio for the rest of the film,
+// and DRP can't be restarted midway, so FFmpeg never gets to see a failed read (it would skip
+// data or report the end of the file): the read is repeated at the same byte until it works or
+// this decode is no longer wanted.  The file is reopened each time, in case the share was remounted.
+typedef struct { __unsafe_unretained DRPStream *owner; unsigned gen; int fd; int64_t pos, size; const char *path; } FeedFile;
+
+enum { kStallFails = 8 };   // ~2 s
+
+static int feedRead(void *opaque, uint8_t *buf, int n) {
+    FeedFile *ff = opaque;
+    for (int fails = 0;; ) {
+        ssize_t r = lseek(ff->fd, ff->pos, SEEK_SET) < 0 ? -1 : read(ff->fd, buf, (size_t)n);
+        if (r < 0 && errno == EINTR) continue;
+        if (r >= 0) {
+            if (fails) NSLog(@"PlayAtmos: DRP feeder: reading again after %d failed reads", fails);
+            if (fails >= kStallFails) [ff->owner setStalled:NO gen:ff->gen];
+            ff->pos += r;
+            return r ? (int)r : AVERROR_EOF;
+        }
+        if (!fails++) NSLog(@"PlayAtmos: DRP feeder: read error (%s), trying again", strerror(errno));
+        if (fails == kStallFails) [ff->owner setStalled:YES gen:ff->gen];   // not just a hiccup: requests stop waiting
+        usleep(250000);
+        if (![ff->owner current:ff->gen]) return AVERROR_EXIT;
+        int fd = open(ff->path, O_RDONLY | O_CLOEXEC); struct stat st;
+        if (fd >= 0 && !fstat(fd, &st) && (!ff->size || st.st_size == ff->size)) {
+            if (ff->fd >= 0) close(ff->fd);
+            ff->fd = fd; ff->size = st.st_size;
+        }
+        else if (fd >= 0) close(fd);
+    }
+}
+
+static int64_t feedSeek(void *opaque, int64_t off, int whence) {
+    FeedFile *ff = opaque;
+    whence &= ~AVSEEK_FORCE;
+    if (whence == AVSEEK_SIZE) return ff->size ?: AVERROR(EIO);
+    int64_t to = whence == SEEK_SET ? off : whence == SEEK_CUR ? ff->pos + off : whence == SEEK_END ? ff->size + off : -1;
+    return to < 0 ? AVERROR(EINVAL) : (ff->pos = to);
+}
+
 // Feeder: every packet of the TrueHD stream, in file order, from its first one.
 - (void)feed:(unsigned)gen to:(NSFileHandle *)wh {
-    AVFormatContext *f = NULL;
     BOOL all = NO;
-    if (avformat_open_input(&f, _path.fileSystemRepresentation, NULL, NULL) >= 0 && avformat_find_stream_info(f, NULL) >= 0 && _st < (int)f->nb_streams) {
+    const char *path = _path.fileSystemRepresentation; struct stat st;
+    FeedFile ff = { .owner = self, .gen = gen, .path = path, .fd = open(path, O_RDONLY | O_CLOEXEC) };
+    if (ff.fd >= 0 && !fstat(ff.fd, &st)) ff.size = st.st_size;
+    AVFormatContext *f = avformat_alloc_context();
+    f->pb = avio_alloc_context(av_malloc(65536), 65536, 0, &ff, feedRead, NULL, feedSeek);
+    AVIOContext *pb = f->pb;   // ours to free, also when opening fails
+    if (avformat_open_input(&f, path, NULL, NULL) >= 0 && avformat_find_stream_info(f, NULL) >= 0 && _st < (int)f->nb_streams) {
         for (unsigned i = 0; i < f->nb_streams; i++) f->streams[i]->discard = (int)i == _st ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
         AVPacket *pk = av_packet_alloc();
         int fd = wh.fileDescriptor, n = 0;
         for (;;) {
-            if (av_read_frame(f, pk) < 0) { all = YES; break; }
+            if (av_read_frame(f, pk) < 0) { all = [self current:gen]; break; }
             BOOL ok = YES;
             if (pk->stream_index == _st) {
                 const uint8_t *b = pk->data; size_t left = (size_t)pk->size;
@@ -123,6 +176,8 @@ static const int64_t kDrpCatchupFrames = 60 * 48000;// wait for the decoder (~2 
         av_packet_free(&pk);
     }
     if (f) avformat_close_input(&f);
+    av_freep(&pb->buffer); avio_context_free(&pb);
+    if (ff.fd >= 0) close(ff.fd);
     [wh closeFile];
     [_cv lock];
     if (gen == _gen) _fedAll = all;
@@ -218,7 +273,7 @@ static const int64_t kDrpCatchupFrames = 60 * 48000;// wait for the decoder (~2 
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
     // Wait only if the decoder is close; far behind (after a seek) the bed plays meanwhile.
     if (n0 - _decoded <= kDrpCatchupFrames)
-        while (!_stopping && !_ended && (toEnd || _decoded < n1) && [_cv waitUntilDate:deadline]) ;
+        while (!_stopping && !_ended && !_stalled && (toEnd || _decoded < n1) && [_cv waitUntilDate:deadline]) ;
     int64_t end = toEnd ? (_complete ? _decoded : INT64_MAX) : n1;
     if (getenv("PLAYATMOS_DRP_DEBUG"))
         fprintf(stderr, "[drp] request %.1f s: decoder at %.1f s, window from %.1f s -> %s\n", n0 / 48000.0, _decoded / 48000.0,

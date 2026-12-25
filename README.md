@@ -379,6 +379,8 @@ per-channel RMS:
 - `tools/segcompare.sh`: `save` records checksums of every segment served for the given files,
   `check` compares them after a code change (offline, silent; not for converted video, and
   TrueHD Atmos with DRP off)
+- `tools/ioerrtest.sh`: makes reads of the given files fail, as on a network share in trouble, and
+  checks that segments and the DRP decode recover (offline, silent)
 - `tools/atmos2wav.sh`: TrueHD Atmos MKV → 7.1.4 WavPack + cue sheet (+ per-chapter WAVs) via DRP
 - `tools/mbalbum.sh`: drafts atmos2wav's album metadata and cover from MusicBrainz
 - `tools/adm2wv.py`: ADM BWF albums that are a plain 7.1.4 mix → tagged 7.1.4 WavPack per track
