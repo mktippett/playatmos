@@ -13,6 +13,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface Segmenter : NSObject
 
+/// `path` is a media file, or a folder of lossless tracks (WavPack, FLAC or WAV, all in one
+/// format), which plays as one gapless album with the tracks as chapters.
 + (nullable instancetype)segmenterWithPath:(NSString *)path error:(NSError **)error;
 
 /// Human-readable description of the selected audio track, e.g. "E-AC-3 JOC (Dolby Atmos), passthrough".
@@ -38,7 +40,11 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly, nullable) NSData *coverArt;
 @property (readonly) NSUInteger segmentCount;
 @property (readonly) double duration;
-/// The container's chapters (empty if none).
+/// YES for a folder played as an album.
+@property (readonly) BOOL isAlbum;
+/// The media file; for a folder, its only track or the album's first one.
+@property (readonly) NSString *mediaPath;
+/// The container's chapters, or an album's tracks (empty if none).
 @property (readonly) NSArray<MediaTrack *> *chapters;
 /// Multi-line plain-text report: container, every stream, and what is being played.
 /// Built once when the file is opened (safe to read from any thread).

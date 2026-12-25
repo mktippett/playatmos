@@ -1,3 +1,7 @@
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <libavutil/intreadwrite.h>
 #import "Segmenter.h"
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
@@ -335,6 +339,21 @@ typedef struct {
     int frameSize;       // audio samples per packet when constant (0 otherwise)
 } Track;
 
+// One file of an album (a folder of tracks): where it lies on the album's timeline.
+@interface AlbumPart : NSObject {
+@public
+    NSString *path, *title, *artist, *album, *albumArtist;
+    int disc, track;
+    enum AVCodecID codec;
+    int rate;
+    AVChannelLayout layout;
+    int64_t first, count;     // samples
+}
+@end
+@implementation AlbumPart
+- (void)dealloc { av_channel_layout_uninit(&layout); }
+@end
+
 @implementation Segmenter {
     NSString *_path;
     NSString *_coverFile;  // folder image used as cover art, nil when embedded or none
@@ -363,6 +382,14 @@ typedef struct {
     // Audio track sent as 12-channel 24-bit PCM: DRP's output, or a source that is
     // already 7.1.4 (WAV, WavPack), whose heights ALAC could not carry.
     BOOL _pcm714;
+    // Album: the parts in playing order (nil for a single file). Segments are filled from
+    // whichever parts they span, through one light Segmenter per part, opened on demand
+    // (few at a time: apps have a low open-file limit). _fmt is the first part.
+    NSArray<AlbumPart *> *_parts;
+    NSString *_folder;
+    int64_t _albumSamples;
+    NSMutableDictionary<NSNumber *, Segmenter *> *_partReaders;
+    BOOL _atStart;        // part reader: just opened, nothing read yet
     BOOL _servedBed;      // the last transcoded segment fell back to the bed (not cached)
     BOOL _initializing;   // building the init segment
     // Leading-gap filler for passthrough E-AC-3/AC-3 whose audio starts after the
@@ -446,6 +473,11 @@ static int audioScore(const AVStream *s) {
 
 - (NSString *)open {
     av_log_set_level(AV_LOG_ERROR);
+    BOOL isDir = NO;
+    if ([NSFileManager.defaultManager fileExistsAtPath:_path isDirectory:&isDir] && isDir) {
+        NSString *e = [self findAlbum];
+        if (e) return e;
+    }
     // Analyse further than FFmpeg's default (~5 s): some files start their audio
     // late (e.g. at 9 s), and E-AC-3 Atmos (JOC) is only detected by decoding a frame.
     AVDictionary *oo = NULL;
@@ -535,6 +567,13 @@ static int audioScore(const AVStream *s) {
     _hasVideo = _v.st >= 0;
     [self readTags];
     _duration = _fmt->duration > 0 ? _fmt->duration / (double)AV_TIME_BASE : 0;
+    if (_parts) {
+        _duration = _albumSamples / (double)_outRate;
+        AlbumPart *p = _parts[0];
+        _album = p->album ?: _folder.lastPathComponent;
+        _title = _album;
+        _artist = p->albumArtist ?: p->artist;
+    }
     if (_duration <= 0) return @"File has unknown duration.";
     [self buildSegments];
 
@@ -553,6 +592,13 @@ static int audioScore(const AVStream *s) {
         int n = (int)ch.count + 1;
         [ch addObject:[[MediaTrack alloc] initWithNumber:n title:e && e->value[0] ? tagString(e->value) : [NSString stringWithFormat:@"Chapter %d", n]
                                                performer:nil start:MAX(0, t)]];
+    }
+    if (_parts) {
+        [ch removeAllObjects];
+        for (AlbumPart *p in _parts)
+            [ch addObject:[[MediaTrack alloc] initWithNumber:(int)ch.count + 1 title:p->title
+                                                   performer:[p->artist isEqualToString:_artist ?: @""] ? nil : p->artist
+                                                       start:p->first / (double)_outRate]];
     }
     _chapters = ch;
     return nil;
@@ -736,6 +782,18 @@ static NSString *hms(double s) {
 
 - (NSString *)describeFile {
     NSMutableString *s = [NSMutableString string];
+    if (_parts) {
+        [s appendFormat:@"Album      %@\n", _album];
+        [s appendFormat:@"Folder     %@\n", _folder];
+        [s appendFormat:@"Duration   %@\n", hms(_duration)];
+        if (_coverFile) [s appendFormat:@"Cover      %@ (from folder)\n", _coverFile];
+        [s appendFormat:@"\nPlaying\n  Audio    %@\n  Served   as one HLS stream, %lu segments of about %.0f s\n",
+                         _audioSummary, (unsigned long)_nseg, kTargetSegmentSeconds];
+        [s appendFormat:@"\nTracks (%lu)\n", (unsigned long)_parts.count];
+        int n = 0;
+        for (AlbumPart *p in _parts) [s appendFormat:@"  %2d  %@  %@  (%@)\n", ++n, hms(p->first / (double)_outRate), p->title, p->path.lastPathComponent];
+        return s;
+    }
     [s appendFormat:@"File       %@\n", _path.lastPathComponent];
     [s appendFormat:@"Folder     %@\n", [NSURL fileURLWithPath:_path].URLByDeletingLastPathComponent.path];
     unsigned long long size = [[NSFileManager.defaultManager attributesOfItemAtPath:_path error:nil] fileSize];
@@ -773,12 +831,12 @@ static NSString *hms(double s) {
 // starts at the first keyframe at/after its grid time (same rule on both
 // sides of every boundary, so segments always tile exactly).
 - (void)buildSegments {
-    int64_t start = _fmt->start_time != AV_NOPTS_VALUE ? _fmt->start_time : 0;
-    int64_t end = start + _fmt->duration;
+    int64_t start = _parts || _fmt->start_time == AV_NOPTS_VALUE ? 0 : _fmt->start_time;
+    int64_t end = start + (_parts ? av_rescale(_albumSamples, AV_TIME_BASE, _outRate) : _fmt->duration);
     int64_t target = (int64_t)(kTargetSegmentSeconds * AV_TIME_BASE);
     NSMutableArray<NSNumber *> *b = [NSMutableArray array];
 
-    if (_idxSt >= 0) {
+    if (_idxSt >= 0 && !_parts) {
         AVStream *st = _fmt->streams[_idxSt];
         // Matroska loads Cues lazily, on the first seek.
         av_seek_frame(_fmt, _idxSt, av_rescale_q(start + _fmt->duration / 2, AV_TIME_BASE_Q, st->time_base), AVSEEK_FLAG_BACKWARD);
@@ -900,6 +958,65 @@ static NSString *hms(double s) {
 
 static int64_t pktTime(const AVPacket *p) { return p->pts != AV_NOPTS_VALUE ? p->pts : p->dts; }
 
+// --- Fast seeking in WavPack ----------------------------------------------------
+// FFmpeg has no index for .wv files and reaches a new position by reading everything
+// before it (many seconds for a whole album on a network share).  Every WavPack block
+// header holds its sample position, so find the block near the target by bisection and
+// give it to FFmpeg as an index entry; its normal seek then starts there.
+typedef struct { int64_t pos, sample; } WvBlock;
+
+static BOOL wvHeader(const uint8_t *h, uint32_t *next) {
+    uint32_t size = AV_RL32(h + 4), version = AV_RL16(h + 8);
+    *next = size + 8;
+    return !memcmp(h, "wvpk", 4) && version >= 0x402 && version <= 0x410 && size >= 24 && size < 1 << 20;
+}
+
+// First block at or after `from` that starts a frame (multichannel frames are several blocks).
+static BOOL wvFrameAfter(int fd, int64_t from, uint8_t *buf, size_t cap, WvBlock *b) {
+    ssize_t n = pread(fd, buf, cap, from);
+    for (ssize_t i = 0; i + 32 <= n; i++) {
+        uint32_t next, next2;
+        if (buf[i] != 'w' || !wvHeader(buf + i, &next)) continue;
+        if (i + next + 32 > n || !wvHeader(buf + i + next, &next2)) continue;   // chance match, or cut off
+        uint32_t samples = AV_RL32(buf + i + 20), flags = AV_RL32(buf + i + 24);
+        if (!samples || !(flags & 0x800)) continue;
+        b->pos = from + i;
+        b->sample = AV_RL32(buf + i + 16) | (int64_t)buf[i + 10] << 32;
+        return YES;
+    }
+    return NO;
+}
+
+- (void)indexWavPackNear:(int64_t)ts {
+    AVStream *st = _fmt->streams[_a.st];
+    if (strcmp(_fmt->iformat->name, "wv") || ts <= 0 || av_cmp_q(st->time_base, (AVRational){1, st->codecpar->sample_rate})) return;
+    const int64_t nearby = 2 * (int64_t)st->codecpar->sample_rate;
+    int e = av_index_search_timestamp(st, ts, AVSEEK_FLAG_BACKWARD);
+    if (e >= 0 && avformat_index_get_entry(st, e)->timestamp >= ts - nearby) return;   // e.g. playing on
+    int fd = open(_path.fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) return;
+    const size_t cap = 2 << 20;
+    uint8_t *buf = malloc(cap);
+    struct stat sb;
+    WvBlock lo = {0, 0}, b = {0, 0};
+    int64_t hi = fstat(fd, &sb) ? 0 : sb.st_size;
+    double hiSample = st->duration > 0 ? st->duration : 0;
+    for (int k = 0; buf && k < 24 && hiSample > lo.sample && hi - lo.pos > (int64_t)cap / 2 && ts - lo.sample > nearby; k++) {
+        // Bit rates are fairly even: interpolate, aiming a little early; bisect if that stalls.
+        double f = k < 8 ? (ts - nearby / 2 - lo.sample) / (hiSample - lo.sample) : 0.5;
+        int64_t at = lo.pos + (int64_t)((hi - lo.pos) * MIN(MAX(f, 0.02), 0.98));
+        if (!wvFrameAfter(fd, at, buf, cap, &b) || b.sample > ts || b.pos >= hi) {
+            if (at >= hi) break;
+            hi = at;
+            if (b.sample > ts && b.sample < hiSample) hiSample = b.sample;
+        } else if (b.sample <= lo.sample) break;
+        else lo = b;
+    }
+    if (lo.sample > 0) av_add_index_entry(st, lo.pos, lo.sample, 0, 0, AVINDEX_KEYFRAME);
+    free(buf);
+    close(fd);
+}
+
 // Read the packets belonging to segment k.  Video: from the first keyframe
 // with pts >= start(k) up to (excluding) the first keyframe with
 // pts >= start(k+1).  Audio: packets with pts in [start(k), start(k+1)).
@@ -910,6 +1027,7 @@ static int64_t pktTime(const AVPacket *p) { return p->pts != AV_NOPTS_VALUE ? p-
 }
 
 - (void)collect:(NSUInteger)k video:(PktList *)vl audio:(PktList *)al vNext:(int64_t *)vNext aNext:(int64_t *)aNext eof:(BOOL *)eof {
+    if (_parts) { if (eof) *eof = NO; *vNext = *aNext = AV_NOPTS_VALUE; return; }   // read by albumPCMFrom:
     int64_t s0 = _starts[k], s1 = _starts[k + 1];
     // Transcoded audio is trimmed sample-accurately after decoding, so collect
     // packets with decoder pre-roll before s0 and a margin past s1.
@@ -920,7 +1038,11 @@ static int64_t pktTime(const AVPacket *p) { return p->pts != AV_NOPTS_VALUE ? p-
     int seekSt = _idxSt >= 0 ? _idxSt : _a.st;
     AVRational stb = _fmt->streams[seekSt]->time_base;
     int64_t ts = av_rescale_q(s0 - kSeekMarginUs, AV_TIME_BASE_Q, stb);
-    if (avformat_seek_file(_fmt, seekSt, INT64_MIN, ts, ts, 0) < 0)
+    // A just-opened file is already at its start (and a one-frame FLAC can't seek back to it).
+    BOOL skipSeek = _atStart && s0 == 0;
+    _atStart = NO;
+    if (!skipSeek) [self indexWavPackNear:ts];
+    if (!skipSeek && avformat_seek_file(_fmt, seekSt, INT64_MIN, ts, ts, 0) < 0)
         avformat_seek_file(_fmt, seekSt, INT64_MIN, INT64_MIN, INT64_MIN, 0);
 
     int vState = _v.st >= 0 ? 0 : 2;   // 0 waiting for keyframe, 1 collecting, 2 done
@@ -1012,6 +1134,144 @@ static int64_t pktTime(const AVPacket *p) { return p->pts != AV_NOPTS_VALUE ? p-
     return nil;
 }
 
+// --- Album: a folder of tracks -------------------------------------------------
+static NSString *dictTag(const AVFormatContext *f, const char *k) {
+    const AVDictionaryEntry *e = av_dict_get(f->metadata, k, NULL, 0);
+    return e && e->value[0] ? tagString(e->value) : nil;
+}
+
+static AlbumPart *probePart(NSString *path) {
+    AVFormatContext *f = NULL;
+    if (avformat_open_input(&f, path.fileSystemRepresentation, NULL, NULL) < 0) return nil;
+    AlbumPart *p = nil;
+    int a = avformat_find_stream_info(f, NULL) < 0 ? -1 : av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    if (a >= 0) {
+        AVStream *st = f->streams[a];
+        p = [AlbumPart new];
+        p->path = path;
+        p->codec = st->codecpar->codec_id;
+        p->rate = st->codecpar->sample_rate;
+        av_channel_layout_copy(&p->layout, &st->codecpar->ch_layout);
+        // The length must be known to the sample, or later tracks would be misplaced.
+        BOOL exact = p->rate > 0 && av_cmp_q(st->time_base, (AVRational){1, p->rate}) == 0;
+        p->count = exact && st->duration != AV_NOPTS_VALUE ? st->duration : 0;
+        p->title = dictTag(f, "title"); p->artist = dictTag(f, "artist");
+        p->album = dictTag(f, "album"); p->albumArtist = dictTag(f, "album_artist");
+        p->track = dictTag(f, "track").intValue; p->disc = dictTag(f, "disc").intValue;   // "1/21" -> 1
+        if (!p->title) {   // "03 - Name" / "1-03 Name" -> "Name"
+            NSString *n = path.lastPathComponent.stringByDeletingPathExtension;
+            NSRange r = [n rangeOfString:@"^\\d{1,3}(-\\d{1,3})?([\\s._]+-?|-)\\s*(?=\\S)" options:NSRegularExpressionSearch];
+            p->title = r.location == NSNotFound ? n : [n substringFromIndex:NSMaxRange(r)];
+        }
+    }
+    avformat_close_input(&f);
+    return p;
+}
+
+// _path is a folder: find its tracks. One track: play it as a plain file. Several: set up
+// _parts. A folder may hold an album twice (e.g. one .wv plus WAVs cut from it), so only one
+// file type is used: the one with most files. Returns an error message or nil.
+- (NSString *)findAlbum {
+    _folder = _path;
+    NSMutableArray<NSString *> *names = nil;
+    NSArray *all = [NSFileManager.defaultManager contentsOfDirectoryAtPath:_folder error:nil];
+    for (NSString *ext in @[@"wv", @"flac", @"wav"]) {
+        NSMutableArray *m = [NSMutableArray array];
+        for (NSString *n in all) if (![n hasPrefix:@"."] && [n.pathExtension.lowercaseString isEqualToString:ext]) [m addObject:n];
+        if (m.count > names.count) names = m;
+    }
+    if (!names.count) return @"This folder has no WavPack, FLAC or WAV files. (Subfolders aren't searched.)";
+    if (names.count > 999) return @"This folder has too many files to play as an album.";
+    [names sortUsingSelector:@selector(localizedStandardCompare:)];
+    if (names.count == 1) { _path = [_folder stringByAppendingPathComponent:names[0]]; return nil; }
+
+    NSMutableArray<AlbumPart *> *parts = [NSMutableArray array];
+    NSMutableSet *slots = [NSMutableSet set];
+    for (NSString *n in names) {
+        AlbumPart *p = probePart([_folder stringByAppendingPathComponent:n]);
+        if (!p) return [NSString stringWithFormat:@"“%@” could not be read.", n];
+        if (p->count <= 0) return [NSString stringWithFormat:@"The exact length of “%@” is unknown, so the folder can't be played as an album.", n];
+        AlbumPart *f = parts.firstObject;
+        if (f && (p->rate != f->rate || av_channel_layout_compare(&p->layout, &f->layout) != 0)) {
+            char a[64] = "", b[64] = "";
+            av_channel_layout_describe(&f->layout, a, sizeof a); av_channel_layout_describe(&p->layout, b, sizeof b);
+            return [NSString stringWithFormat:@"The tracks have different formats, so they can't be played as one album: “%@” is %s, %.4g kHz, but “%@” is %s, %.4g kHz.",
+                    f->path.lastPathComponent, a, f->rate / 1000.0, n, b, p->rate / 1000.0];
+        }
+        if (p->track > 0) [slots addObject:@(p->disc * 10000 + p->track)];
+        [parts addObject:p];
+    }
+    // Disc and track tags decide the order if every file has a place of its own, else file names.
+    if (slots.count == parts.count)
+        [parts sortUsingComparator:^NSComparisonResult(AlbumPart *a, AlbumPart *b) {
+            return [@(a->disc * 10000 + a->track) compare:@(b->disc * 10000 + b->track)];
+        }];
+    for (AlbumPart *p in parts) { p->first = _albumSamples; _albumSamples += p->count; }
+    _parts = parts;
+    _partReaders = [NSMutableDictionary dictionary];
+    _path = parts[0]->path;
+    return nil;
+}
+
+- (BOOL)isAlbum { return _parts != nil; }
+- (NSString *)mediaPath { return _path; }
+
+// Reader for one part: a Segmenter with just the demuxer and decoder set up.
+- (nullable Segmenter *)readerForPart:(NSUInteger)i {
+    Segmenter *s = _partReaders[@(i)];
+    if (s) return s;
+    for (NSNumber *k in _partReaders.allKeys)   // keep the neighbors only
+        if (k.unsignedIntegerValue + 1 < i || k.unsignedIntegerValue > i + 1) [_partReaders removeObjectForKey:k];
+    s = [[Segmenter alloc] init];
+    s->_path = _parts[i]->path;
+    s->_v.st = s->_a.st = s->_idxSt = -1;
+    if (avformat_open_input(&s->_fmt, s->_path.fileSystemRepresentation, NULL, NULL) < 0 || avformat_find_stream_info(s->_fmt, NULL) < 0) return nil;
+    s->_a.st = av_find_best_stream(s->_fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    if (s->_a.st < 0) return nil;
+    s->_a.tb = s->_fmt->streams[s->_a.st]->time_base;
+    s->_transcode = YES;
+    s->_atStart = YES;
+    // The file may have been replaced since the folder was read.
+    if ([s setupTranscode] || s->_outRate != _outRate || av_channel_layout_compare(&s->_outLayout, &_outLayout) != 0) return nil;
+    s->_nseg = 1;
+    s->_starts = calloc(2, sizeof(int64_t));
+    _partReaders[@(i)] = s;
+    return s;
+}
+
+// Samples [n0, n1) of the album. Always the full count: whatever a part fails to deliver is
+// silent, so the tracks after it stay in place.
+- (int32_t **)albumPCMFrom:(int64_t)n0 to:(int64_t)n1 count:(size_t *)count {
+    const int nch = _outLayout.nb_channels;
+    if (n1 <= n0) return NULL;
+    int32_t **pcm = calloc((size_t)nch, sizeof(int32_t *));
+    for (int c = 0; c < nch; c++) pcm[c] = calloc((size_t)(n1 - n0), sizeof(int32_t));
+    for (NSUInteger i = 0; i < _parts.count; i++) {
+        AlbumPart *p = _parts[i];
+        int64_t a = MAX(n0, p->first), b = MIN(n1, p->first + p->count);
+        if (a >= b) continue;
+        size_t got = 0;
+        // A short read (network trouble, a file that can't seek) is retried once, reopened.
+        for (int try = 0; try < 2 && (int64_t)got < b - a; try++) {
+            if (try) [_partReaders removeObjectForKey:@(i)];
+            Segmenter *r = [self readerForPart:i];
+            if (!r) continue;
+            int64_t la = a - p->first, lb = b - p->first, vn, an; BOOL eof = NO;
+            r->_starts[0] = av_rescale_rnd(la, AV_TIME_BASE, _outRate, AV_ROUND_DOWN);
+            r->_starts[1] = lb >= p->count ? INT64_MAX : av_rescale_rnd(lb, AV_TIME_BASE, _outRate, AV_ROUND_UP);
+            PktList v = {0}, raw = {0};
+            [r collect:0 video:&v audio:&raw vNext:&vn aNext:&an eof:&eof];
+            int32_t **x = [r decode:&raw eof:eof from:la to:lb count:&got];
+            for (int c = 0; x && c < nch; c++) if (got) memcpy(pcm[c] + (a - n0), x[c], got * sizeof(int32_t));
+            freePCM(x, nch);
+            pl_free(&raw); pl_free(&v);
+        }
+        if ((int64_t)got < b - a) NSLog(@"PlayAtmos: %@: %lld samples missing, played as silence", p->path.lastPathComponent, b - a - (int64_t)got);
+    }
+    *count = (size_t)(n1 - n0);
+    return pcm;
+}
+
 - (void)describeTranscode {
     AVCodecParameters *p = _fmt->streams[_a.st]->codecpar;
     const char *prof = avcodec_profile_name(p->codec_id, p->profile);
@@ -1073,6 +1333,8 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
         if (ni == 1 && no == 2) row[0] = h;
     }
 }
+
+static void freePCM(int32_t **pcm, int nch);
 
 - (AVCodecContext *)newEncoder {
     // 7.1.4 PCM: the "encoder" only supplies codec parameters for the init segment
@@ -1146,6 +1408,61 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
         _servedBed = YES;
     }
     const int nch = _outLayout.nb_channels;
+    size_t have = 0;
+    int32_t **pcm = _parts ? [self albumPCMFrom:n0 to:MIN(n1, _albumSamples) count:&have]
+                           : [self decode:raw eof:eof from:n0 to:n1 count:&have];
+    if (!pcm) return;
+
+    if (_pcm714) {   // interleave as 24-bit (with DRP this is the bed stand-in, heights silent)
+        NSMutableData *fb = [NSMutableData dataWithLength:have * kFrameBytes];
+        uint8_t *d = fb.mutableBytes;
+        for (size_t j = 0; j < have; j++)
+            for (int c = 0; c < nch; c++) {
+                uint32_t v = (uint32_t)pcm[c][j];
+                *d++ = (uint8_t)(v >> 8); *d++ = (uint8_t)(v >> 16); *d++ = (uint8_t)(v >> 24);
+            }
+        pushPCM24(out, fb.bytes, (int64_t)have, n0);
+        freePCM(pcm, nch);
+        return;
+    }
+    AVFrame *fr = av_frame_alloc();
+    AVCodecContext *enc = [self newEncoder];
+    AVPacket *pk = av_packet_alloc();
+    for (size_t off = 0; enc && off <= have; ) {
+        if (off < have) {
+            int n = (int)MIN((size_t)enc->frame_size, have - off);
+            fr->nb_samples = n; fr->format = AV_SAMPLE_FMT_S32P; fr->sample_rate = (int)sr;
+            av_channel_layout_copy(&fr->ch_layout, &_outLayout);
+            av_frame_get_buffer(fr, 0);
+            for (int c = 0; c < nch; c++) memcpy(fr->extended_data[c], pcm[c] + off, n * 4);
+            fr->pts = (int64_t)off;
+            avcodec_send_frame(enc, fr);
+            av_frame_unref(fr);
+            off += n;
+        } else { avcodec_send_frame(enc, NULL); off++; }
+        while (avcodec_receive_packet(enc, pk) >= 0) {
+            AVPacket *q = av_packet_clone(pk);
+            q->pts = q->dts = n0 + pk->pts;
+            pl_push(out, q);
+            av_packet_unref(pk);
+        }
+    }
+    av_packet_free(&pk);
+    av_frame_free(&fr);
+    if (enc) avcodec_free_context(&enc);
+    freePCM(pcm, nch);
+}
+
+static void freePCM(int32_t **pcm, int nch) {
+    for (int c = 0; pcm && c < nch; c++) free(pcm[c]);
+    free(pcm);
+}
+
+// Decode `raw` to 32-bit planar samples in the output layout, exactly [n0, n1) of the
+// source's own timeline (fewer at its end; gaps are padded with silence). NULL on failure.
+- (int32_t **)decode:(PktList *)raw eof:(BOOL)eof from:(int64_t)n0 to:(int64_t)n1 count:(size_t *)count {
+    const int64_t sr = _outRate;
+    const int nch = _outLayout.nb_channels;
     // Channels go to the ALAC encoder in FFmpeg's native 5.1 order (FL FR FC LFE BL BR);
     // the encoder and Apple's decoder handle ALAC's own ordering.  (Verified against
     // FFmpeg's decode of the source; an earlier reorder here compensated for a test
@@ -1158,7 +1475,7 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
         swr_set_matrix(swr, mx, _dec->ch_layout.nb_channels);
         free(mx);
     }
-    if (!swr || swr_init(swr) < 0) { swr_free(&swr); return; }
+    if (!swr || swr_init(swr) < 0) { swr_free(&swr); return NULL; }
 
     size_t cap = 0, have = 0;
     int32_t **pcm = calloc(nch, sizeof(int32_t *));
@@ -1214,46 +1531,9 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
     free(auPos);
     swr_free(&swr);
 
-    if (_pcm714) {   // interleave as 24-bit (with DRP this is the bed stand-in, heights silent)
-        NSMutableData *fb = [NSMutableData dataWithLength:have * kFrameBytes];
-        uint8_t *d = fb.mutableBytes;
-        for (size_t j = 0; j < have; j++)
-            for (int c = 0; c < nch; c++) {
-                uint32_t v = (uint32_t)pcm[c][j];
-                *d++ = (uint8_t)(v >> 8); *d++ = (uint8_t)(v >> 16); *d++ = (uint8_t)(v >> 24);
-            }
-        pushPCM24(out, fb.bytes, (int64_t)have, n0);
-        av_frame_free(&fr);
-        for (int c = 0; c < nch; c++) free(pcm[c]);
-        free(pcm);
-        return;
-    }
-    AVCodecContext *enc = [self newEncoder];
-    AVPacket *pk = av_packet_alloc();
-    for (size_t off = 0; enc && off <= have; ) {
-        if (off < have) {
-            int n = (int)MIN((size_t)enc->frame_size, have - off);
-            fr->nb_samples = n; fr->format = AV_SAMPLE_FMT_S32P; fr->sample_rate = (int)sr;
-            av_channel_layout_copy(&fr->ch_layout, &_outLayout);
-            av_frame_get_buffer(fr, 0);
-            for (int c = 0; c < nch; c++) memcpy(fr->extended_data[c], pcm[c] + off, n * 4);
-            fr->pts = (int64_t)off;
-            avcodec_send_frame(enc, fr);
-            av_frame_unref(fr);
-            off += n;
-        } else { avcodec_send_frame(enc, NULL); off++; }
-        while (avcodec_receive_packet(enc, pk) >= 0) {
-            AVPacket *q = av_packet_clone(pk);
-            q->pts = q->dts = n0 + pk->pts;
-            pl_push(out, q);
-            av_packet_unref(pk);
-        }
-    }
-    av_packet_free(&pk);
     av_frame_free(&fr);
-    if (enc) avcodec_free_context(&enc);
-    for (int c = 0; c < nch; c++) free(pcm[c]);
-    free(pcm);
+    *count = have;
+    return pcm;
 }
 
 // 24-bit 7.1.4 frames (kFrameBytes each) -> PCM packets starting at sample n0,

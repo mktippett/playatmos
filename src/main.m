@@ -414,6 +414,7 @@ static NSString *trackClock(double s) {
 - (void)openDocument:(id)sender {
     NSOpenPanel *p = [NSOpenPanel openPanel];
     p.allowsMultipleSelection = NO;
+    p.canChooseDirectories = YES;   // a folder of tracks plays as an album
     if ([p runModal] == NSModalResponseOK) [self openURL:p.URL];
 }
 - (void)togglePlay:(id)s { if (!_player) return; _player.rate == 0 ? [_player play] : [_player pause]; }
@@ -645,11 +646,12 @@ static NSString *mediaInfoPath(void) {
         CueSheet *cue = isCue ? [CueSheet sheetWithPath:path error:&err] : nil;
         NSString *media = cue ? cue.audioPath : path;
         Segmenter *seg = isCue && !cue ? nil : [Segmenter segmenterWithPath:media error:&err];
-        if (seg && !isCue && !seg.hasVideo) cue = [CueSheet sheetBesideAudio:path];
-        Subtitles *subs = seg ? [[Subtitles alloc] initWithPath:media] : nil;
+        if (seg && !isCue) media = seg.mediaPath;   // a folder holding one file plays that file
+        if (seg && !isCue && !seg.hasVideo && !seg.isAlbum) cue = [CueSheet sheetBesideAudio:media];
+        Subtitles *subs = seg && !seg.isAlbum ? [[Subtitles alloc] initWithPath:media] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self->_openedURL != url) { [subs stop]; return; }   // another file was opened meanwhile
-            if (cue) self->_url = [NSURL fileURLWithPath:media];
+            if (seg && !seg.isAlbum) self->_url = [NSURL fileURLWithPath:media];
             [self setTracksFrom:cue segmenter:seg];
             if (!seg) { self->_win.subtitle = @""; [self fail:err.localizedDescription]; return; }
             self->_subs = subs;

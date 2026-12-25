@@ -53,6 +53,12 @@ previous track (⌘← first returns to the start of a track more than 3 s in), 
 shows the current track of audio-only files. Changing track is a seek in the same file, so
 playback across tracks is gapless. Cue sheets that span several audio files aren't supported.
 
+Folders: open or drop a folder of WavPack, FLAC or WAV tracks to play it as one gapless album,
+in the order of the disc and track tags (file names if any tag is missing or repeated), with the
+tracks in the same menu. All tracks must have the same sample rate and channel layout.
+Subfolders aren't searched. If the folder holds several file types, the one with the most files
+is played; a folder with a single such file plays that file.
+
 ## Why it is built this way
 
 Findings from probing macOS 26.7 (`probe/` has the throwaway programs):
@@ -104,6 +110,11 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
   24-bit PCM, channel for channel, since ALAC can't carry the heights. A 12-channel file
   without speaker labels is still reduced to 5.1 (its order would be a guess), and other
   height layouts (e.g. 5.1.4) lose their heights.
+- **Seeking in WavPack:** FFmpeg has no index for `.wv` files and reads everything before the
+  target (7–21 s in a whole album on a network share). PlayAtmos finds the block by bisection on
+  the block headers, which hold sample positions, and adds it to FFmpeg's index: about 0.3 s.
+- **Folder albums** are one HLS stream: a segment that spans a track boundary is filled from
+  both files, by sample position, before encoding, so AVPlayer never sees a join.
 - **TrueHD Atmos via the Dolby Reference Player (optional).** If Dolby's
   [Reference Player](https://professional.dolby.com/product/media-processing-and-delivery/drp---dolby-reference-player)
   (DRP) is installed, its decoder renders TrueHD Atmos to 7.1.4. DRP is not bundled or
@@ -264,6 +275,9 @@ per-channel RMS:
   FFmpeg encoders (DTS, TrueHD) rotate the front channels of what they write.
   DTS-HD MA 192 kHz: ≈0.33 s per 6 s segment. Laced mkvmerge TrueHD (7.1 Atmos bed):
   fronts and LFE bit-exact across consecutive segment joins.
+- Folder albums (WavPack, FLAC, WAV; stereo, 5.1 and 7.1.4; 48 and 96 kHz): noise cut into 12
+  tracks of awkward lengths, down to one sample, plays back bit-identical to the uncut original,
+  read in order and after cold jumps.
 - 7.1.4 WAV and WavPack: generated segments bit-exact (24-bit) against FFmpeg's decode of the
   source, 48 and 96 kHz; the channel-check WAV plays all 12 channels discretely.
 - TrueHD Atmos via DRP: 12-channel PCM over HLS plays every channel of the 7.1.4 test
