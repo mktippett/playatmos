@@ -85,6 +85,11 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
   units per block, only the first timestamped), so access units are counted and their
   positions fitted to all lace timestamps of the segment; rounding each ms timestamp on
   its own would put some segments one access unit (40 samples) off.
+- **7.1.4 files** (12-channel WAV or WavPack whose header labels the channels 7.1.4, such as
+  those made by `tools/atmos2wav.sh` and `tools/adm2wv.py`) go to AVPlayer as 12-channel
+  24-bit PCM, channel for channel, since ALAC can't carry the heights. A 12-channel file
+  without speaker labels is still reduced to 5.1 (its order would be a guess), and other
+  height layouts (e.g. 5.1.4) lose their heights.
 - **TrueHD Atmos via the Dolby Reference Player (optional).** If Dolby's
   [Reference Player](https://professional.dolby.com/product/media-processing-and-delivery/drp---dolby-reference-player)
   (DRP) is installed, its decoder renders TrueHD Atmos to 7.1.4. DRP is not bundled or
@@ -245,6 +250,8 @@ per-channel RMS:
   FFmpeg encoders (DTS, TrueHD) rotate the front channels of what they write.
   DTS-HD MA 192 kHz: ≈0.33 s per 6 s segment. Laced mkvmerge TrueHD (7.1 Atmos bed):
   fronts and LFE bit-exact across consecutive segment joins.
+- 7.1.4 WAV and WavPack: generated segments bit-exact (24-bit) against FFmpeg's decode of the
+  source, 48 and 96 kHz; the channel-check WAV plays all 12 channels discretely.
 - TrueHD Atmos via DRP: 12-channel PCM over HLS plays every channel of the 7.1.4 test
   tones discretely (~90 dB separation). Segments served by the continuous decode are
   bit-exact (24-bit) against DRP's own decode of the whole stream, after jumps forward and

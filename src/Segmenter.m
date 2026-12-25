@@ -360,6 +360,9 @@ typedef struct {
     BOOL _drp;
     NSString *_drpApp;
     DRPStream *_drpStream;
+    // Audio track sent as 12-channel 24-bit PCM: DRP's output, or a source that is
+    // already 7.1.4 (WAV, WavPack), whose heights ALAC could not carry.
+    BOOL _pcm714;
     BOOL _servedBed;      // the last transcoded segment fell back to the bed (not cached)
     BOOL _initializing;   // building the init segment
     // Leading-gap filler for passthrough E-AC-3/AC-3 whose audio starts after the
@@ -988,7 +991,10 @@ static int64_t pktTime(const AVPacket *p) { return p->pts != AV_NOPTS_VALUE ? p-
     // Stereo/mono stay as they are; anything else becomes 5.1 (7.1 rears folded
     // into the side surrounds).  ALAC's 8-channel layout is "7.1 wide" (front
     // Lc/Rc), so true 7.1 cannot be carried.  The DRP path outputs 7.1.4.
-    if (_drp) _outLayout = (AVChannelLayout)AV_CHANNEL_LAYOUT_7POINT1POINT4_BACK;
+    // So does a source labeled 7.1.4, channel for channel.
+    const AVChannelLayout l714 = AV_CHANNEL_LAYOUT_7POINT1POINT4_BACK;
+    _pcm714 = _drp || av_channel_layout_compare(&p->ch_layout, &l714) == 0;
+    if (_pcm714) _outLayout = l714;
     else if (p->ch_layout.nb_channels <= 2) av_channel_layout_default(&_outLayout, p->ch_layout.nb_channels);
     else _outLayout = (AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1_BACK;
     return nil;
@@ -1001,6 +1007,11 @@ static int64_t pktTime(const AVPacket *p) { return p->pts != AV_NOPTS_VALUE ? p-
         _audioSummary = [NSString stringWithFormat:@"%s%s%s %d ch bed → 7.1.4 PCM (Atmos objects rendered by the Dolby Reference Player, "
                                                     "decoding from the start; after a jump ahead the 7.1 bed plays until it catches up)",
                          avcodec_get_name(p->codec_id), prof ? " " : "", prof ? prof : "", p->ch_layout.nb_channels];
+        return;
+    }
+    if (_pcm714) {
+        _audioSummary = [NSString stringWithFormat:@"%s%s%s 7.1.4 → 24-bit PCM, all 12 channels", avcodec_get_name(p->codec_id),
+                         prof ? " " : "", prof ? prof : ""];
         return;
     }
     _audioSummary = [NSString stringWithFormat:@"%s%s%s %d ch → ALAC %d ch (lossless re-encode)", avcodec_get_name(p->codec_id),
@@ -1052,12 +1063,12 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
 }
 
 - (AVCodecContext *)newEncoder {
-    // DRP path: the "encoder" only supplies codec parameters for the init segment
+    // 7.1.4 PCM: the "encoder" only supplies codec parameters for the init segment
     // (24-bit PCM -> 'ipcm' with a 'chnl' layout); segments are written directly.
-    const AVCodec *ec = avcodec_find_encoder(_drp ? AV_CODEC_ID_PCM_S24LE : AV_CODEC_ID_ALAC);
+    const AVCodec *ec = avcodec_find_encoder(_pcm714 ? AV_CODEC_ID_PCM_S24LE : AV_CODEC_ID_ALAC);
     AVCodecContext *e = avcodec_alloc_context3(ec);
     e->sample_rate = _outRate;
-    e->sample_fmt = _drp ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S32P;
+    e->sample_fmt = _pcm714 ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S32P;
     e->bits_per_raw_sample = 24;
     av_channel_layout_copy(&e->ch_layout, &_outLayout);
     e->time_base = (AVRational){1, _outRate};
@@ -1164,7 +1175,10 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
                 if (st0 == AV_NOPTS_VALUE) st0 = 0;
                 AVRational str = (AVRational){1, (int)sr};
                 int64_t base = av_rescale_q(st0, _a.tb, str), rel = av_rescale_q(t - st0, _a.tb, str);
-                if (fr->nb_samples > 0) rel = (rel + fr->nb_samples / 2) / fr->nb_samples * fr->nb_samples;
+                // Sample-exact timestamps (WAV, WavPack, FLAC files) are used as they are:
+                // a seek in a WAV lands between multiples of its packet size.
+                BOOL exact = av_cmp_q(_a.tb, str) == 0;
+                if (!exact && fr->nb_samples > 0) rel = (rel + fr->nb_samples / 2) / fr->nb_samples * fr->nb_samples;
                 pos = base + rel;
             }
             if (fr->nb_samples > tmpCap) { tmpCap = fr->nb_samples; for (int c = 0; c < nch; c++) tmp[c] = realloc(tmp[c], tmpCap * 4); }
@@ -1188,7 +1202,7 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
     free(auPos);
     swr_free(&swr);
 
-    if (_drp) {   // bed for the 7.1.4 PCM track: interleave as 24-bit, heights silent
+    if (_pcm714) {   // interleave as 24-bit (with DRP this is the bed stand-in, heights silent)
         NSMutableData *fb = [NSMutableData dataWithLength:have * kFrameBytes];
         uint8_t *d = fb.mutableBytes;
         for (size_t j = 0; j < have; j++)

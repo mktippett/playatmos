@@ -163,7 +163,7 @@ static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
     [root addSubview:_card positioned:NSWindowAbove relativeTo:_pv];
     _playerObs = [NSMutableArray array];
     [self setupRemoteCommands];
-    _hint = [NSTextField labelWithString:@"Open an MKV file (⌘O) or drop it here"];
+    _hint = [NSTextField labelWithString:@"Open a file (⌘O) or drop it here"];
     _hint.textColor = NSColor.secondaryLabelColor;
     _hint.font = [NSFont systemFontOfSize:18];
     [_hint sizeToFit];
