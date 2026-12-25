@@ -979,7 +979,7 @@ static int memWrite(void *opaque, const uint8_t *buf, int size) {
     AVDictionary *opt = NULL;
     av_dict_set(&opt, "movflags", "frag_custom+delay_moov+default_base_moof", 0);
     av_dict_set(&opt, "use_editlist", "0", 0);
-    BOOL ok = avformat_write_header(oc, &opt) >= 0;
+    BOOL headerWritten = avformat_write_header(oc, &opt) >= 0, ok = headerWritten;
     av_dict_free(&opt);
     // Feed a few packets of each track so the muxer can parse codec headers.
     PktList *ls[2] = { &vl, &al };
@@ -1001,7 +1001,7 @@ static int memWrite(void *opaque, const uint8_t *buf, int size) {
         }
     }
     if (ok) av_write_frame(oc, NULL);   // flush fragment -> moov is emitted
-    av_write_trailer(oc);
+    if (headerWritten) av_write_trailer(oc);   // after a refused header FFmpeg crashes here
     avio_flush(oc->pb);
     av_freep(&oc->pb->buffer);
     avio_context_free(&oc->pb);
