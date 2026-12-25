@@ -55,6 +55,7 @@ typedef struct {
     // The last transcoded segment has stand-in audio: the bed instead of Atmos, or silence
     // for album samples that could not be read.  Not cached, so a later request tries again.
     BOOL _standIn;
+    BOOL _readFailed;   // the last collect: hit a read error twice, so its packets may be incomplete
     BOOL _initializing;   // building the init segment
     // Leading-gap filler for passthrough E-AC-3/AC-3 whose audio starts after the
     // video: AVPlayer will not start until every track has data, so it would skip
@@ -464,7 +465,37 @@ static int audioScore(const AVStream *s) {
         aw.from -= kDecodePrerollUs;
         if (s1 != INT64_MAX) aw.to += kDecodeMarginUs;
     }
-    if (eof) *eof = NO;
+    // FFmpeg reports a failed read (e.g. trouble on a network share) much like the end of the
+    // file, or skips past it, but keeps the error in pb->error.  Read the segment again once;
+    // if that fails too, keep the try that got more.
+    const AudioWindow aw0 = aw;
+    PktList v = {0}, a = {0};
+    for (int try = 0; try < 2; try++) {
+        PktList v2 = {0}, a2 = {0}; AudioWindow w2 = aw0; int64_t next2; BOOL eof2;
+        if (try) usleep(250000);
+        if (_fmt->pb) _fmt->pb->error = 0;   // FFmpeg never clears it
+        [self readFrom:s0 to:s1 video:&v2 audio:&a2 window:&w2 vNext:&next2 eof:&eof2];
+        _readFailed = _fmt->pb && _fmt->pb->error < 0;
+        if (_readFailed) NSLog(@"PlayAtmos: read error in segment %lu (%s)%s", (unsigned long)k, av_err2str(_fmt->pb->error),
+                               try ? "; playing what could be read" : ", trying again");
+        if (!try || !_readFailed || v2.n + a2.n > v.n + a.n) {
+            pl_free(&v); pl_free(&a);
+            v = v2; a = a2; aw = w2; *vNext = next2;
+            if (eof) *eof = eof2;
+        } else { pl_free(&v2); pl_free(&a2); }
+        if (!_readFailed) break;
+    }
+    for (int i = 0; i < v.n; i++) pl_push(vl, v.p[i]);
+    for (int i = 0; i < a.n; i++) pl_push(al, a.p[i]);
+    free(v.p); free(a.p);
+    *aNext = aw.next;
+    [self addSilence:al window:&aw];
+}
+
+// One pass over the file for `collect`: seek to before s0, then read until both tracks have passed s1.
+- (void)readFrom:(int64_t)s0 to:(int64_t)s1 video:(PktList *)vl audio:(PktList *)al window:(AudioWindow *)aw
+           vNext:(int64_t *)vNext eof:(BOOL *)eof {
+    *eof = NO;
     *vNext = AV_NOPTS_VALUE;
     int seekSt = _idxSt >= 0 ? _idxSt : _a.st;
     if (_a.st >= 0 && [self isPastVideoIndex:s0 - kSeekMarginUs]) seekSt = _a.st;
@@ -475,10 +506,10 @@ static int audioScore(const AVStream *s) {
     BOOL tagNext = NO;   // the next pushed video packet starts the following segment
     AVPacket *pk = av_packet_alloc();
     for (;;) {
-        if (vState == 2 && aw.done) break;
-        if (av_read_frame(_fmt, pk) < 0) { if (eof) *eof = YES; break; }
+        if (vState == 2 && aw->done) break;
+        if (av_read_frame(_fmt, pk) < 0) { *eof = YES; break; }
         int64_t t = pktTime(pk);
-        if (pk->stream_index == _a.st) takeAudio(&aw, pk, _a.tb, al);
+        if (pk->stream_index == _a.st) takeAudio(aw, pk, _a.tb, al);
         else if (pk->stream_index == _v.st && vState != 2 && t != AV_NOPTS_VALUE) {
             int64_t us = av_rescale_q(t, _v.tb, AV_TIME_BASE_Q);
             BOOL key = [self isRandomAccess:pk];
@@ -500,24 +531,26 @@ static int audioScore(const AVStream *s) {
         av_packet_unref(pk);
     }
     av_packet_free(&pk);
-    *aNext = aw.next;
-    if (_silence) {   // prepend filler frames that fall in this segment's audio window
-        PktList syn = {0};
-        int64_t startTb = av_rescale_q(_starts[0], AV_TIME_BASE_Q, _a.tb);
-        int64_t n = (_firstAudioPts - startTb + _silenceDur - 1) / _silenceDur;
-        for (int64_t j = n; j >= 1; j--) {
-            int64_t pts = _firstAudioPts - j * _silenceDur;
-            int64_t us = av_rescale_q(pts, _a.tb, AV_TIME_BASE_Q);
-            if (us < aw.from || us >= aw.to) continue;
-            AVPacket *q = av_packet_clone(_silence);
-            q->pts = q->dts = pts; q->duration = _silenceDur; q->stream_index = _a.st; q->opaque = kSynthetic;
-            pl_push(&syn, q);
-        }
-        if (syn.n) {
-            for (int i = 0; i < al->n; i++) pl_push(&syn, al->p[i]);
-            free(al->p);
-            *al = syn;
-        }
+}
+
+// Prepend filler frames that fall in this segment's audio window.
+- (void)addSilence:(PktList *)al window:(const AudioWindow *)aw {
+    if (!_silence) return;
+    PktList syn = {0};
+    int64_t startTb = av_rescale_q(_starts[0], AV_TIME_BASE_Q, _a.tb);
+    int64_t n = (_firstAudioPts - startTb + _silenceDur - 1) / _silenceDur;
+    for (int64_t j = n; j >= 1; j--) {
+        int64_t pts = _firstAudioPts - j * _silenceDur;
+        int64_t us = av_rescale_q(pts, _a.tb, AV_TIME_BASE_Q);
+        if (us < aw->from || us >= aw->to) continue;
+        AVPacket *q = av_packet_clone(_silence);
+        q->pts = q->dts = pts; q->duration = _silenceDur; q->stream_index = _a.st; q->opaque = kSynthetic;
+        pl_push(&syn, q);
+    }
+    if (syn.n) {
+        for (int i = 0; i < al->n; i++) pl_push(&syn, al->p[i]);
+        free(al->p);
+        *al = syn;
     }
 }
 
@@ -1051,10 +1084,11 @@ static int memWrite(void *opaque, const uint8_t *buf, int size) {
     if (cached) return cached;
 
     NSData *result;
-    BOOL standIn = NO;
+    BOOL standIn = NO, readFailed;
     @synchronized (self) {
         PktList vl = {0}, al = {0}; int64_t vn, an; BOOL eof;
         [self collect:k video:&vl audio:&al vNext:&vn aNext:&an eof:&eof];
+        readFailed = _readFailed;
         if (_vtranscode) {
             PktList ev = {0};
             [self transcodeVideo:&vl next:vn out:&ev params:NULL];
@@ -1109,7 +1143,7 @@ static int memWrite(void *opaque, const uint8_t *buf, int size) {
         pl_free(&vl); pl_free(&al);
         result = w->d;
     }
-    if (!standIn) [_cache setObject:result forKey:@(k)];
+    if (!standIn && !readFailed) [_cache setObject:result forKey:@(k)];
     return result;
 }
 
