@@ -16,11 +16,18 @@ NS_ASSUME_NONNULL_BEGIN
 /// Index of the track playing at time t (the first one before its start), NSNotFound if there are none.
 NSUInteger trackIndexAt(NSArray<MediaTrack *> *tracks, double t);
 
+/// For each track the work it belongs to, @"" if none: the longest text before a ": " that it shares
+/// with a neighbor ("Quartet No. 9: I. Allegro", "Quartet No. 9: II. Andante").
+NSArray<NSString *> *trackWorks(NSArray<MediaTrack *> *tracks);
+
+/// The year in a date tag ("1984", "1984-02-17", "19840217", "17/02/1984"), nil if there is none.
+NSString *_Nullable yearIn(NSString *_Nullable date);
+
 /// A cue sheet that describes one audio file.
 @interface CueSheet : NSObject
 @property (readonly) NSString *path;        // the .cue
 @property (readonly) NSString *audioPath;
-@property (readonly, nullable) NSString *title, *performer;
+@property (readonly, nullable) NSString *title, *performer, *year;   // year: REM DATE
 @property (readonly) NSArray<MediaTrack *> *tracks;
 
 /// Open a .cue. The audio file is looked up by name in the cue's own folder; fails if it

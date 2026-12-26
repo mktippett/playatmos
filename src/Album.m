@@ -1,4 +1,5 @@
 #import "Album.h"
+#import "FileInfo.h"
 
 @implementation AlbumPart
 - (void)dealloc { av_channel_layout_uninit(&layout); }
@@ -85,6 +86,7 @@ static AlbumPart *probePart(NSString *path) {
         p->count = exact && st->duration != AV_NOPTS_VALUE ? st->duration : 0;
         p->title = dictTag(f, "title"); p->artist = dictTag(f, "artist");
         p->album = dictTag(f, "album"); p->albumArtist = dictTag(f, "album_artist");
+        p->year = tagYear(f);
         p->track = dictTag(f, "track").intValue; p->disc = dictTag(f, "disc").intValue;   // "1/21" -> 1
         if (!p->title) {   // "03 - Name" / "1-03 Name" -> "Name"
             NSString *n = path.lastPathComponent.stringByDeletingPathExtension;

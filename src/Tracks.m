@@ -17,6 +17,31 @@ NSUInteger trackIndexAt(NSArray<MediaTrack *> *tracks, double t) {
     return k;
 }
 
+NSArray<NSString *> *trackWorks(NSArray<MediaTrack *> *tracks) {
+    NSMutableArray<NSString *> *works = [NSMutableArray array];
+    while (works.count < tracks.count) {
+        NSUInteger i = works.count, n = 1;
+        NSString *t = tracks[i].title, *work = @"";
+        // Longest first; both titles need something after the colon.
+        NSRange r = NSMakeRange(t.length, 0);
+        while (i + 1 < tracks.count && (r = [t rangeOfString:@": " options:NSBackwardsSearch range:NSMakeRange(0, r.location)]).location != NSNotFound) {
+            NSString *head = [t substringToIndex:NSMaxRange(r)], *next = tracks[i + 1].title;
+            if (r.location == 0 || head.length >= t.length || ![next hasPrefix:head] || next.length <= head.length) continue;
+            work = [t substringToIndex:r.location];
+            while (i + n < tracks.count && [tracks[i + n].title hasPrefix:head] && tracks[i + n].title.length > head.length) n++;
+            break;
+        }
+        while (n--) [works addObject:work];
+    }
+    return works;
+}
+
+NSString *yearIn(NSString *date) {
+    if (!date) return nil;
+    NSRange r = [date rangeOfString:@"(?<!\\d)(18|19|20)\\d\\d(?=(\\d{4})?(?!\\d))" options:NSRegularExpressionSearch];
+    return r.location == NSNotFound ? nil : [date substringWithRange:NSMakeRange(r.location, 4)];
+}
+
 static NSError *cueError(NSString *msg) {
     return [NSError errorWithDomain:@"PlayAtmos" code:2 userInfo:@{NSLocalizedDescriptionKey: msg}];
 }
@@ -73,7 +98,7 @@ static double cueTime(NSString *s) {
 
 @implementation CueSheet
 
-+ (NSArray<CueFile *> *)parse:(NSString *)text title:(NSString **)title performer:(NSString **)performer {
++ (NSArray<CueFile *> *)parse:(NSString *)text title:(NSString **)title performer:(NSString **)performer year:(NSString **)year {
     NSMutableArray<CueFile *> *files = [NSMutableArray array];
     NSString *tTitle = nil, *tPerf = nil;
     int number = 0;          // current TRACK, 0 outside audio tracks
@@ -96,6 +121,8 @@ static double cueTime(NSString *s) {
             NSString *v = unquote(arg);
             if (!v.length) continue;
             if (inTracks) tTitle = v; else *title = v;
+        } else if ([key isEqualToString:@"REM"] && !inTracks && [arg.uppercaseString hasPrefix:@"DATE "]) {
+            *year = yearIn([arg substringFromIndex:5]);
         } else if ([key isEqualToString:@"PERFORMER"]) {
             NSString *v = unquote(arg);
             if (!v.length) continue;
@@ -114,8 +141,8 @@ static double cueTime(NSString *s) {
     return files;
 }
 
-- (instancetype)initWithPath:(NSString *)path audio:(NSString *)audio file:(CueFile *)f title:(NSString *)title performer:(NSString *)performer {
-    if ((self = [super init])) { _path = path; _audioPath = audio; _tracks = [f->tracks copy]; _title = title; _performer = performer; }
+- (instancetype)initWithPath:(NSString *)path audio:(NSString *)audio file:(CueFile *)f title:(NSString *)title performer:(NSString *)performer year:(NSString *)year {
+    if ((self = [super init])) { _path = path; _audioPath = audio; _tracks = [f->tracks copy]; _title = title; _performer = performer; _year = year; }
     return self;
 }
 
@@ -134,9 +161,9 @@ static NSString *findAudio(NSString *dir, NSString *name, NSString *cueStem) {
 }
 
 + (instancetype)sheetWithPath:(NSString *)path error:(NSError **)error {
-    NSString *text = readCue(path), *title = nil, *perf = nil;
+    NSString *text = readCue(path), *title = nil, *perf = nil, *year = nil;
     NSString *msg = nil, *audio = nil;
-    NSArray<CueFile *> *files = text ? [self parse:text title:&title performer:&perf] : nil;
+    NSArray<CueFile *> *files = text ? [self parse:text title:&title performer:&perf year:&year] : nil;
     if (!text) msg = @"Could not read the cue sheet.";
     else if (!files.count) msg = @"The cue sheet doesn't name an audio file.";
     else if (files.count > 1)
@@ -145,7 +172,7 @@ static NSString *findAudio(NSString *dir, NSString *name, NSString *cueStem) {
     else if (!(audio = findAudio(path.stringByDeletingLastPathComponent, files[0]->name, path.lastPathComponent.stringByDeletingPathExtension)))
         msg = [NSString stringWithFormat:@"The cue sheet's audio file “%@” is not in the same folder.", files[0]->name];
     if (msg) { if (error) *error = cueError(msg); return nil; }
-    return [[self alloc] initWithPath:path audio:audio file:files[0] title:title performer:perf];
+    return [[self alloc] initWithPath:path audio:audio file:files[0] title:title performer:perf year:year];
 }
 
 + (instancetype)sheetBesideAudio:(NSString *)audioPath {

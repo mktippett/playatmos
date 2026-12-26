@@ -2,6 +2,7 @@
 #include <dirent.h>
 #import "FileInfo.h"
 #import "Packets.h"
+#import "Tracks.h"
 #include <libavutil/dovi_meta.h>
 #include <libavutil/mastering_display_metadata.h>
 #include <libavutil/pixdesc.h>
@@ -149,6 +150,24 @@ NSString *describeMediaFile(AVFormatContext *fmt, NSString *path, NSString *cove
     return s;
 }
 
+NSString *tagYear(const AVFormatContext *fmt) {
+    for (NSString *k in @[@"originaldate", @"originalyear", @"original_date", @"TDOR", @"TORY", @"date", @"year", @"date_released"]) {
+        const AVDictionaryEntry *e = av_dict_get(fmt->metadata, k.UTF8String, NULL, 0);
+        NSString *y = e ? yearIn(tagString(e->value)) : nil;
+        if (y) return y;
+    }
+    return nil;
+}
+
+// Only in brackets: a bare number may belong to the title.
+NSString *folderYear(NSString *folder) {
+    NSString *n = folder.lastPathComponent;
+    if ([n rangeOfString:@"^(dis[ck]|cd)[ ._-]*\\d+" options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location != NSNotFound)
+        n = folder.stringByDeletingLastPathComponent.lastPathComponent;
+    NSRange r = [n rangeOfString:@"[(\\[](19|20)\\d\\d[)\\]]" options:NSRegularExpressionSearch];
+    return r.location == NSNotFound ? nil : [n substringWithRange:NSMakeRange(r.location + 1, 4)];
+}
+
 // Matroska tag names are matched case-insensitively.
 @implementation FileTags
 
@@ -161,6 +180,7 @@ NSString *describeMediaFile(AVFormatContext *fmt, NSString *path, NSString *cove
     _title = tag("title");
     _artist = tag("artist") ?: tag("album_artist");
     _album = tag("album");
+    _year = tagYear(fmt);
 
     // Cover: an attached picture (FFmpeg turns Matroska image attachments into these),
     // else any image attachment; a picture named "cover…" wins.

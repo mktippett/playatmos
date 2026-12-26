@@ -36,6 +36,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) NSString *audioBrief;
 /// Container tags (Matroska TITLE/ARTIST/ALBUM), nil when absent.
 @property (readonly, nullable) NSString *title, *artist, *album;
+/// From the tags, else the folder name.
+@property (readonly, nullable) NSString *year;
 /// Encoded cover image (attached picture or an image attachment), nil when absent.
 @property (readonly, nullable) NSData *coverArt;
 @property (readonly) NSUInteger segmentCount;

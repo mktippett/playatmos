@@ -9,6 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// Container tags and cover art; each nil when absent.
 @interface FileTags : NSObject
 @property (readonly, nullable) NSString *title, *artist, *album;
+/// Of the first release if the tags say so; not from the folder name (folderYear).
+@property (readonly, nullable) NSString *year;
 /// Encoded image: embedded, or else an image file in the media file's folder.
 @property (readonly, nullable) NSData *coverArt;
 /// Name of that image file; nil when the cover is embedded or there is none.
@@ -20,6 +22,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// `playing` the lines of its "Playing" section.
 NSString *describeMediaFile(AVFormatContext *fmt, NSString *path, NSString *_Nullable coverFile, double duration,
                             int video, int audio, NSString *playing);
+
+/// The year in a file's tags: the original release if given, else the date.
+NSString *_Nullable tagYear(const AVFormatContext *fmt);
+/// The year in an album folder's name, "Artist - Album (1984)"; of the folder above for "disc 2".
+NSString *_Nullable folderYear(NSString *folder);
 
 /// Seconds as h:mm:ss.
 NSString *hms(double s);

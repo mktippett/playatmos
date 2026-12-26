@@ -1,0 +1,165 @@
+#import "TrackList.h"
+
+@implementation QueueItem
+- (instancetype)initWithURL:(NSURL *)url {
+    if ((self = [super init])) { _url = url; _name = [url.lastPathComponent copy] ?: @""; }
+    return self;
+}
+@end
+
+@implementation ListRow
+- (instancetype)init {
+    if ((self = [super init])) { _title = @""; _detail = @""; }
+    return self;
+}
+@end
+
+// Keys the menus use without a modifier (space, left, right) must not end up in the table.
+@interface ListTable : NSTableView
+@end
+@implementation ListTable
+- (void)keyDown:(NSEvent *)e {
+    if (e.keyCode == 36 || e.keyCode == 76) { [NSApp sendAction:self.doubleAction to:self.target from:self]; return; }   // Return, Enter
+    if (![NSApp.mainMenu performKeyEquivalent:e]) [super keyDown:e];
+}
+@end
+
+@interface PlayingRowView : NSTableRowView
+@property BOOL playing;
+@end
+@implementation PlayingRowView
+- (void)drawBackgroundInRect:(NSRect)r {
+    if (!self.playing) return;
+    [[NSColor.controlAccentColor colorWithAlphaComponent:0.45] setFill];
+    NSRectFillUsingOperation(self.bounds, NSCompositingOperationSourceOver);
+}
+@end
+
+static const CGFloat kRow = 24, kHeading = 30, kPad = 6;
+static CGFloat rowHeight(ListRow *r) { return r.kind == ListRowItem || r.kind == ListRowTrack ? kRow : kHeading; }
+
+@interface TrackListView () <NSTableViewDataSource, NSTableViewDelegate>
+@end
+@implementation TrackListView {
+    NSScrollView *_scroll;
+    ListTable *_table;
+}
+- (instancetype)initWithFrame:(NSRect)r {
+    if (!(self = [super initWithFrame:r])) return nil;
+    _rows = @[];
+    self.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];   // like the card above it
+    self.wantsLayer = YES;
+    self.layer.backgroundColor = [NSColor colorWithWhite:0.12 alpha:1].CGColor;
+    _table = [[ListTable alloc] initWithFrame:self.bounds];
+    NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:@"c"];
+    [_table addTableColumn:col];
+    _table.headerView = nil;
+    _table.style = NSTableViewStylePlain;
+    _table.columnAutoresizingStyle = NSTableViewLastColumnOnlyAutoresizingStyle;
+    _table.intercellSpacing = NSZeroSize;
+    _table.backgroundColor = NSColor.clearColor;
+    _table.focusRingType = NSFocusRingTypeNone;
+    _table.allowsTypeSelect = NO;
+    _table.dataSource = self;
+    _table.delegate = self;
+    _table.target = self;
+    _table.doubleAction = @selector(play:);
+    _scroll = [[NSScrollView alloc] initWithFrame:self.bounds];
+    _scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    _scroll.drawsBackground = NO;
+    _scroll.hasVerticalScroller = YES;
+    _scroll.autohidesScrollers = YES;
+    _scroll.automaticallyAdjustsContentInsets = NO;
+    _scroll.contentInsets = NSEdgeInsetsMake(kPad, 0, kPad, 0);
+    _scroll.documentView = _table;
+    [self addSubview:_scroll];
+    return self;
+}
+
+- (void)setRows:(NSArray<ListRow *> *)rows {
+    ListRow *was = [self playingRow];
+    _rows = [rows copy];
+    [_table reloadData];
+    [_table sizeLastColumnToFit];
+    ListRow *now = [self playingRow];
+    // Follow the music, but leave the list where the user scrolled it otherwise.
+    if (now && (now.item != was.item || now.track != was.track || now.kind != was.kind))
+        [_table scrollRowToVisible:(NSInteger)[_rows indexOfObjectIdenticalTo:now]];
+}
+- (nullable ListRow *)playingRow {
+    for (ListRow *r in _rows) if (r.playing) return r;
+    return nil;
+}
+- (CGFloat)naturalHeight {
+    CGFloat h = 2 * kPad;
+    for (ListRow *r in _rows) h += rowHeight(r);
+    return h;
+}
+
+- (void)play:(id)s {
+    NSInteger k = _table.clickedRow >= 0 ? _table.clickedRow : _table.selectedRow;
+    if (k >= 0 && k < (NSInteger)_rows.count && [self tableView:_table shouldSelectRow:k] && self.onPlay) self.onPlay(_rows[(NSUInteger)k]);
+}
+- (void)clear:(id)s { if (self.onClear) self.onClear(); }
+
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)t { return (NSInteger)_rows.count; }
+- (CGFloat)tableView:(NSTableView *)t heightOfRow:(NSInteger)k { return rowHeight(_rows[(NSUInteger)k]); }
+- (BOOL)tableView:(NSTableView *)t shouldSelectRow:(NSInteger)k {
+    ListRowKind kind = _rows[(NSUInteger)k].kind;
+    return kind == ListRowItem || kind == ListRowTrack;
+}
+- (NSTableRowView *)tableView:(NSTableView *)t rowViewForRow:(NSInteger)k {
+    PlayingRowView *v = [PlayingRowView new];
+    v.playing = _rows[(NSUInteger)k].playing;
+    return v;
+}
+
+static NSTextField *label(NSString *s, NSFont *f, NSColor *c) {
+    NSTextField *t = [NSTextField labelWithString:s];
+    t.font = f;
+    t.textColor = c;
+    t.lineBreakMode = NSLineBreakByTruncatingTail;
+    t.translatesAutoresizingMaskIntoConstraints = NO;
+    return t;
+}
+- (NSView *)tableView:(NSTableView *)tv viewForTableColumn:(NSTableColumn *)col row:(NSInteger)k {
+    ListRow *r = _rows[(NSUInteger)k];
+    BOOL heading = r.kind != ListRowItem && r.kind != ListRowTrack;
+    NSColor *gray = NSColor.secondaryLabelColor, *main = r.past || r.item.problem ? gray : NSColor.labelColor;
+    NSFont *f = [NSFont systemFontOfSize:13 weight:heading || r.playing ? NSFontWeightSemibold : NSFontWeightRegular];
+    NSView *v = [NSView new];
+    v.toolTip = r.item.problem ?: r.kind == ListRowItem ? r.item.url.path : r.title;
+
+    NSTextField *num = label(r.playing ? @"▶" : r.number ?: @"", [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular], r.playing ? NSColor.labelColor : gray);
+    num.alignment = NSTextAlignmentRight;
+    NSTextField *title = label(r.title, f, main);
+    if (r.note) {
+        NSMutableAttributedString *a = [[NSMutableAttributedString alloc] initWithString:r.title attributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: main }];
+        [a appendAttributedString:[[NSAttributedString alloc] initWithString:[@"   " stringByAppendingString:r.note]
+                                                                  attributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:12], NSForegroundColorAttributeName: gray }]];
+        title.attributedStringValue = a;
+        title.lineBreakMode = NSLineBreakByTruncatingTail;
+    }
+    [title setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSView *right;
+    if (r.kind == ListRowQueue) {
+        NSButton *b = [NSButton buttonWithTitle:@"Clear Upcoming" target:self action:@selector(clear:)];
+        b.controlSize = NSControlSizeSmall;
+        b.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+        b.translatesAutoresizingMaskIntoConstraints = NO;
+        right = b;
+    } else right = label(r.detail, [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular], r.playing ? NSColor.labelColor : gray);
+    // The time is never cut; the title gives way.
+    [right setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [right setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    for (NSView *s in @[num, title, right]) { [v addSubview:s]; [s.centerYAnchor constraintEqualToAnchor:v.centerYAnchor].active = YES; }
+    [NSLayoutConstraint activateConstraints:@[
+        [num.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:10],
+        [num.widthAnchor constraintEqualToConstant:28],
+        [title.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:heading ? 16 : 48],
+        [right.trailingAnchor constraintEqualToAnchor:v.trailingAnchor constant:-18],
+        [title.trailingAnchor constraintLessThanOrEqualToAnchor:right.leadingAnchor constant:-12],
+    ]];
+    return v;
+}
+@end

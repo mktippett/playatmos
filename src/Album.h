@@ -9,7 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 // One file of an album: where it lies on the album's timeline.
 @interface AlbumPart : NSObject {
 @public
-    NSString *path, *title, *artist, *album, *albumArtist;
+    NSString *path, *title, *artist, *album, *albumArtist, *year;
     int disc, track;
     enum AVCodecID codec;
     int rate;

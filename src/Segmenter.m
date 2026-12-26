@@ -240,6 +240,7 @@ static int audioScore(const AVStream *s) {
     _hasVideo = _v.st >= 0;
     FileTags *tags = [[FileTags alloc] initWithFormat:_fmt path:_path];
     _title = tags.title; _artist = tags.artist; _album = tags.album;
+    _year = tags.year ?: folderYear(_path.stringByDeletingLastPathComponent);
     _coverArt = tags.coverArt; _coverFile = tags.coverFile;
     [self describeBrief];
     _duration = _fmt->duration > 0 ? _fmt->duration / (double)AV_TIME_BASE : 0;
@@ -249,6 +250,10 @@ static int audioScore(const AVStream *s) {
         _album = p->album ?: _folderAlbum.folder.lastPathComponent;
         _title = _album;
         _artist = p->albumArtist ?: p->artist;
+        // Tracks of different years (a compilation) have none in common.
+        NSMutableSet *years = [NSMutableSet set];
+        for (AlbumPart *q in _folderAlbum.parts) if (q->year) [years addObject:q->year];
+        _year = years.count == 1 ? years.anyObject : years.count ? nil : folderYear(_folderAlbum.folder);
     }
     if (_duration <= 0) return @"File has unknown duration.";
     [self buildSegments];
@@ -302,6 +307,7 @@ static int audioScore(const AVStream *s) {
     }
     NSMutableString *s = [NSMutableString string];
     [s appendFormat:@"Album      %@\n", _album];
+    if (_year) [s appendFormat:@"Year       %@\n", _year];
     [s appendFormat:@"Folder     %@\n", _folderAlbum.folder];
     [s appendFormat:@"Duration   %@\n", hms(_duration)];
     if (_coverFile) [s appendFormat:@"Cover      %@ (from folder)\n", _coverFile];

@@ -65,9 +65,18 @@ is played; a folder with a single such file plays that file.
 Queue: open or drop several files, folders or cue sheets to play them one after the other, in
 name order (images, PDFs, text and subtitle files among them are ignored). **File ▸ Add to
 Queue…** (⇧⌘O), or holding ⌥ while dropping, adds to the queue without interrupting what is
-playing. The **Up Next** menu lists the rest of the album's tracks, then the queued items;
-choosing an item drops the ones before it. ⌘→ on the last track goes to the next item. An item
-that can't be opened is skipped, with the reason in the window's subtitle and in the menu.
+playing. ⌘→ on the last track goes to the next item, ⌘← at the start of the first track to the
+one before. An item that can't be opened is skipped, with the reason shown.
+
+Track list: with music, the window shows the album's tracks with their lengths, below them the
+queue and above them, in gray, what was played before. Double-click (or Return) plays a row. The
+button in the title bar, which shows how many tracks and items are left, or ⌘L hides the list. The
+**Tracks** menu has the same rows, for films too (chapters and queue). Neighboring tracks whose
+titles share the text before a colon ("Quartet No. 9: I. Allegro") are grouped under that work.
+
+Year: from the cue sheet (`REM DATE`), the original release date or the date in the tags, or a
+year in brackets in the folder's name ("Artist - Album (1984)"), in that order. Folder albums
+whose tracks have different years show none.
 
 ## Why it is built this way
 
@@ -352,7 +361,8 @@ per-channel RMS:
   surrounds at −3 dB each.
 - DTS:X objects are not rendered (DTS core / MA decoded as a bed).
 - Queue: there is a short gap between items (each is opened afresh; use a folder or cue sheet for
-  gapless albums), it is forgotten on quitting, and Previous Track stays within the open item.
+  gapless albums), it is forgotten on quitting, and its
+  items can't be reordered. Films show no track list in the window, only in the menu.
 - No audio track menu (the best audio track is chosen automatically).
 - Subtitles: ASS styling isn't rendered (plain text only; libass would be needed), and
   sidecar subtitle files must be UTF-8.
@@ -371,10 +381,11 @@ per-channel RMS:
 - `src/Album.[hm]`: a folder of tracks as one timeline, and the reader for its tracks
 - `src/DRPStream.[hm]`: continuous TrueHD Atmos decode by the Dolby Reference Player
   (`PLAYATMOS_DRP_DEBUG=1` logs each segment request as Atmos or bed)
-- `src/FileInfo.[hm]`: tags, cover art and the File ▸ Info report
+- `src/FileInfo.[hm]`: tags, year, cover art and the File ▸ Info report
 - `src/MP4Boxes.[hm]`: MP4 box writer, `hvcC` and `dec3` repairs
 - `src/Packets.h`: small FFmpeg helpers these files share
-- `src/Tracks.[hm]`: cue sheet reader and the track list (cue sheet or chapters)
+- `src/Tracks.[hm]`: cue sheet reader, tracks (cue sheet or chapters) and their grouping into works
+- `src/TrackList.[hm]`: the track list in the window
 - `src/HLSServer.[hm]`: minimal keep-alive HTTP server on 127.0.0.1
 - `src/Subtitles.[hm]`: subtitle reader/decoder and the overlay view
 - `src/main.m`: AppKit app (AVPlayerView, menus, drag and drop, queue, output device and subtitle menus).
