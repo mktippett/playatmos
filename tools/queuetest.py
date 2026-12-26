@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Checks the queue, the track list, the year and "last played at launch" in the real app.
+
+  tools/queuetest.py [-v] [--no-tsan] [--main <main.m>]
+
+Builds a scratch copy of the app whose main.m gets one addition: it performs the actions in
+QUEUETEST at set times and logs the app's state after each. The copy plays short made-up files
+at volume 0, several launches at once, so windows come and go for about half a minute. One case
+runs with Thread Sanitizer. The project's build and the user's settings are not touched.
+--main tests another version of main.m (to see that the checks can fail). -v prints every state.
+
+Not covered: clicks, keys, drag and drop, full screen, and what reaches the speakers.
+Exit status 1 if a check fails. Needs ffmpeg and what build.sh needs.
+"""
+import argparse, json, os, re, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ANCHOR = '    if (_pendingOpen) { [self playURLs'
+HOOK = r'''
+    for (NSDictionary *c in [NSJSONSerialization JSONObjectWithData:[@(getenv("QUEUETEST") ?: "[]") dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([c[@"at"] doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            NSString *k = c[@"do"];
+            NSMutableArray *u = [NSMutableArray array];
+            for (id a in c[@"args"]) if ([a isKindOfClass:NSString.class]) [u addObject:[NSURL fileURLWithPath:a]];
+            if ([k isEqual:@"play"]) [self playURLs:u];
+            if ([k isEqual:@"add"]) [self queueURLs:u];
+            if ([k isEqual:@"next"]) [self nextTrack:nil];
+            if ([k isEqual:@"prev"]) [self previousTrack:nil];
+            if ([k isEqual:@"clear"]) [self clearUpcoming:nil];
+            if ([k isEqual:@"list"]) [self toggleList:nil];
+            if ([k isEqual:@"toggle"]) [self togglePlay:nil];
+            if ([k isEqual:@"row"]) [self playRow:[self listRows][[c[@"args"][0] unsignedIntegerValue]] andPlay:YES];
+            NSMutableString *rows = [NSMutableString string];
+            for (ListRow *r in [self listRows]) [rows appendString:@[@"i", @"A", @"W", @"t", @"Q"][(NSUInteger)r.kind]];
+            NSMutableArray *names = [NSMutableArray array], *bad = [NSMutableArray array];
+            for (QueueItem *q in _items) { [names addObject:q.url.lastPathComponent]; if (q.problem) [bad addObject:q.url.lastPathComponent]; }
+            NSDictionary *s = @{ @"n": c[@"n"], @"items": names, @"bad": bad, @"cur": @(_cur), @"track": _trackIndex == NSNotFound ? @(-1) : @(_trackIndex),
+                @"pos": @([self position]), @"playing": @(_player.rate != 0), @"opening": @(_opening), @"restored": @(_restored), @"rows": rows,
+                @"list": @(!_list.hidden), @"button": @(!_listButton.hidden), @"left": _listButton.title, @"height": @(_win.contentView.frame.size.height),
+                @"hint": @(!_hint.hidden), @"alert": @(_alert != nil), @"awake": @(_activity != nil), @"sub": _win.subtitle, @"year": _cue.year ?: _seg.year ?: @"" };
+            fprintf(stderr, "QT %s\n", [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:s options:0 error:nil] encoding:NSUTF8StringEncoding].UTF8String);
+            if ([k isEqual:@"quit"]) [NSApp terminate:nil];
+        });
+    }
+'''
+
+
+def sh(*cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f'{" ".join(cmd[:4])} … failed:\n{(r.stdout + r.stderr)[-2000:]}')
+    return r.stdout.strip()
+
+
+def build(tmp, main, tsan):
+    src = open(main).read()
+    if src.count(ANCHOR) != 1:
+        sys.exit('main.m has changed: the place for the test hook was not found')
+    patched = f'{tmp}/main_test.m'
+    with open(patched, 'w') as f:
+        f.write(src.replace(ANCHOR, HOOK + ANCHOR))
+    files = re.search(r'^SRC=\((.*)\)', open(f'{ROOT}/build.sh').read(), re.M)[1].split()
+    brew = sh('brew', '--prefix')
+    cmd = ['clang', '-fobjc-arc', '-Wno-deprecated-declarations', '-Wno-four-char-constants', f'-I{ROOT}/src', f'-I{brew}/include', patched,
+           *(f'{ROOT}/{f}' for f in files), f'-L{brew}/lib', '-lavformat', '-lavcodec', '-lavutil', '-lswresample', '-lswscale', f'-Wl,-rpath,{brew}/lib']
+    for fw in ('Cocoa', 'AVKit', 'AVFoundation', 'CoreMedia', 'CoreAudio', 'MediaPlayer'):
+        cmd += ['-framework', fw]
+    jobs = [cmd + ['-O2', '-o', f'{tmp}/app']]
+    if tsan:
+        jobs.append(cmd + ['-g', '-O1', '-fsanitize=thread', '-o', f'{tmp}/app_tsan'])
+    with ThreadPoolExecutor(2) as ex:
+        list(ex.map(lambda j: sh(*j), jobs))
+
+
+def media(tmp):
+    def make(rel, secs, tags=(), video=False):
+        p = f'{tmp}/{rel}'
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        v = ['-f', 'lavfi', '-i', f'testsrc=s=640x360:r=24:d={secs}'] if video else []
+        sh('ffmpeg', '-v', 'error', '-y', *v, '-f', 'lavfi', '-i', f'sine=300:r=48000:d={secs}', *(x for t in tags for x in ('-metadata', t)),
+           *(['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'ac3'] if video else []), p)
+    titles = ['Quartet No. 1: I. Allegro', 'Quartet No. 1: II. Andante', 'Quartet No. 2: I. Presto', 'Quartet No. 2: II. Finale', 'Fugue']
+    for n, t in enumerate(titles, 1):
+        make(f'Quartets (1974)/{n}.flac', 8, [f'title={t}', 'album=Quartets', f'track={n}'])
+    for n in (1, 2):
+        make(f'Songs (2024)/{n}.flac', 5, [f'title=Song {n}', 'album=Songs', f'track={n}', 'date=2024', 'originaldate=1985-06-03'])
+    make('a2.flac', 4)
+    make('a10.flac', 4)
+    make('gone.flac', 8)
+    make('film.mkv', 6, video=True)
+    for name in ('bad.mkv', 'cover.jpg', 'a2.cue'):
+        with open(f'{tmp}/{name}', 'w') as f:
+            f.write('not media\n')
+
+
+def cases(t):
+    q, s, a2, a10, film, bad = (f'{t}/{x}' for x in ('Quartets (1974)', 'Songs (2024)', 'a2.flac', 'a10.flac', 'film.mkv', 'bad.mkv'))
+    # Each launch: (seconds, action, arguments, {what: expected value or test}).
+    return {
+        'album, list, queue': [[
+            (.5, 'play', [q], {'opening': True}),
+            (4, 'state', [], {'track': 0, 'playing': True, 'rows': 'AWttWttt', 'list': True, 'button': True, 'left': '4', 'year': '1974', 'awake': False}),
+            (4.2, 'add', [a10, film, a2, f'{t}/cover.jpg', f'{t}/a2.cue'],   # by name, only what plays
+             {'items': ['Quartets (1974)', 'a2.flac', 'a10.flac', 'film.mkv'], 'cur': 0, 'rows': 'AWttWtttQiii', 'left': '7', 'height': lambda h: h > 560}),
+            (5, 'next', [], {'track': 1}), (5.3, 'next', [], {'track': 2}),
+            (6.5, 'prev', [], {'track': 1}),   # within its first 3 s
+            (8, 'list', [], {'list': False, 'button': True, 'height': 260}), (9, 'list', [], {'list': True, 'height': lambda h: h > 560}),
+            (10, 'row', [7], {'track': 4, 'playing': True}),
+            (11, 'next', [], {'cur': 1, 'opening': True}),
+            (13, 'state', [], {'cur': 1, 'playing': True, 'rows': 'iiQii'}),
+            (13.2, 'clear', [], {'items': ['Quartets (1974)', 'a2.flac'], 'rows': 'ii'})]],
+        'files that fail, going back': [[
+            (.5, 'play', [a2], {}), (2, 'add', [bad, s], {'items': ['a2.flac', 'bad.mkv', 'Songs (2024)']}),
+            (8, 'state', [], {'cur': 2, 'bad': ['bad.mkv'], 'alert': False, 'playing': True, 'sub': lambda x: x.startswith('Skipped bad.mkv'), 'year': '1985'}),
+            (8.2, 'row', [1], {'cur': 1}),   # by hand: fails again, on to the next
+            (10.5, 'prev', [], {'cur': 0}),   # over the one that fails
+            (12.5, 'state', [], {'cur': 0, 'playing': True}),
+            (12.7, 'clear', [], {}), (12.9, 'add', [bad], {}),
+            (18, 'state', [], {'cur': 1, 'alert': True, 'awake': False}),
+            (18.2, 'add', [a10], {'cur': 2}), (20, 'state', [], {'playing': True, 'alert': False})]],
+        'film and music': [[
+            (.5, 'play', [film], {}), (1, 'add', [s], {}),
+            (4, 'state', [], {'cur': 0, 'playing': True, 'list': False, 'button': False, 'height': 360}),
+            (11, 'state', [], {'cur': 1, 'playing': True, 'list': True, 'rows': 'iAtt'}),
+            (11.2, 'row', [0], {'cur': 0}),
+            (14, 'state', [], {'playing': True, 'list': False, 'button': False, 'height': 360, 'rows': 'iQi'})]],
+        'last played: music': [[
+            (.5, 'play', [q], {}), (3, 'next', [], {'track': 1})], [
+            (3.5, 'state', [], {'restored': True, 'playing': False, 'track': 1, 'pos': lambda p: 8 < p < 11, 'awake': False, 'sub': lambda x: x.startswith('Paused at')}),
+            (4, 'add', [a2], {'cur': 0, 'playing': False}),
+            (4.5, 'toggle', [], {'restored': False, 'playing': True, 'sub': lambda x: x.startswith('Resumed at')}),
+            (6, 'play', [a10], {'items': ['Quartets (1974)', 'a10.flac', 'a2.flac'], 'cur': 1})]],
+        'last played: film, then another file': [[
+            (.5, 'play', [film], {}), (4, 'state', [], {'playing': True})], [
+            (3.5, 'state', [], {'restored': True, 'playing': False, 'pos': lambda p: p > 1}),
+            (4, 'play', [a2], {'items': ['a2.flac'], 'cur': 0})]],   # shown but not played: not kept
+        'last played: finished': [[
+            (.5, 'play', [a2], {}), (7.5, 'state', [], {'playing': False})], [
+            (3.5, 'state', [], {'restored': True, 'playing': False, 'pos': 0})]],
+        'last played: gone': [[
+            (.5, 'play', [f'{t}/gone.flac'], {}), (3, 'state', [], {'playing': True})],
+            lambda: os.remove(f'{t}/gone.flac'), [
+            (2.5, 'state', [], {'items': [], 'hint': True, 'alert': False, 'restored': False}),
+            (3, 'play', [a2], {}), (5, 'state', [], {'items': ['a2.flac'], 'playing': True, 'hint': False})]],
+        'first launch ever': [[(2, 'state', [], {'items': [], 'hint': True, 'alert': False})]],
+    }
+
+
+def run_case(tmp, name, launches, exe, suite, verbose):
+    """Returns the list of failures. All launches of a case share one set of settings."""
+    out = []
+    env = dict(os.environ, PLAYATMOS_VOLUME='0', PLAYATMOS_PREFS=suite)
+    for nr, launch in enumerate(launches, 1):
+        if callable(launch):
+            launch()
+            continue
+        plan = [dict(n=i, at=at, do=do, args=args) for i, (at, do, args, _) in enumerate(launch)]
+        plan.append(dict(n=-1, at=launch[-1][0] + .7, do='quit', args=[]))
+        try:
+            r = subprocess.run([exe], env=dict(env, QUEUETEST=json.dumps(plan)), capture_output=True, text=True, timeout=plan[-1]['at'] + 20)
+        except subprocess.TimeoutExpired:
+            out.append(f'launch {nr}: did not quit')
+            continue
+        if r.returncode:
+            out.append(f'launch {nr}: exit status {r.returncode}')
+        if 'WARNING: ThreadSanitizer' in r.stderr:
+            out.append(f'launch {nr}: Thread Sanitizer: ' + re.search(r'SUMMARY.*', r.stderr)[0])
+        states = {s['n']: s for s in (json.loads(l[3:]) for l in r.stderr.splitlines() if l.startswith('QT '))}
+        for i, (at, do, _, expected) in enumerate(launch):
+            if verbose:
+                print(f'  {name}, launch {nr}, {at} s, {do}: {states.get(i)}')
+            if i not in states:
+                out.append(f'launch {nr}, {at} s, {do}: no answer')
+                continue
+            for k, want in expected.items():
+                got = states[i][k]
+                if not (want(got) if callable(want) else got == want):
+                    out.append(f'launch {nr}, {at} s, {do}: {k} = {got!r}' + ('' if callable(want) else f', expected {want!r}'))
+    subprocess.run(['defaults', 'delete', suite], capture_output=True)
+    plist = os.path.expanduser(f'~/Library/Preferences/{suite}.plist')
+    if os.path.exists(plist):
+        os.remove(plist)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('-v', action='store_true')
+    ap.add_argument('--no-tsan', action='store_true')
+    ap.add_argument('--main', default=f'{ROOT}/src/main.m')
+    o = ap.parse_args()
+    failed = 0
+    with tempfile.TemporaryDirectory(prefix='queuetest') as tmp:
+        tmp = os.path.realpath(tmp)
+        with ThreadPoolExecutor(2) as ex:
+            jobs = [ex.submit(build, tmp, o.main, not o.no_tsan), ex.submit(media, tmp)]
+            for j in jobs:
+                j.result()
+        todo = [(n, c, f'{tmp}/app') for n, c in cases(tmp).items()]
+        if not o.no_tsan:
+            n = 'album, list, queue'
+            todo.append((n + ' (Thread Sanitizer)', cases(tmp)[n], f'{tmp}/app_tsan'))
+        with ThreadPoolExecutor(5) as ex:
+            res = [(n, ex.submit(run_case, tmp, n, c, exe, f'local.playatmos.queuetest{os.getpid()}.{i}', o.v)) for i, (n, c, exe) in enumerate(todo)]
+            for n, r in res:
+                bad = r.result()
+                failed += bool(bad)
+                print(f'{"FAIL" if bad else "ok":5} {n}', *bad, sep='\n        ' if bad else '')
+    print(f'{len(todo) - failed} of {len(todo)} cases passed')
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

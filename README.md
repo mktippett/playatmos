@@ -403,6 +403,8 @@ per-channel RMS:
   silent health check, `dump` writes segments to disk, `play` plays through AVPlayer and captures
   per-channel RMS (`CAP_SERIES=1` for a 1 s time series). Pass your device UID as the
   6th argument.
+- `tools/queuetest.py`: checks the queue, the track list and "last played" in a scratch copy of the app
+  (silent, about half a minute)
 - `tools/subtest.m`: list subtitle tracks, print active cues at given times, optionally
   render the overlay to a PNG
 - `tools/capture.m`: capture-only meter for testing the app itself
