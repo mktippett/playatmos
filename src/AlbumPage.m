@@ -1,0 +1,137 @@
+#import "AlbumPage.h"
+#import "TrackList.h"
+#import "Tracks.h"
+
+@implementation AlbumPage {
+    NSImageView *_cover;
+    NSTextField *_title, *_artist, *_facts;
+    TrackListView *_list;
+}
+
+static NSButton *button(NSString *title, NSString *symbol, id target, SEL action) {
+    NSButton *b = [NSButton buttonWithTitle:title image:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil] target:target action:action];
+    b.refusesFirstResponder = YES;
+    return b;
+}
+static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSInteger lines) {
+    NSTextField *t = [NSTextField wrappingLabelWithString:@""];
+    t.font = [NSFont systemFontOfSize:size weight:weight];
+    t.textColor = color;
+    t.selectable = NO;
+    t.maximumNumberOfLines = lines;
+    t.cell.truncatesLastVisibleLine = YES;
+    [t setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    return t;
+}
+
+- (instancetype)initWithFrame:(NSRect)r {
+    if (!(self = [super initWithFrame:r])) return nil;
+    NSButton *back = button(@"Albums", @"chevron.left", self, @selector(back:));
+    back.bezelStyle = NSBezelStyleRecessed;
+    back.showsBorderOnlyWhileMouseInside = YES;
+    back.toolTip = @"Back to the albums (Esc)";
+    _cover = [NSImageView new];
+    _cover.imageScaling = NSImageScaleProportionallyUpOrDown;
+    _cover.imageAlignment = NSImageAlignTopLeft;
+    _cover.contentTintColor = [NSColor colorWithWhite:1 alpha:0.3];
+    [_cover unregisterDraggedTypes];   // folders are dropped on the window
+    for (NSNumber *o in @[@(NSLayoutConstraintOrientationHorizontal), @(NSLayoutConstraintOrientationVertical)]) {
+        [_cover setContentCompressionResistancePriority:1 forOrientation:o.integerValue];
+        [_cover setContentHuggingPriority:1 forOrientation:o.integerValue];
+    }
+    _title = text(24, NSFontWeightBold, NSColor.labelColor, 2);
+    _artist = text(16, NSFontWeightRegular, NSColor.labelColor, 1);
+    _facts = text(12, NSFontWeightRegular, NSColor.secondaryLabelColor, 1);
+    NSButton *play = button(@"Play", @"play.fill", self, @selector(play:));
+    play.bezelColor = NSColor.controlAccentColor;
+    NSStackView *buttons = [NSStackView stackViewWithViews:@[play, button(@"Add to Queue", @"text.badge.plus", self, @selector(queue:)),
+                                                             button(@"Show in Finder", @"folder", self, @selector(finder:))]];
+    NSStackView *words = [NSStackView stackViewWithViews:@[_title, _artist, _facts, buttons]];
+    words.orientation = NSUserInterfaceLayoutOrientationVertical;
+    words.alignment = NSLayoutAttributeLeading;
+    words.spacing = 6;
+    [words setCustomSpacing:14 afterView:_facts];
+    words.detachesHiddenViews = YES;
+    _list = [TrackListView new];
+    __weak AlbumPage *ws = self;
+    _list.onPlay = ^(ListRow *r) { AlbumPage *s = ws; if (s.onTrack) s.onTrack(r.disc, r.track); };
+    for (NSView *v in @[back, _cover, words, _list]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self addSubview:v]; }
+    NSLayoutConstraint *size = [_cover.heightAnchor constraintEqualToConstant:200];
+    size.priority = NSLayoutPriorityDefaultHigh;   // smaller in a low window
+    [NSLayoutConstraint activateConstraints:@[
+        [back.topAnchor constraintEqualToAnchor:self.topAnchor], [back.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:18],
+        [_cover.topAnchor constraintEqualToAnchor:back.bottomAnchor constant:10], [_cover.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:24],
+        size, [_cover.widthAnchor constraintEqualToAnchor:_cover.heightAnchor],
+        [_cover.heightAnchor constraintLessThanOrEqualToAnchor:self.heightAnchor multiplier:0.45],
+        [words.leadingAnchor constraintEqualToAnchor:_cover.trailingAnchor constant:24], [words.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor constant:-24],
+        [words.centerYAnchor constraintEqualToAnchor:_cover.centerYAnchor],
+        [_list.topAnchor constraintEqualToAnchor:_cover.bottomAnchor constant:16], [_list.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [_list.trailingAnchor constraintEqualToAnchor:self.trailingAnchor], [_list.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+    ]];
+    return self;
+}
+
+- (void)showAlbum:(LibraryAlbum *)a cover:(NSImage *)cover playing:(NSString *)path track:(NSUInteger)track {
+    if (![a.paths[0] isEqualToString:_album.paths[0]]) _list.rows = @[];   // another album: from the top, nothing selected
+    _album = a;
+    _title.stringValue = a.title;
+    _artist.stringValue = a.artist ?: @"";
+    _artist.hidden = !a.artist;
+    NSMutableArray *f = [NSMutableArray array];
+    if (a.year) [f addObject:a.year];
+    if (a.discs.count > 1) [f addObject:[NSString stringWithFormat:@"%lu discs", (unsigned long)a.discs.count]];
+    if (a.tracks.count > 1) [f addObject:[NSString stringWithFormat:@"%lu tracks", (unsigned long)a.tracks.count]];
+    [f addObject:trackClock(a.duration)];
+    if (a.format) [f addObject:a.format];
+    _facts.stringValue = [f componentsJoinedByString:@" · "];
+    _cover.image = cover ?: [[NSImage imageWithSystemSymbolName:@"music.note" accessibilityDescription:@"No cover"]
+                             imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:64 weight:NSFontWeightLight]];
+    _cover.imageAlignment = cover ? NSImageAlignTopLeft : NSImageAlignCenter;
+    _list.rows = [self rowsPlaying:path track:track];
+}
+- (NSArray<ListRow *> *)rowsPlaying:(NSString *)path track:(NSUInteger)track {
+    NSMutableArray<ListRow *> *rows = [NSMutableArray array];
+    for (NSUInteger d = 0; d < _album.discs.count; d++) {
+        LibraryAlbum *disc = _album.discs[d];
+        BOOL open = samePath(disc.paths[0], path);
+        ListRow *(^add)(ListRowKind, NSString *, NSString *) = ^(ListRowKind kind, NSString *title, NSString *detail) {
+            ListRow *r = [ListRow new];
+            r.kind = kind; r.title = title; r.detail = detail; r.disc = d;
+            [rows addObject:r];
+            return r;
+        };
+        if (_album.discs.count > 1) add(ListRowAlbum, [NSString stringWithFormat:@"Disc %lu", (unsigned long)d + 1], trackClock(disc.duration));
+        if (!disc.tracks.count) { add(ListRowTrack, disc.title, trackClock(disc.duration)).playing = open; continue; }   // one file, no tracks in it
+        BOOL times = disc.starts.count == disc.tracks.count;   // else from an older index, about to be read again
+        NSMutableArray<MediaTrack *> *t = [NSMutableArray array];
+        for (NSUInteger k = 0; k < disc.tracks.count; k++)
+            [t addObject:[[MediaTrack alloc] initWithNumber:(int)k + 1 title:disc.tracks[k] performer:nil start:times ? disc.starts[k].doubleValue : 0]];
+        NSArray<NSString *> *works = trackWorks(t);
+        double (^end)(NSUInteger) = ^(NSUInteger k) { return k + 1 < t.count ? t[k + 1].start : disc.duration; };
+        for (NSUInteger k = 0; k < t.count; k++) {
+            NSString *work = works[k];
+            if (work.length && (k == 0 || ![works[k - 1] isEqualToString:work])) {
+                NSUInteger e = k;
+                while (e + 1 < t.count && [works[e + 1] isEqualToString:work]) e++;
+                add(ListRowWork, work, times ? trackClock(end(e) - t[k].start) : @"");
+            }
+            ListRow *r = add(ListRowTrack, work.length ? [t[k].title substringFromIndex:work.length + 2] : t[k].title, times ? trackClock(end(k) - t[k].start) : @"");
+            r.number = [NSString stringWithFormat:@"%lu", (unsigned long)k + 1];
+            r.track = k;
+            r.playing = open && k == track;
+        }
+    }
+    return rows;
+}
+- (NSView *)keyView { return _list.keyView; }
+- (NSString *)summary {
+    NSMutableArray *r = [NSMutableArray array];
+    for (ListRow *x in _list.rows) [r addObject:[NSString stringWithFormat:@"%@%@ %@", x.playing ? @">" : @"", x.title, x.detail]];
+    return [NSString stringWithFormat:@"%@ | %@ | %@", _title.stringValue, _facts.stringValue, [r componentsJoinedByString:@", "]];
+}
+
+- (void)back:(id)s { if (_onBack) _onBack(); }
+- (void)play:(id)s { if (_onPlay) _onPlay(NO); }
+- (void)queue:(id)s { if (_onPlay) _onPlay(YES); }
+- (void)finder:(id)s { if (_onFinder) _onFinder(); }
+@end

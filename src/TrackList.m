@@ -84,19 +84,26 @@ static CGFloat rowHeight(ListRow *r) { return r.kind == ListRowItem || r.kind ==
 }
 
 - (void)setRows:(NSArray<ListRow *> *)rows {
-    ListRow *was = [self playingRow];
+    ListRow *was = [self playingRow], *picked = _table.selectedRow >= 0 && _table.selectedRow < (NSInteger)_rows.count ? _rows[(NSUInteger)_table.selectedRow] : nil;
     _rows = [rows copy];
-    [_table reloadData];
+    [_table reloadData];   // drops the selection
+    for (NSUInteger i = 0; picked && i < _rows.count; i++) {
+        ListRow *r = _rows[i];
+        if (r.kind != picked.kind || r.item != picked.item || r.track != picked.track || r.disc != picked.disc || ![r.title isEqualToString:picked.title]) continue;
+        [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:i] byExtendingSelection:NO];
+        break;
+    }
     [_table sizeLastColumnToFit];
     ListRow *now = [self playingRow];
     // Follow the music, but leave the list where the user scrolled it otherwise.
-    if (now && (now.item != was.item || now.track != was.track || now.kind != was.kind))
+    if (now && (now.item != was.item || now.track != was.track || now.disc != was.disc || now.kind != was.kind))
         [_table scrollRowToVisible:(NSInteger)[_rows indexOfObjectIdenticalTo:now]];
 }
 - (nullable ListRow *)playingRow {
     for (ListRow *r in _rows) if (r.playing) return r;
     return nil;
 }
+- (NSView *)keyView { return _table; }
 - (CGFloat)naturalHeight {
     CGFloat h = 2 * kPad;
     for (ListRow *r in _rows) h += rowHeight(r);

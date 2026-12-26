@@ -27,6 +27,7 @@ typedef NS_ENUM(NSInteger, ListRowKind) {
 @property (copy, nullable) NSString *number, *note;   // note: after the title, in gray
 @property (nullable) QueueItem *item;            // the item this row is or belongs to
 @property NSUInteger track;                      // ListRowTrack: index of the track
+@property NSUInteger disc;                       // on an album's page: which disc of the set
 @property BOOL playing, past;                    // past: an item before the open one
 @end
 
@@ -34,6 +35,7 @@ typedef NS_ENUM(NSInteger, ListRowKind) {
 @property (copy) void (^onPlay)(ListRow *);      // double-click or Return
 @property (copy) void (^onClear)(void);          // Clear Upcoming
 @property (nonatomic, copy) NSArray<ListRow *> *rows;
+@property (readonly) NSView *keyView;            // takes the keyboard
 @property (readonly) CGFloat naturalHeight;      // enough for every row
 @end
 

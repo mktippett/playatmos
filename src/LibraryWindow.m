@@ -1,4 +1,5 @@
 #import "LibraryWindow.h"
+#import "AlbumPage.h"
 
 static const CGFloat kMargin = 24, kGap = 22, kMinCover = 160, kMinStill = 230, kMinPoster = 150, kTextHeight = 62;
 static NSString *const kOrderKey = @"libraryOrder", *const kMovieOrderKey = @"moviesOrder", *const kSectionKey = @"librarySection";
@@ -90,6 +91,18 @@ static NSString *lengthText(double s) {
 @end
 
 // ---------------------------------------------------------------------------
+// With the player in front, a click on a cover should do more than bring this window forward.
+// (Not in the grid's own hitTest: it finds the item under the mouse with that.)
+@interface CellView : NSView
+@end
+@implementation CellView
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
+- (NSView *)hitTest:(NSPoint)p {
+    NSView *v = [super hitTest:p];
+    return !v || [v isKindOfClass:NSButton.class] ? v : self;
+}
+@end
+
 @interface AlbumItem : NSCollectionViewItem
 @property (readonly) CoverView *cover;
 - (void)showAlbum:(LibraryAlbum *)a image:(nullable NSImage *)im playing:(BOOL)playing offline:(BOOL)offline shape:(CGFloat)shape film:(BOOL)film watched:(double)watched;
@@ -99,7 +112,7 @@ static NSString *lengthText(double s) {
     NSLayoutConstraint *_shape;   // height / width
 }
 - (void)loadView {
-    NSView *v = [NSView new];
+    NSView *v = [CellView new];
     _cover = [CoverView new];
     _title = [NSTextField wrappingLabelWithString:@""];
     _title.selectable = NO;
@@ -161,18 +174,22 @@ static NSString *lengthText(double s) {
 // ---------------------------------------------------------------------------
 @interface AlbumGrid : NSCollectionView
 @property (copy) void (^onOpen)(NSIndexPath *, BOOL add);
+@property (copy) void (^onClick)(NSIndexPath *);
 @property (copy) NSMenu *(^menuFor)(NSIndexPath *);
 @end
 @implementation AlbumGrid
 - (void)mouseDown:(NSEvent *)e {
     [super mouseDown:e];   // returns when the button is released
     NSIndexPath *p = [self indexPathForItemAtPoint:[self convertPoint:e.locationInWindow fromView:nil]];
+    NSEventModifierFlags held = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption);
+    if (e.clickCount == 1 && p && !held) self.onClick(p);
     if (e.clickCount == 2 && p) self.onOpen(p, (e.modifierFlags & NSEventModifierFlagOption) != 0);
 }
 - (void)keyDown:(NSEvent *)e {
     NSString *c = e.charactersIgnoringModifiers;
     NSIndexPath *p = self.selectionIndexPaths.anyObject;
-    if (p && ([c isEqualToString:@"\r"] || [c isEqualToString:@"\x03"])) self.onOpen(p, (e.modifierFlags & NSEventModifierFlagOption) != 0);
+    if (p && (e.modifierFlags & NSEventModifierFlagCommand) && [c characterAtIndex:0] == NSDownArrowFunctionKey) self.onClick(p);   // as in Finder
+    else if (p && ([c isEqualToString:@"\r"] || [c isEqualToString:@"\x03"])) self.onOpen(p, (e.modifierFlags & NSEventModifierFlagOption) != 0);
     else if ([c isEqualToString:@" "]) [NSApp.mainMenu performKeyEquivalent:e];   // Play/Pause, which would not get it otherwise
     else [super keyDown:e];
 }
@@ -218,6 +235,8 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     NSCache<NSString *, NSImage *> *_images;
     CGFloat _laidOutWidth;
     NSLayoutConstraint *_barHeight;
+    AlbumPage *_page;            // over the grid, hidden: none
+    NSTimeInterval _pageOpened;  // by a click, which may be the first of two
 }
 
 - (instancetype)initWithMusic:(Library *)music movies:(Library *)movies prefs:(NSUserDefaults *)prefs tokenFile:(NSString *)tokenFile {
@@ -233,7 +252,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
                                             backing:NSBackingStoreBuffered defer:YES];
     _window.title = @"Library";
     _window.releasedWhenClosed = NO;
-    _window.contentMinSize = NSMakeSize(700, 320);
+    _window.contentMinSize = NSMakeSize(700, 480);
     _window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];   // like the player
     _window.backgroundColor = [NSColor colorWithWhite:0.1 alpha:1];
     _window.titlebarAppearsTransparent = YES;
@@ -294,10 +313,18 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     empty.orientation = NSUserInterfaceLayoutOrientationVertical;
     empty.spacing = 14;
 
+    _grid.onClick = ^(NSIndexPath *p) { [ws showPage:p]; };
+    _page = [AlbumPage new];
+    _page.hidden = YES;
+    _page.onBack = ^{ [ws closePage]; };
+    _page.onPlay = ^(BOOL add) { LibraryWindow *s = ws; if (s) [s openAlbum:s->_page.album add:add]; };
+    _page.onFinder = ^{ LibraryWindow *s = ws; if (s) [s reveal:s->_page.album]; };
+    _page.onTrack = ^(NSUInteger disc, NSUInteger track) { [ws playDisc:disc track:track]; };
+    _playingTrack = NSNotFound;
     _bar = [PlayerBar new];
     _bar.hidden = YES;
     _barHeight = [_bar.heightAnchor constraintEqualToConstant:0];
-    for (NSView *v in @[_bar, _scroll, _section, _search, _order, _total, _folders, empty]) { v.translatesAutoresizingMaskIntoConstraints = NO; [root addSubview:v]; }
+    for (NSView *v in @[_bar, _scroll, _page, _section, _search, _order, _total, _folders, empty]) { v.translatesAutoresizingMaskIntoConstraints = NO; [root addSubview:v]; }
     [NSLayoutConstraint activateConstraints:@[
         [_search.topAnchor constraintEqualToAnchor:root.topAnchor constant:10],
         [_section.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:kMargin],
@@ -319,6 +346,8 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
         [_bar.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
         [_bar.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
         _barHeight,
+        [_page.topAnchor constraintEqualToAnchor:_scroll.topAnchor], [_page.bottomAnchor constraintEqualToAnchor:_scroll.bottomAnchor],
+        [_page.leadingAnchor constraintEqualToAnchor:root.leadingAnchor], [_page.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
         [empty.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
         [empty.centerYAnchor constraintEqualToAnchor:root.centerYAnchor],
         [_empty.widthAnchor constraintLessThanOrEqualToConstant:440],
@@ -331,10 +360,20 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     // The arrows are menu shortcuts (skip 10 s), and menus come first: hand them to the grid here.
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
         LibraryWindow *s = ws;
+        if (s && !s->_page.hidden && e.window == s->_window && ![s->_window.firstResponder isKindOfClass:NSText.class] &&
+            (e.keyCode == 53 || (e.keyCode == 126 && e.modifierFlags & NSEventModifierFlagCommand))) { [s closePage]; return nil; }   // Esc, ⌘↑
         unichar c = e.charactersIgnoringModifiers.length ? [e.charactersIgnoringModifiers characterAtIndex:0] : 0;
         BOOL arrow = c >= NSUpArrowFunctionKey && c <= NSRightArrowFunctionKey && !(e.modifierFlags & NSEventModifierFlagCommand);
         if (!s || !arrow || e.window != s->_window || s->_window.firstResponder != s->_grid) return e;
         [s->_grid keyDown:e];
+        return nil;
+    }];
+    // A click opens the album's page at once; if it was the first of a double click, the second one plays the album.
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
+        LibraryWindow *s = ws;
+        if (!s || e.window != s->_window || s->_page.hidden || e.clickCount != 2 || e.timestamp - s->_pageOpened > NSEvent.doubleClickInterval) return e;
+        s->_pageOpened = 0;
+        [s openAlbum:s->_page.album add:NO];
         return nil;
     }];
     [self refresh];
@@ -361,6 +400,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _search.placeholderString = [self films] ? @"Title, year or Atmos" : @"Album, artist, track or year";
 }
 - (void)sectionChanged:(id)s {
+    [self closePage];
     _lib = _section.selectedSegment == 1 ? _movies : _music;
     [_prefs setInteger:_section.selectedSegment forKey:kSectionKey];
     _search.stringValue = @"";
@@ -395,6 +435,42 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _empty.stringValue = e;
     _empty.hidden = !e.length;
     _emptyButton.hidden = _lib.roots.count > 0;
+    [self updatePage];
+}
+
+// --- The page of one album ---
+- (void)showPage:(NSIndexPath *)p { [self showPageOf:[self albumAt:p]]; }
+- (void)showPageOf:(nullable LibraryAlbum *)a {
+    if (!a || [self films]) return;
+    [self fillPage:a];
+    _page.hidden = NO;
+    _scroll.hidden = YES;
+    _pageOpened = NSProcessInfo.processInfo.systemUptime;
+    [_window makeFirstResponder:_page.keyView];
+}
+- (void)closePage {
+    if (_page.hidden) return;
+    _page.hidden = YES;
+    _scroll.hidden = NO;
+    if (![_window.firstResponder isKindOfClass:NSText.class]) [_window makeFirstResponder:_grid];   // not while typing
+}
+- (void)fillPage:(LibraryAlbum *)a { [_page showAlbum:a cover:[self pictureOf:a] playing:_playingPath track:_playingTrack]; }
+// After a scan the album may have changed, or be gone.
+- (void)updatePage {
+    if (_page.hidden) return;
+    for (LibraryAlbum *a in _lib.albums) if ([a.paths[0] isEqualToString:_page.album.paths[0]]) { [self fillPage:a]; return; }
+    [self closePage];
+}
+- (void)playDisc:(NSUInteger)disc track:(NSUInteger)track {
+    NSArray<NSString *> *paths = _page.album.paths;
+    NSMutableArray *u = [NSMutableArray array];
+    for (NSUInteger i = disc; i < paths.count; i++) [u addObject:[NSURL fileURLWithPath:paths[i]]];
+    if (u.count && self.onPlayTrack) self.onPlayTrack(u, track);
+}
+- (void)setPlayingTrack:(NSUInteger)k {
+    if (k == _playingTrack) return;
+    _playingTrack = k;
+    [self updatePage];
 }
 - (BOOL)allOffline {
     for (NSString *r in _lib.roots) if (![_lib isRootOffline:r]) return NO;
@@ -407,8 +483,9 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
 }
 
 // --- Actions ---
-- (void)controlTextDidChange:(NSNotification *)n { [self refresh]; [_grid scrollPoint:NSZeroPoint]; }
+- (void)controlTextDidChange:(NSNotification *)n { [self closePage]; [self refresh]; [_grid scrollPoint:NSZeroPoint]; }
 - (void)orderChanged:(id)s {
+    [self closePage];
     [_prefs setInteger:_order.selectedTag forKey:[self films] ? kMovieOrderKey : kOrderKey];
     [self refresh];
     [_grid scrollPoint:NSZeroPoint];
@@ -429,7 +506,11 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
 }
 - (void)rescan:(id)s { [_lib scan]; }
 - (void)removeFolder:(NSMenuItem *)s { [_lib removeRoot:s.representedObject]; }
-- (void)showInFinder:(NSMenuItem *)s { [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:s.representedObject]]]; }
+static void showFile(NSString *path) { [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]]; }
+- (void)showInFinder:(NSMenuItem *)s { showFile(s.representedObject); }
+- (void)reveal:(nullable LibraryAlbum *)a { if (a) showFile(a.paths.count > 1 ? a.folder : a.paths[0]); }
+- (void)revealItem:(NSMenuItem *)s { [self reveal:s.representedObject]; }
+- (void)pageItem:(NSMenuItem *)s { [self showPageOf:s.representedObject]; }
 
 - (nullable LibraryAlbum *)albumAt:(nullable NSIndexPath *)p { return p && p.item < (NSInteger)_shown.count ? _shown[(NSUInteger)p.item] : nil; }
 - (void)open:(NSIndexPath *)p add:(BOOL)add { [self openAlbum:[self albumAt:p] add:add]; }
@@ -451,10 +532,11 @@ static NSMenuItem *entry(NSMenu *m, NSString *title, id target, SEL action, id o
 - (NSMenu *)menuForAlbum:(NSIndexPath *)p {
     LibraryAlbum *a = [self albumAt:p];
     NSMenu *m = [NSMenu new];
+    if (![self films]) entry(m, @"Show Tracks", self, @selector(pageItem:), a);
     entry(m, @"Play", self, @selector(playItem:), a);
     entry(m, @"Add to Queue", self, @selector(queueItem:), a);
     [m addItem:[NSMenuItem separatorItem]];
-    entry(m, @"Show in Finder", self, @selector(showInFinder:), a.paths.count > 1 ? a.folder : a.paths[0]);
+    entry(m, @"Show in Finder", self, @selector(revealItem:), a);
     return m;
 }
 // The Folders button.
@@ -472,15 +554,23 @@ static NSMenuItem *entry(NSMenu *m, NSString *title, id target, SEL action, id o
     }
 }
 
+- (BOOL)isPlaying:(LibraryAlbum *)a {
+    for (NSString *p in a.paths) if (samePath(p, _playingPath)) return YES;
+    return NO;
+}
+- (nullable NSImage *)pictureOf:(LibraryAlbum *)a {
+    NSString *file = a.poster ?: a.thumb;
+    NSImage *im = file ? [_images objectForKey:file] : nil;
+    if (!im && file && (im = [[NSImage alloc] initWithContentsOfFile:file])) [_images setObject:im forKey:file];
+    return im;
+}
+
 // --- Grid ---
 - (NSInteger)collectionView:(NSCollectionView *)v numberOfItemsInSection:(NSInteger)s { return (NSInteger)_shown.count; }
 - (NSCollectionViewItem *)collectionView:(NSCollectionView *)v itemForRepresentedObjectAtIndexPath:(NSIndexPath *)p {
     AlbumItem *it = [v makeItemWithIdentifier:kItemID forIndexPath:p];
     LibraryAlbum *a = [self albumAt:p];
-    NSString *file = a.poster ?: a.thumb;
-    NSImage *im = file ? [_images objectForKey:file] : nil;
-    if (!im && file && (im = [[NSImage alloc] initWithContentsOfFile:file])) [_images setObject:im forKey:file];
-    [it showAlbum:a image:im playing:_playingPath && [a.paths containsObject:_playingPath] offline:[_lib isOffline:a]
+    [it showAlbum:a image:[self pictureOf:a] playing:[self isPlaying:a] offline:[_lib isOffline:a]
               shape:[self shape] film:[self films] watched:[self films] && self.watched ? self.watched(a.paths[0]) : 0];
     __weak LibraryWindow *ws = self;
     it.cover.onButton = ^(BOOL add) { [ws openAlbum:a add:add]; };

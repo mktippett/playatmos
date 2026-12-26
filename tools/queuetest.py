@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ANCHOR = '    if (_pendingOpen) { [self playURLs'
+HOOK_IMPORT = '#import "AlbumPage.h"\n'
 HOOK = r'''
     for (NSDictionary *c in [NSJSONSerialization JSONObjectWithData:[@(getenv("QUEUETEST") ?: "[]") dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([c[@"at"] doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -38,6 +39,21 @@ HOOK = r'''
                 for (NSString *p in [(LibraryAlbum *)[[_library valueForKey:@"_shown"] objectAtIndex:[c[@"args"][0] unsignedIntegerValue]] paths]) [a addObject:[NSURL fileURLWithPath:p]];
                 _library.onPlay(a, [c[@"args"][1] boolValue], [[_library valueForKey:@"_section"] selectedSegment] == 1); }
             if ([k isEqual:@"bar"]) { PlayerBar *b = _library.bar; void (^h)(void) = [@{@"play": b.onPlayPause, @"next": b.onNext, @"prev": b.onPrevious, @"open": b.onOpen} objectForKey:c[@"args"][0]]; h(); }
+            if ([k isEqual:@"refresh"]) [_library performSelector:@selector(refresh)];
+            if ([k isEqual:@"page"]) { NSInteger n = [c[@"args"][0] integerValue];
+                if (n < 0) [_library performSelector:@selector(closePage)]; else [_library performSelector:@selector(showPage:) withObject:[NSIndexPath indexPathForItem:n inSection:0]]; }
+            if ([k isEqual:@"pick"]) { NSTableView *v = (NSTableView *)((AlbumPage *)[_library valueForKey:@"_page"]).keyView; NSInteger r = [c[@"args"][0] integerValue];   // a row of the page, as the arrow keys do
+                [v selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)r] byExtendingSelection:NO]; [v scrollRowToVisible:r]; }
+            if ([k isEqual:@"track"]) ((AlbumPage *)[_library valueForKey:@"_page"]).onTrack([c[@"args"][0] unsignedIntegerValue], [c[@"args"][1] unsignedIntegerValue]);
+            if ([k isEqual:@"click"]) {   // the mouse, on the middle of an album; args: album, times
+                NSCollectionView *g = [_library valueForKey:@"_grid"]; [_library.window makeKeyAndOrderFront:nil]; [g layoutSubtreeIfNeeded];
+                NSRect f = [g layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:[c[@"args"][0] integerValue] inSection:0]].frame;
+                NSPoint at = [g convertPoint:NSMakePoint(NSMidX(f), NSMinY(f) + 20) toView:nil];
+                for (int i = 1; i <= [c[@"args"][1] intValue]; i++) for (int up = 1; up >= 0; up--) {   // the release is queued first: the grid waits for it
+                    NSEvent *ev = [NSEvent mouseEventWithType:up ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                        windowNumber:_library.window.windowNumber context:nil eventNumber:0 clickCount:i pressure:up ? 0 : 1];
+                    if (up) [NSApp postEvent:ev atStart:YES]; else [NSApp sendEvent:ev];
+                } }
             if ([k isEqual:@"seek"]) _library.bar.onSeek([c[@"args"][0] doubleValue]);
             if ([k isEqual:@"volume"]) _library.bar.onVolume([c[@"args"][0] floatValue]);
             if ([k isEqual:@"closelibrary"]) [_library.window performClose:nil];
@@ -50,7 +66,7 @@ HOOK = r'''
                 BOOL arrow = [ch characterAtIndex:0] >= 0xF700;
                 [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:arrow ? NSEventModifierFlagFunction | NSEventModifierFlagNumericPad : 0 timestamp:0
                     windowNumber:_library.window.windowNumber context:nil characters:ch charactersIgnoringModifiers:ch isARepeat:NO
-                    keyCode:[ch isEqual:@" "] ? 49 : [ch isEqual:@"\r"] ? 36 : [ch characterAtIndex:0] == NSRightArrowFunctionKey ? 124 : 0]];
+                    keyCode:[ch isEqual:@" "] ? 49 : [ch isEqual:@"\x1b"] ? 53 : [ch isEqual:@"\r"] ? 36 : [ch characterAtIndex:0] == NSRightArrowFunctionKey ? 124 : 0]];
             }
             if ([k isEqual:@"snap"]) { NSView *v = _library.window.contentView; NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
                 [v cacheDisplayInRect:v.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:c[@"args"][0] atomically:YES]; }
@@ -61,7 +77,8 @@ HOOK = r'''
             NSDictionary *s = @{ @"n": c[@"n"], @"items": names, @"bad": bad, @"cur": @(_cur), @"track": _trackIndex == NSNotFound ? @(-1) : @(_trackIndex),
                 @"pos": @([self position]), @"playing": @(_player.rate != 0), @"opening": @(_opening), @"restored": @(_restored), @"rows": rows,
                 @"list": @(!_list.hidden), @"button": @(!_listButton.hidden), @"left": _listButton.title, @"height": @(_win.contentView.frame.size.height),
-                @"hint": @(!_hint.hidden), @"alert": @(_alert != nil), @"awake": @(_activity != nil), @"sub": _win.subtitle, @"window": @(_win.visible), @"library": @(_library.window.visible), @"bar": _library.barShown ? _library.bar.summary : @"", @"volume": @(round(_player.volume * 100)), @"libbutton": @(!_libraryButton.hidden),
+                @"hint": @(!_hint.hidden), @"alert": @(_alert != nil), @"awake": @(_activity != nil), @"sub": _win.subtitle, @"window": @(_win.visible), @"library": @(_library.window.visible), @"bar": _library.barShown ? _library.bar.summary : @"", @"page": _library && ![[_library valueForKey:@"_page"] isHidden] ? [[_library valueForKey:@"_page"] summary] : @"", @"picked": @(_library ? [(NSTableView *)((AlbumPage *)[_library valueForKey:@"_page"]).keyView selectedRow] : -1),
+                @"scrolled": @(_library ? ((AlbumPage *)[_library valueForKey:@"_page"]).keyView.enclosingScrollView.contentView.bounds.origin.y > 0 : NO), @"volume": @(round(_player.volume * 100)), @"libbutton": @(!_libraryButton.hidden),
                 @"albums": _library ? [[_library valueForKey:@"_shown"] valueForKey:@"title"] : @[], @"marked": _library.playingPath.lastPathComponent ?: @"",
                 @"query": _library ? [[_library valueForKey:@"_search"] stringValue] : @"", @"total": _library ? [[_library valueForKey:@"_total"] stringValue] : @"",
                 @"selected": @(_library ? [[[_library valueForKey:@"_grid"] selectionIndexPaths].anyObject item] : -1),
@@ -86,9 +103,9 @@ def build(tmp, main, tsan):
         sys.exit('main.m has changed: the place for the test hook was not found')
     patched = f'{tmp}/main_test.m'
     with open(patched, 'w') as f:
-        f.write(src.replace(ANCHOR, HOOK + ANCHOR))
+        f.write(HOOK_IMPORT + src.replace(ANCHOR, HOOK + ANCHOR))
     files = re.search(r'^SRC=\((.*)\)', open(f'{ROOT}/build.sh').read(), re.M)[1].split()
-    files += ['src/LibraryWindow.m', 'src/PlayerBar.m']
+    files += ['src/LibraryWindow.m', 'src/PlayerBar.m', 'src/AlbumPage.m']
     brew = sh('brew', '--prefix')
     cmd = ['clang', '-fobjc-arc', '-Wno-deprecated-declarations', '-Wno-four-char-constants', f'-I{ROOT}/src', f'-I{brew}/include', patched,
            *(f'{ROOT}/{f}' for f in files), f'-L{brew}/lib', '-lavformat', '-lavcodec', '-lavutil', '-lswresample', '-lswscale', f'-Wl,-rpath,{brew}/lib']
@@ -124,6 +141,16 @@ def media(tmp):
     for n in (1, 2):
         make714(f'lib/Abe - Two (1980)/{n}.wv', [f'title=Part {n}', 'album=Two', 'artist=Abe', f'track={n}'])
     make('lib/Two channels/x.wv', 2)
+    for d in (1, 2):
+        os.makedirs(f'{tmp}/set/Box/disc{d}')
+        for n in (1, 2):
+            make714(f'set/Box/disc{d}/{n}.wv', [f'title=D{d} T{n}', 'album=Box', 'artist=Cy', f'track={n}'])
+    for x in (1, 2):   # 40 tracks each
+        make714(f'long{x}.wv', [])
+        os.makedirs(f'{tmp}/long/{x}')
+        os.rename(f'{tmp}/long{x}.wv', f'{tmp}/long/{x}/a.wv')
+        with open(f'{tmp}/long/{x}/a.cue', 'w') as f:
+            f.write(f'TITLE "Long {x}"\nFILE "a.wv" WAVE\n' + ''.join(f'  TRACK {i + 1:02} AUDIO\n    TITLE "T{i + 1}"\n    INDEX 01 00:00:{i:02}\n' for i in range(40)))
     make('a2.flac', 4)
     make('a10.flac', 4)
     make('gone.flac', 8)
@@ -183,6 +210,32 @@ def cases(t):
             (14.4, 'open', [0, False], {}), (16.5, 'state', [], {'playing': True, 'window': False}),
             (16.7, 'closelibrary', [], {'library': False, 'window': True, 'playing': True})], [   # else the music would stop
             (3, 'state', [], {'library': False, 'window': True, 'restored': True})]],
+        'album page': [[
+            (.5, 'library', [f'{t}/lib'], {}), (1, 'closeplayer', [], {}), (3, 'click', [1, 1], {}),
+            (3.3, 'state', [], {'page': 'One | 1990 · 2 tracks · 0:08 · 7.1.4 · 48 kHz | Été 0:04, Hiver 0:04', 'items': []}),
+            (3.5, 'track', [0, 1], {'window': False, 'opening': True}),
+            (6, 'state', [], {'playing': True, 'track': 1, 'pos': lambda p: 4 <= p < 7.5, 'page': lambda p: '>Hiver' in p}),
+            (6.1, 'track', [0, 0], {'cur': 0, 'opening': False}), (6.6, 'state', [], {'track': 0, 'items': ['One.wv'], 'page': lambda p: '>Été' in p}),
+            (6.8, 'key', ['\x1b'], {'page': ''}),   # Esc
+            (7.6, 'click', [0, 2], {}),   # a double click plays the album
+            (10, 'state', [], {'items': ['One.wv', 'Abe - Two (1980)'], 'cur': 1, 'playing': True, 'track': 0, 'page': lambda p: p.startswith('Two') and '>Part 1' in p}),
+            (10.2, 'section', [1], {'page': ''}), (10.4, 'section', [0], {'page': ''}), (10.6, 'page', [0], {}), (10.8, 'search', ['zoe'], {'albums': ['One']})]],
+        'album page: a set of discs': [[
+            (.5, 'library', [f'{t}/set'], {}), (3, 'page', [0], {'albums': ['Box'], 'page': lambda p: p.startswith('Box') and '2 discs' in p}),
+            (3.2, 'track', [0, 1], {'items': ['disc1', 'disc2'], 'cur': 0}), (6, 'state', [], {'playing': True, 'track': 1}),
+            (6.2, 'track', [1, 1], {'items': ['disc1', 'disc2'], 'cur': 1}),   # disc 2 was waiting: not twice
+            (9, 'state', [], {'playing': True, 'track': 1}),
+            (9.1, 'pick', [4], {'picked': 4}), (9.15, 'refresh', [], {'picked': 4}),   # kept when the list is filled again
+            (9.2, 'open', [0, False], {'items': ['disc1', 'disc2', 'disc1', 'disc2'], 'cur': 2}),
+            (12, 'open', [0, False], {'items': ['disc1', 'disc2', 'disc1', 'disc1', 'disc2'], 'cur': 3}),
+            (15, 'state', [], {'playing': True})], [
+            (3, 'state', [], {'items': ['disc1'], 'restored': True}), (3.2, 'page', [0], {}),
+            (3.4, 'track', [0, 1], {'items': ['disc1', 'disc2'], 'cur': 0, 'playing': True, 'opening': False}),   # disc 2 follows
+            (4.4, 'state', [], {'track': 1})]],
+        'album page: another album': [[
+            (.5, 'library', [f'{t}/long'], {}), (4, 'page', [0], {'page': lambda p: p.startswith('Long 1'), 'scrolled': False}),
+            (4.3, 'pick', [39], {'picked': 39, 'scrolled': True}), (4.6, 'page', [-1], {'page': ''}),
+            (4.9, 'page', [1], {'page': lambda p: p.startswith('Long 2'), 'picked': -1, 'scrolled': False})]],
         'library again': [[
             (.5, 'library', [f'{t}/lib'], {}), (3, 'open', [0, False], {})], [
             (3, 'state', [], {'library': True, 'window': False, 'albums': ['Two', 'One'], 'restored': True, 'playing': False, 'bar': lambda b: b.endswith('paused')}),

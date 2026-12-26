@@ -1,0 +1,19 @@
+// The page of one album inside the library: cover, details and tracks. Only shows and reports clicks.
+
+#import <Cocoa/Cocoa.h>
+#import "Library.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface AlbumPage : NSView
+/// playing: the open item's path and track, to mark it.
+- (void)showAlbum:(LibraryAlbum *)a cover:(nullable NSImage *)cover playing:(nullable NSString *)path track:(NSUInteger)track;
+@property (readonly, nullable) LibraryAlbum *album;
+@property (copy, nullable) void (^onBack)(void), (^onFinder)(void);
+@property (copy, nullable) void (^onPlay)(BOOL add);
+@property (copy, nullable) void (^onTrack)(NSUInteger disc, NSUInteger track);
+@property (readonly) NSView *keyView;       // the list, for the keyboard
+@property (readonly) NSString *summary;     // for tests
+@end
+
+NS_ASSUME_NONNULL_END

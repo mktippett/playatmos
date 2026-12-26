@@ -5,6 +5,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// Accents can be stored in two ways: a path from a URL and one from a folder listing may differ in that.
+BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
+
 /// An album or a film.
 @interface LibraryAlbum : NSObject
 @property (readonly) NSArray<NSString *> *paths;  // what to open: a file or a folder of tracks; one for each disc
@@ -12,6 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) NSString *title;
 @property (readonly, nullable) NSString *artist, *year;
 @property (readonly) NSArray<NSString *> *tracks;   // titles
+@property (readonly) NSArray<NSNumber *> *starts;   // of the tracks, seconds; empty for a set of discs
+@property (readonly) NSArray<LibraryAlbum *> *discs;   // of a set; else only itself
 @property (readonly) double duration;            // seconds
 @property (readonly, nullable) NSString *format;    // "7.1.4 · 48 kHz"; films: "4K · Atmos"
 @property (readonly) NSDate *date;               // of its newest audio file

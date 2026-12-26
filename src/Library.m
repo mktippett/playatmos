@@ -20,10 +20,15 @@ static const double kSaveEvery = 15;     // seconds, while a scan finds new thin
 @property (readonly) NSString *path;        // the first of paths
 @property (readonly) NSString *signature;   // of the files it was read from; changes when they do
 @property (readonly) NSString *searchText;
+@property (readwrite) NSArray<LibraryAlbum *> *discs;
 @property (readonly, nullable) NSDate *asked;   // when a poster was looked for
 @end
 
-@implementation LibraryAlbum
+@implementation LibraryAlbum {
+    NSArray<LibraryAlbum *> *_set;
+}
+- (NSArray<LibraryAlbum *> *)discs { return _set ?: @[self]; }
+- (void)setDiscs:(NSArray<LibraryAlbum *> *)d { _set = d; }
 - (nullable instancetype)initWithDictionary:(NSDictionary *)d {
     if (!(self = [super init])) return nil;
     NSString *(^str)(NSString *) = ^NSString *(NSString *k) { return [d[k] isKindOfClass:NSString.class] ? d[k] : nil; };
@@ -34,6 +39,7 @@ static const double kSaveEvery = 15;     // seconds, while a scan finds new thin
     _artist = str(@"artist"); _year = str(@"year"); _thumb = str(@"thumb"); _poster = str(@"poster");
     _asked = [d[@"asked"] isKindOfClass:NSDate.class] ? d[@"asked"] : nil;
     _tracks = [d[@"tracks"] isKindOfClass:NSArray.class] ? d[@"tracks"] : @[];
+    _starts = [d[@"starts"] isKindOfClass:NSArray.class] ? d[@"starts"] : @[];
     _duration = [d[@"duration"] doubleValue];
     _date = [d[@"date"] isKindOfClass:NSDate.class] ? d[@"date"] : NSDate.distantPast;
     NSMutableArray *t = [NSMutableArray arrayWithObject:_title];
@@ -48,9 +54,12 @@ static const double kSaveEvery = 15;     // seconds, while a scan finds new thin
     NSMutableDictionary *d = [@{ @"path": _path, @"folder": _folder, @"title": _title, @"signature": _signature,
                                  @"tracks": _tracks, @"duration": @(_duration), @"date": _date } mutableCopy];
     d[@"artist"] = _artist; d[@"year"] = _year; d[@"thumb"] = _thumb; d[@"format"] = _format; d[@"poster"] = _poster; d[@"asked"] = _asked;
+    if (_starts.count) d[@"starts"] = _starts;
     return d;
 }
 @end
+
+BOOL samePath(NSString *a, NSString *b) { return a && b && [a compare:(NSString *_Nonnull)b] == NSOrderedSame; }   // not literal
 
 static BOOL isWithin(NSString *path, NSString *folder) {
     return [path isEqualToString:folder] || [path hasPrefix:[folder hasSuffix:@"/"] ? folder : [folder stringByAppendingString:@"/"]];
@@ -117,10 +126,13 @@ static NSArray<LibraryAlbum *> *joinDiscs(NSArray<LibraryAlbum *> *all) {
         d[@"title"] = withoutDisc(discs[0].title);
         d[@"folder"] = discs[0].folder.stringByDeletingLastPathComponent;
         d[@"paths"] = [discs valueForKey:@"path"];
+        d[@"starts"] = nil;
         d[@"tracks"] = tracks; d[@"duration"] = @(secs); d[@"date"] = newest;
         d[@"artist"] = artists.count > 1 ? @"Various Artists" : artists.anyObject;
         d[@"year"] = years.count == 1 ? years.anyObject : nil;
-        [r addObject:[[LibraryAlbum alloc] initWithDictionary:d]];
+        LibraryAlbum *whole = [[LibraryAlbum alloc] initWithDictionary:d];
+        whole.discs = discs;
+        [r addObject:whole];
     }
     return r;
 }
@@ -300,6 +312,7 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
         if (f.format.length) d[@"format"] = f.format;
         NSData *image = poster ? [NSData dataWithContentsOfFile:poster] : f.cover;
         d[@"thumb"] = image ? [self saveThumb:image name:signature] : f.still ? [self saveImage:f.still name:signature pixels:kStillPixels] : nil;
+        if (f.incomplete || (poster && !image)) d[@"signature"] = [signature stringByAppendingString:@"-again"];   // matches nothing: the next scan reads it again
         a = [[LibraryAlbum alloc] initWithDictionary:d];
     }
     @synchronized (self) {
@@ -343,7 +356,7 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
         LibraryAlbum *old = nil;
         for (LibraryAlbum *a in _knownIn[folder]) if ([a.path isEqualToString:p]) old = a;
         BOOL thumbThere = !old.thumb || access(old.thumb.fileSystemRepresentation, R_OK) == 0;
-        if ([old.signature isEqualToString:signature] && thumbThere) { result[p] = old; continue; }
+        if ([old.signature isEqualToString:signature] && thumbThere && old.starts.count == old.tracks.count) { result[p] = old; continue; }
         @autoreleasepool {
             NSString *problem = nil;
             LibraryAlbum *a = own ? [self readFile:p folder:folder signature:signature problem:&problem]
@@ -374,7 +387,7 @@ static NSString *formatOf(AlbumPart *p) {
         double secs = p->count / (double)p->rate;
         r = [self albumWith:path folder:folder title:c.title ?: t.album ?: t.title ?: path.lastPathComponent.stringByDeletingPathExtension
                      artist:c.performer ?: t.artist year:c.year ?: t.year
-                     tracks:[c.tracks valueForKey:@"title"] ?: @[] duration:secs format:formatOf(p) cover:t.coverArt signature:signature];
+                     tracks:[c.tracks valueForKey:@"title"] ?: @[] starts:[c.tracks valueForKey:@"start"] ?: @[] duration:secs format:formatOf(p) cover:t.coverArt signature:signature];
     }
     avformat_close_input(&f);
     return r;
@@ -388,10 +401,11 @@ static NSString *formatOf(AlbumPart *p) {
     if (!al) { *problem = message ?: @"could not be read"; return nil; }
     AlbumPart *p = al.parts[0];
     if (!p->heights) return nil;
-    NSMutableArray *titles = [NSMutableArray array];
+    NSMutableArray *titles = [NSMutableArray array], *starts = [NSMutableArray array];
     NSMutableSet *artists = [NSMutableSet set], *years = [NSMutableSet set];
     for (AlbumPart *q in al.parts) {
         [titles addObject:q->title];
+        [starts addObject:@(q->first / (double)al.rate)];
         if (q->albumArtist ?: q->artist) [artists addObject:q->albumArtist ?: q->artist];
         if (q->year) [years addObject:q->year];
     }
@@ -404,12 +418,12 @@ static NSString *formatOf(AlbumPart *p) {
     return [self albumWith:folder folder:folder title:p->album ?: folder.lastPathComponent
                     artist:artists.count > 1 ? @"Various Artists" : artists.anyObject
                       year:years.count == 1 ? years.anyObject : nil
-                    tracks:titles duration:al.samples / (double)al.rate format:formatOf(p) cover:cover signature:signature];
+                    tracks:titles starts:starts duration:al.samples / (double)al.rate format:formatOf(p) cover:cover signature:signature];
 }
 
 - (nullable LibraryAlbum *)albumWith:(NSString *)path folder:(NSString *)folder title:(NSString *)title artist:(nullable NSString *)artist
-                                year:(nullable NSString *)year tracks:(NSArray *)tracks duration:(double)secs format:(NSString *)format cover:(nullable NSData *)cover signature:(NSString *)signature {
-    NSMutableDictionary *d = [@{ @"path": path, @"folder": folder, @"title": title, @"tracks": tracks, @"duration": @(secs), @"date": _newest, @"format": format, @"signature": signature } mutableCopy];
+                                year:(nullable NSString *)year tracks:(NSArray *)tracks starts:(NSArray<NSNumber *> *)starts duration:(double)secs format:(NSString *)format cover:(nullable NSData *)cover signature:(NSString *)signature {
+    NSMutableDictionary *d = [@{ @"path": path, @"folder": folder, @"title": title, @"tracks": tracks, @"starts": starts, @"duration": @(secs), @"date": _newest, @"format": format, @"signature": signature } mutableCopy];
     NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     d[@"title"] = [title stringByTrimmingCharactersInSet:space];
     d[@"artist"] = [artist stringByTrimmingCharactersInSet:space];

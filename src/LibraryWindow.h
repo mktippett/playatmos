@@ -11,10 +11,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithMusic:(Library *)music movies:(Library *)movies prefs:(nullable NSUserDefaults *)prefs tokenFile:(NSString *)tokenFile;
 @property (readonly) NSWindow *window;
 @property (copy, nullable) void (^onPlay)(NSArray<NSURL *> *, BOOL add, BOOL film);   // add: queue it
+/// Play these from a track of the first one on.
+@property (copy, nullable) void (^onPlayTrack)(NSArray<NSURL *> *, NSUInteger track);
 @property (readonly) PlayerBar *bar;
 @property (nonatomic) BOOL barShown;     // along the bottom
 @property (readonly) BOOL hasFolders;    // in either section
 @property (nonatomic, copy, nullable) NSString *playingPath;    // of the open item; its album is marked
+@property (nonatomic) NSUInteger playingTrack;                  // in it, NSNotFound: none
 /// How much of a film has been watched, 0 to 1; asked when the grid is drawn.
 @property (copy, nullable) double (^watched)(NSString *path);
 - (void)show;            // and look for changes

@@ -6,7 +6,7 @@
 Makes a small library of noise in a temporary folder, changes it step by step, and compares what
 `atmostest library` lists. Exit status 1 if a check fails. Needs ffmpeg.
 """
-import http.server, json, os, shutil, subprocess, sys, tempfile, threading, urllib.parse
+import http.server, json, os, plistlib, shutil, subprocess, sys, tempfile, threading, urllib.parse
 
 exe = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'build/atmostest')
 failed = 0
@@ -36,13 +36,16 @@ def scan(idx, arg='', search='', order=0, kind='library'):
     r = subprocess.run([exe, kind, idx, arg, search, str(order)], capture_output=True, text=True, timeout=60)
     if r.returncode:
         sys.exit(f'atmostest failed ({r.returncode}): {r.stderr[-500:]}')
-    d = dict(known=0, albums=[], roots=[], problems=[], raw=r.stdout)
+    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, raw=r.stdout)
     for line in r.stdout.splitlines():
         kind, _, rest = line.partition(' ')
         if kind == 'known':
             d['known'] = int(rest)
         if kind == 'album':
             d['albums'].append(rest.split(' | '))
+        if kind == 'starts':
+            p, _, times = rest.partition(' | ')
+            d['starts'][p] = [float(x) for x in times.split()]
         if kind == 'root':
             d['roots'].append(rest)
         if kind == 'problem':
@@ -99,6 +102,19 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
 
     thumb = os.listdir(covers)
     picture(f'{one}/Cover.jpg', 'blue')
+    # When tracks start; an index from before that was kept is completed without losing anything.
+    s = scan(idx)
+    want = {f'{one}/One.wv': [0, 1], two: [0, 1, 2]}
+    check('starts of tracks: cue sheet, folder', {p: s['starts'].get(p) for p in want}, want)
+    with open(f'{idx}/index.plist', 'rb') as f:
+        d = plistlib.load(f)
+    for a in d['albums']:
+        a.pop('starts', None)
+    with open(f'{idx}/index.plist', 'wb') as f:
+        plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
+    n = scan(idx)
+    check('starts of tracks: older index', (n['starts'], n['albums'], n['known']), (s['starts'], s['albums'], len(d['albums'])))
+
     s = scan(idx)
     check('new cover replaces the old copy', (len(os.listdir(covers)), os.listdir(covers) != thumb), (1, True))
     os.remove(f'{covers}/{os.listdir(covers)[0]}')
@@ -154,6 +170,9 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
         film(f'{m}/Pier/the.pier.1969.part.{p}.1080p.mkv')
     film(f'{m}/Tin.2011.1080p.BluRay/Tin.2011.1080p.BluRay.mkv')
     film(f'{m}/Tin.2011.1080p.BluRay/Extra.Part1.mkv')
+    film(f'{m}/Extra.Hours.2019.1080p.mkv')   # a film, going by its size and year
+    os.truncate(f'{m}/Extra.Hours.2019.1080p.mkv', 301 << 20)
+    film(f'{m}/Trailer.2019.mkv', 2)
     picture(f'{m}/Tin.2011.1080p.BluRay/Tin.2011.jpg', 'red')
     picture(f'{m}/Tin.2011.1080p.BluRay/12345.png', 'blue')
     film(f'{m}/Nothing (Such Pier) 1969.mkv')
@@ -163,7 +182,7 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
         f.write('no film')
     s = scan(mi, m, order=1, kind='movies')
     check('films: titles, years', [(a[1], a[2]) for a in s['albums']],
-          [('2001 A Moon Voyage', '1968'), ('Bars', '2020'), ('Blue Train 2049', '2017'), ('Nothing (Such Pier)', '1969'), ('The Pier, Part 1', '1969'), ('The Pier, Part 2', '1969'),
+          [('2001 A Moon Voyage', '1968'), ('Bars', '2020'), ('Blue Train 2049', '2017'), ('Extra Hours', '2019'), ('Nothing (Such Pier)', '1969'), ('The Pier, Part 1', '1969'), ('The Pier, Part 2', '1969'),
            ('The Quiet Film', '-'), ('Salt And Fog', '2012'), ('Tin', '2011')])
     check('films: a picture for each', {a[5] for a in s['albums']}, {'cover'})
     check('films: broken file reported', [p.split(':')[0] for p in s['problems']], ['broken.mkv'])
@@ -182,7 +201,7 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
         sizes.add(round(int(r[0]) / int(r[1]), 1))
     check('films: stills are 16:9', sizes, {1.0, 1.8})
     first = sorted(os.listdir(f'{mi}/covers'))
-    check('films: rescan reads nothing again', (scan(mi, kind='movies')['known'], sorted(os.listdir(f'{mi}/covers'))), (9, first))
+    check('films: rescan reads nothing again', (scan(mi, kind='movies')['known'], sorted(os.listdir(f'{mi}/covers'))), (10, first))
     check('films: search', scan(mi, search='2049 blue', order=1, kind='movies')['titles'], ['Blue Train 2049'])
 
     # Posters, from a stand-in for TMDB on this Mac.
@@ -224,12 +243,12 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
         f.write('secret\n')
     Fake.status = 401
     s = scan(mi, kind='movies')
-    check('posters: refused token reported, films stay', (len(s['albums']), s['problems'][-1]), (9, 'TMDB refused the token for posters'))
+    check('posters: refused token reported, films stay', (len(s['albums']), s['problems'][-1]), (10, 'TMDB refused the token for posters'))
     Fake.status = 200
     asked.clear()
     s = scan(mi, order=1, kind='movies')
     check('posters: found, else the still or own poster', [(a[1], a[2], a[5]) for a in s['albums']],
-          [('2001 A Moon Voyage', '1968', 'cover'), ('Bars', '2020', 'cover'), ('Blue Train 2049', '2017', 'cover'), ('Nothing (Such Pier)', '1969', 'cover'), ('The Pier, Part 1', '1969', 'poster'),
+          [('2001 A Moon Voyage', '1968', 'cover'), ('Bars', '2020', 'cover'), ('Blue Train 2049', '2017', 'cover'), ('Extra Hours', '2019', 'cover'), ('Nothing (Such Pier)', '1969', 'cover'), ('The Pier, Part 1', '1969', 'poster'),
            ('The Pier, Part 2', '1969', 'poster'), ('The Quiet Film', '1999', 'poster'), ('Salt And Fog', '2012', 'poster'), ('Tin', '2011', 'cover')])
     check('posters: own one is not looked up', [q for q in asked if 'Tin' in q[0]], [])
     check('posters: token sent to the search only', wrong, [])

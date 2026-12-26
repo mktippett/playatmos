@@ -6,7 +6,7 @@ device has, e.g. 7.1.4 speakers driven directly by an audio interface (no AVR or
 passthrough). No offline conversion: the MKV is remuxed on the fly,
 segment by segment, as playback needs it. It also plays 7.1.4 WAV and WavPack files, albums
 with cue sheets and folders of lossless tracks, and TrueHD Atmos if Dolby's Reference Player
-is installed.
+is installed. A library shows your albums with height channels and your films.
 
 **Status:** early prototype. Developed and tested on one Apple Silicon Mac running
 macOS 26 with a 12-channel 7.1.4 output device.
@@ -44,26 +44,28 @@ the current track's title and number. Untagged files take
 The app also registers with macOS Now Playing, so the keyboard's play/pause key and
 Control Center work while it is in the background.
 
-**View ▸ Library** (⇧⌘L) has two sections, Music and Movies. It opens at launch
-until you close it. The bar along its bottom shows what is playing, with the controls; a click on the bar shows or
-hides the player window. Music from the library plays without that window, and goes on when it is closed; a film
-opens it, and pauses when it is closed.
+**View ▸ Library** (⇧⌘L, or the grid button on the player's card) shows what is in folders you choose, in two
+sections, Music and Movies. Add folders with **Folders ▸ Add Folder…** or by dropping them on the window; folders
+inside them are searched too. New and changed files are looked for whenever the library is opened. While a share
+isn't mounted, what is on it stays listed, grayed out. Nothing is written to your folders: the index and small copies
+of the pictures are in `~/Library/Application Support/PlayAtmos`. The library opens at launch until you close it.
 
-Music shows the albums with height channels (7.1.4 or 5.1.4, WavPack or WAV) in folders
-you choose (**Folders ▸ Add Folder…**, or drop a folder on the window; folders inside are searched too) as a
-grid of covers. Double-click or Return plays an album, with ⌥ it is queued; the buttons over a cover do the
-same. The search field looks in albums, artists, years and track titles. An album is a file with its cue
-sheet, or a folder of tracks; the discs of a set, in folders such as `disc1` and `disc2` side by side, are
-shown as one album and queued one after the other. Other formats aren't listed yet. New and changed albums
-are looked for whenever the library is opened. While a share isn't mounted its albums stay listed, grayed
-out. Nothing is written to your folders: the index and small copies of the covers are in
-`~/Library/Application Support/PlayAtmos`.
+The bar along the bottom of the library shows what is playing, with the current track's time, the controls and the
+volume; a click elsewhere on it shows or hides the player window. Music started from the library plays without that
+window and goes on when it is closed. A film opens it, and pauses when it is closed.
 
-Movies shows the films in its own folders, one per video file, with year, length and "4K" or "Atmos" where that
-applies; all of it can be searched. Title and year come from the file's name, or from the folder's if the file's
-has no year. The picture is the embedded cover or a poster beside the film (named after it, or `poster`, `cover`,
-`folder`, `front`), otherwise a still from the film. A bar shows how far a film was
-watched, and it resumes there. Samples, trailers and extras are left out, going by their names.
+Music lists albums with height channels (7.1.4 or 5.1.4, WavPack or WAV); other formats aren't listed yet. An album is
+a file, with its cue sheet if there is one, or a folder of tracks. The discs of a set, in folders such as `disc1` and
+`disc2` side by side, are shown as one album and play one after the other. The search field looks in albums, artists,
+years and track titles. A click on a cover opens the album's page, with its tracks: double-click one (or Return) to
+start there, Esc goes back. Double-click or Return on a cover plays the album, with ⌥ it is queued; the buttons over a
+cover do the same.
+
+Movies lists films, one per video file, with year, length and "4K" or "Atmos" where that applies; all of it can be
+searched. A double-click plays one. Title and year come from the file's name, or from the folder's if the file's has no
+year. The picture is a poster beside the film (named after it, or `poster`, `cover`, `folder`, `front`) or the embedded
+cover, otherwise a still from the film. A bar shows how far a film was watched, and it resumes there. Samples, trailers
+and extras are left out, going by their names and sizes.
 
 Posters can also come from [The Movie Database](https://www.themoviedb.org) (TMDB). That is off, and nothing is
 looked up online, until you save the "API Read Access Token" of your own TMDB account as
@@ -417,11 +419,12 @@ per-channel RMS:
 - `src/MP4Boxes.[hm]`: MP4 box writer, `hvcC` and `dec3` repairs
 - `src/Packets.h`: small FFmpeg helpers these files share
 - `src/Tracks.[hm]`: cue sheet reader, tracks (cue sheet or chapters) and their grouping into works
-- `src/TrackList.[hm]`: the track list in the window
+- `src/TrackList.[hm]`: the track list, in the player window and on an album's page
 - `src/Library.[hm]`: the library's folders, the scan for albums and their index
 - `src/Films.[hm]`: title, year, format and picture of a film for the library
 - `src/Posters.[hm]`: film posters from TMDB
 - `src/LibraryWindow.[hm]`: the library's window (covers, search, sorting)
+- `src/AlbumPage.[hm]`: the page of one album in the library
 - `src/PlayerBar.[hm]`: the bar along the bottom of the library
 - `src/HLSServer.[hm]`: minimal keep-alive HTTP server on 127.0.0.1
 - `src/Subtitles.[hm]`: subtitle reader/decoder and the overlay view
@@ -432,12 +435,12 @@ per-channel RMS:
   `<name>-window.png`; AVKit's controls come out as blank shapes), `PLAYATMOS_STRESS=<n>` (n random
   seeks/skips/subtitle switches and one reopen, then quit)
 - `tools/atmostest.m`: `info` prints the File ▸ Info report, `tracks` the cue sheet or chapter tracks, `check` is a one-line
-  silent health check, `dump` writes segments to disk, `play` plays through AVPlayer and captures
+  silent health check, `library` and `movies` scan folders into an index and list it, `dump` writes segments to disk, `play` plays through AVPlayer and captures
   per-channel RMS (`CAP_SERIES=1` for a 1 s time series). Pass your device UID as the
   6th argument.
 - `tools/heighttest.py`: checks that every channel of 7.1.4 and 5.1.4 files goes to its own speaker (offline)
 - `tools/librarytest.py`: checks how the library finds albums and films and follows changes (offline)
-- `tools/queuetest.py`: checks the queue, the track list, "last played" and the library window in a scratch copy of the app
+- `tools/queuetest.py`: checks the queue, the track list, "last played", the library window, its player bar and album pages in a scratch copy of the app
   (silent, about half a minute)
 - `tools/subtest.m`: list subtitle tracks, print active cues at given times, optionally
   render the overlay to a PNG

@@ -15,10 +15,16 @@ BOOL isFilmFile(NSString *name) {
 
 static NSRange find(NSString *s, NSString *re) { return [s rangeOfString:re options:NSRegularExpressionSearch | NSCaseInsensitiveSearch]; }
 
+static NSString *parseName(NSString *n, NSString **year);
+
 BOOL isFilmExtra(NSString *name, long long bytes) {
-    NSString *n = name.stringByDeletingPathExtension;
-    if (find(n, @"^(extras?|trailers?|featurettes?)([ ._-]|$)").location != NSNotFound) return YES;
-    return bytes < 300LL << 20 && find(n, @"(^|[^a-z])sample|sample([^a-z]|$)").location != NSNotFound;
+    NSString *n = name.stringByDeletingPathExtension, *year;
+    const BOOL small = bytes < 300LL << 20;
+    if (find(n, @"^(extras?|trailers?|featurettes?)([ ._-]|$)").location != NSNotFound) {
+        parseName(n, &year);
+        return small || !year;   // else a film whose title begins like that: "Extra Hours 2019"
+    }
+    return small && find(n, @"(^|[^a-z])sample|sample([^a-z]|$)").location != NSNotFound;
 }
 
 static NSString *capitals(NSString *t) {
@@ -110,6 +116,7 @@ static int impatient(void *p) { int64_t d = ((Patience *)p)->deadline; return d 
         if (still && !r->_cover) {
             wait.deadline = av_gettime_relative() + 40 * 1000000LL;
             [r findStill:f stream:v];
+            r->_incomplete = !r->_still && (impatient(&wait) || (f->pb && f->pb->error < 0));
         }
     }
     avformat_close_input(&f);

@@ -171,6 +171,7 @@ static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
     NSTimeInterval _playerLeft; // when the player's window last stopped being the key window
     NSButton *_libraryButton;   // beside the list button
     NSTimeInterval _barTime;    // when the bar's clock was last set
+    NSUInteger _startTrack;     // the item being opened starts with this track
     float _volume;              // carried over from item to item
     NSMutableArray *_playerObs; // notification observers tied to the current player
 }
@@ -531,18 +532,23 @@ static NSArray<NSURL *> *askForFiles(NSString *prompt) {
     __weak AppDelegate *ws = self;
     _library.watched = ^double(NSString *path) {
         AppDelegate *s = ws;
-        NSDictionary *e = s ? [s->_prefs dictionaryForKey:kPositionsKey][path] : nil;
+        NSDictionary *e = s ? [s->_prefs dictionaryForKey:kPositionsKey][[NSURL fileURLWithPath:path].path] : nil;   // as savePosition writes it
         double d = [e[@"duration"] doubleValue];
         return d > 0 ? [e[@"t"] doubleValue] / d : 0;
     };
-    _library.onPlay = ^(NSArray<NSURL *> *u, BOOL add, BOOL film) { add ? [ws queueURLs:u] : [ws playURLs:u inPlayer:film]; };
+    _library.onPlay = ^(NSArray<NSURL *> *u, BOOL add, BOOL film) {
+        if (add) { [ws queueURLs:u]; return; }
+        if (u.count > 1) [ws dropWaiting:u];
+        [ws playURLs:u inPlayer:film];
+    };
+    _library.onPlayTrack = ^(NSArray<NSURL *> *u, NSUInteger k) { [ws playAlbum:u fromTrack:k]; };
     PlayerBar *bar = _library.bar;
     bar.onPlayPause = ^{ [ws togglePlay:nil]; };
     bar.onPrevious = ^{ [ws previousTrack:nil]; };
     bar.onNext = ^{ [ws nextTrack:nil]; };
     bar.onOpen = ^{ [ws togglePlayer]; };
     bar.onSeek = ^(double t) { AppDelegate *s = ws; [s seekTo:t + [s shownTrack].start]; };
-    bar.onVolume = ^(float v) { AppDelegate *s = ws; if (s) s->_player.volume = v; };
+    bar.onVolume = ^(float v) { AppDelegate *s = ws; if (s) s->_volume = s->_player.volume = v; };   // also while nothing is open yet
     // Closing the last window quits, and the library is there again next time; but music goes on, in the player.
     [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:_library.window queue:nil
                                                 usingBlock:^(NSNotification *n) {
@@ -580,6 +586,7 @@ static NSArray<NSURL *> *askForFiles(NSString *prompt) {
 - (void)updateBar {
     if (!_library) return;
     _library.barShown = [self openItem] != nil;
+    _library.playingTrack = _tracks.count ? _trackIndex : 0;
     if (!_library.barShown) return;
     BOOL ready = _seg && !_opening;
     NSString *work = [self shownTrack] ? _works[_trackIndex] : nil;
@@ -640,6 +647,27 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
     [_items insertObjects:queueItems(urls) atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange((NSUInteger)(_cur + 1), urls.count)]];
     [self openItem:_cur + 1];
 }
+// Other discs of the set may be waiting from before, right after the open item: they would play twice.
+- (void)dropWaiting:(NSArray<NSURL *> *)urls {
+    NSArray *paths = [urls valueForKey:@"path"];
+    NSUInteger k = (NSUInteger)(_cur + 1);
+    while (k < _items.count && [paths containsObject:_items[k].url.path]) [_items removeObjectAtIndex:k];
+}
+// The discs after the first follow, as when the whole set is played.
+- (void)playAlbum:(NSArray<NSURL *> *)urls fromTrack:(NSUInteger)k {
+    [self dropWaiting:urls];
+    if (_player && !_opening && _player.currentItem.status != AVPlayerItemStatusFailed && samePath([self openItem].url.path, urls[0].path) && (k < _tracks.count || !k)) {
+        NSArray *rest = queueItems([urls subarrayWithRange:NSMakeRange(1, urls.count - 1)]);
+        [_items insertObjects:rest atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange((NSUInteger)(_cur + 1), rest.count)]];
+        [self updateCommands];
+        _startTrack = k;   // if it isn't ready yet, waitForReady goes there
+        [self seekTo:k < _tracks.count ? _tracks[k].start : 0];
+        [self resume];
+        return;
+    }
+    [self playURLs:urls inPlayer:NO];
+    _startTrack = k;
+}
 - (void)queueURLs:(NSArray<NSURL *> *)urls {
     urls = playable(urls);
     if (!urls.count) return;
@@ -666,6 +694,7 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
 - (void)openNext { if ([self upcoming]) [self openItem:_cur + 1]; }
 - (void)openItem:(NSInteger)k {
     _restored = _playerClosed = NO;
+    _startTrack = 0;
     _cur = k;
     QueueItem *it = _items[(NSUInteger)k];
     it.problem = nil;
@@ -1219,7 +1248,7 @@ static NSString *mediaInfoPath(void) {
     //   PLAYATMOS_STRESS=<n>      n steps 0.7 s apart (random seeks, skips, subtitle-track
     //                             switches, one reopen halfway), then quit: for sanitizer runs
     const char *seek = getenv("PLAYATMOS_SEEK"), *snap = getenv("PLAYATMOS_SNAPSHOT");
-    double resume = seek || getenv("PLAYATMOS_TRACK") ? 0 : _restored ? [self lastPosition] : [self savedPosition];
+    double resume = seek || _startTrack || getenv("PLAYATMOS_TRACK") ? 0 : _restored ? [self lastPosition] : [self savedPosition];
     if (resume > 0) {
         [self seekTo:resume];
         _win.subtitle = [NSString stringWithFormat:@"%@ at %@ — %@", _restored ? @"Paused" : @"Resumed", trackClock(resume), _win.subtitle];
@@ -1227,6 +1256,7 @@ static NSString *mediaInfoPath(void) {
     }
     if (_skipped.count) _win.subtitle = [NSString stringWithFormat:@"Skipped %@ — %@", [_skipped componentsJoinedByString:@"; "], _win.subtitle];
     if (seek) [_player seekToTime:CMTimeMakeWithSeconds(atof(seek), 600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+    if (_startTrack) [self goToTrack:_startTrack];
     if (getenv("PLAYATMOS_TRACK")) [self goToTrack:(NSUInteger)MAX(1, atoi(getenv("PLAYATMOS_TRACK"))) - 1];
     if (snap) {
         NSString *path = @(snap);

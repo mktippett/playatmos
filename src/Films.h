@@ -7,7 +7,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 BOOL isFilmFile(NSString *name);
-/// Samples, trailers and extras beside a film, by name (and size: samples are small).
+/// Samples, trailers and extras beside a film, by name (and size: samples are small, and a large file with a year is a film).
 BOOL isFilmExtra(NSString *name, long long bytes);
 /// "Blue.Train.2000.BluRay.1080p.DTS-X.mkv" -> "Blue Train", 2000.  alone: the only film in its folder,
 /// whose name is then used if the file's has no year.
@@ -22,6 +22,8 @@ NSString *_Nullable posterFor(NSString *film, NSArray<NSString *> *images);
 @property (readonly, nullable) NSData *cover;
 /// nil if the file can't be read, or has no video.  still: also look for a frame.
 + (nullable instancetype)filmWithPath:(NSString *)path still:(BOOL)still;
+/// Reading took too long or failed on the way, so a picture may be missing: try again another time.
+@property (readonly) BOOL incomplete;
 /// 16:9, without black bars.
 @property (readonly, nullable) CGImageRef still;
 @end
