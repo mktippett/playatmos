@@ -281,10 +281,9 @@ static NSString *normName(NSString *s) {
 - (NSArray<SubtitleCue *> *)cuesAt:(double)t {
     NSMutableArray *active = [NSMutableArray array];
     [_lock lock];
-    if (t < _play - 1 || t > _play + 3) {          // a seek: drop stale cues, abort any blocking read
-        if (_sel && _sel.stream >= 0) [_cues removeAllObjects];   // sidecar files are loaded whole; keep them
-        atomic_store(&_interrupt, true);
-    }
+    // A seek: abort any blocking read.  The cues stay: after a short jump forward the reader just
+    // reads on, so what it has read ahead is still needed; when it seeks, it drops them itself.
+    if (t < _play - 1 || t > _play + 3) atomic_store(&_interrupt, true);
     _play = t;
     // Until the reader has passed the playhead, a later "clear" may still be unread.
     BOOL caughtUp = _readerEOF || _readPos >= t || (_sel && _sel.stream < 0);
