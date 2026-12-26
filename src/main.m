@@ -1184,7 +1184,7 @@ static NSString *mediaInfoPath(void) {
 }
 
 // Poll item status (simple; avoids KVO boilerplate), then report what AVPlayer
-// recognised and fit the window to the video's aspect ratio.
+// recognized and fit the window to the video's aspect ratio.
 - (void)waitForReady:(AVPlayerItem *)it {
     if (it != _player.currentItem) return;
     if (it.status == AVPlayerItemStatusUnknown) {
@@ -1200,7 +1200,7 @@ static NSString *mediaInfoPath(void) {
             for (size_t i = 0; fl && i < n / sizeof *fl; i++) if (fl[i].mASBD.mFormatID == 'ec+3') joc = YES;
         }
     _win.subtitle = [NSString stringWithFormat:@"%@%@", _seg.audioSummary,
-                     _seg.atmosPassthrough ? (joc ? @" — Atmos recognised by AVPlayer" : @" — WARNING: AVPlayer did not report Atmos") : @""];
+                     _seg.atmosPassthrough ? (joc ? @" — Atmos recognized by AVPlayer" : @" — WARNING: AVPlayer did not report Atmos") : @""];
     os_log(OS_LOG_DEFAULT, "PlayAtmos: ready: %{public}s", _win.subtitle.UTF8String);
     _playerStatus = !_seg.atmosPassthrough ? @"ready"
                   : joc ? @"ready, Atmos (E-AC-3 JOC) recognized" : @"ready, but did NOT report Atmos";

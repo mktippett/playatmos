@@ -1,0 +1,201 @@
+# How PlayAtmos works
+
+Design, findings and test results. Back to the [README](../README.md); source files and test tools
+are in [development.md](development.md).
+
+## Why AVPlayer and a local HLS server
+
+Findings from probing macOS 26.7 (`probe/` has the throwaway programs):
+
+| Path | Result on E-AC-3 JOC |
+|---|---|
+| AudioToolbox `AudioConverter`/codec `ec-3` | 5.1 bed only. The decoder offers at most 8 ch LPCM. No `ec+3` (JOC) decoder is registered. |
+| `AVAssetReader` → 7.1.4 LPCM | 5.1 bed only (heights silent). |
+| `AVSampleBufferAudioRenderer` | 5.1 bed only. Rejects `ec+3` format descriptions (`fmt?`). |
+| **`AVPlayer`** (MP4 or HLS) | **Objects rendered.** Control: the same audio re-encoded as plain 5.1 E-AC-3 leaves Lrs/Rrs and all four tops silent. |
+
+So only AVPlayer reaches Apple's Atmos renderer, and AVPlayer can't open MKV. The
+player therefore presents the MKV to AVPlayer as an HLS VOD stream of
+fragmented-MP4 segments, served from `127.0.0.1`:
+
+```
+MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HLSServer (localhost HTTP)
+                                                                     │
+                     7.1.4 device ◀─ Apple Atmos renderer ◀─ AVPlayer ┘
+```
+
+## Details
+
+- **Segment boundaries** come from the MKV Cues (keyframe index), grouped into
+  segments of about 6 s, so `#EXTINF` durations are exact and a seek goes straight to its segment (playback starts in ≈0.3 s).
+  For each request the segmenter seeks, collects that segment's packets, and writes
+  `moof`+`mdat` itself (≈5 ms per segment). The init segment (`moov`) comes from
+  libavformat's mp4 muxer, which builds `avcC`/`hvcC`/`dec3`. MKVs without Cues get a fixed 6 s
+  grid with approximate `#EXTINF`.
+- **Still pictures and short videos in MKV.** Seeks normally go by the video track. Past its last
+  indexed keyframe (or with only one, as when a cover is stored as video), FFmpeg's seek can
+  report success but land near the end of the file, so PlayAtmos seeks by the audio track there.
+- **dec3 JOC fix.** For E-AC-3 with a 7.1 bed (dependent substream), libavformat
+  omits the JOC extension from `dec3`. ffmpeg's own `-c copy` to MP4 has the same
+  problem. AVPlayer then plays the bed only, and height objects fold into the fronts.
+  PlayAtmos appends the extension. The complexity index (object count) is not exposed by
+  libavformat, so it is set to 16 (heuristic; verified to work).
+- **hev1 fix.** HEVC with in-band parameter sets (`hev1`) gets a full `hvcC`,
+  because AVFoundation needs one.
+- **Missing audio** (starting after the video, as in some web releases; gaps; ending before the
+  video): AVPlayer won't start until every track has data and would skip the opening, and it
+  stops where one track ends. So missing audio is filled: with silent frames in the source's
+  format (E-AC-3, AC-3, AAC) when it is passed through, with digital silence when it is
+  decoded. Inside the audio only being off by 100 ms or more counts as a gap, since some files'
+  timestamps wander over unbroken sound. Files are also analyzed for up to 30 s at open, so
+  late-starting Atmos tracks are still recognized.
+- **MPEG-TS:** H.264/HEVC packets with start codes and AAC with ADTS headers are converted to
+  what MP4 needs.
+- **Audio track choice:** E-AC-3 JOC always wins. Otherwise lossless (TrueHD, DTS-HD MA,
+  FLAC, PCM) > E-AC-3 > AC-3 > AAC.
+- **Non-Apple codecs** (TrueHD, DTS, FLAC, PCM, Opus …) are decoded by libavcodec and
+  re-encoded per segment to ALAC (bit-exact up to 5.1, sample-accurate across segment boundaries).
+  These are bed-only, at most 5.1: ALAC's 8-channel layout is "7.1 wide" (front Lc/Rc), so true 7.1
+  can't be carried, and FLAC in HLS played silent in testing. For 7.1 sources the front channels and
+  LFE stay bit-exact; side and rear surrounds (and a 6.1 back center) fold into the 5.1 surrounds at
+  −3 dB each.
+- **TrueHD timestamps:** in Matroska, TrueHD frames are laced (about 20 access
+  units per block, only the first timestamped), so access units are counted and their
+  positions fitted to all lace timestamps of the segment; rounding each ms timestamp on
+  its own would put some segments one access unit (40 samples) off.
+- **Files with height channels** (WAV or WavPack: 7.1.4, such as those made by `tools/atmos2wav.sh` and
+  `tools/adm2wv.py`, or 5.1.4) go to AVPlayer as 12-channel 24-bit PCM, channel for channel, since ALAC
+  can't carry the heights. The surrounds of 5.1.4 play at the sides; the backs are silent. 12- and
+  10-channel files without channel labels are taken to be in film order (L R C LFE Ls Rs, then the backs
+  if there are any, then the front and rear tops), as Dolby's tools and 2L write them. A file that is
+  labeled wrongly plays wrongly. Other height layouts (e.g. 7.1.2) lose their heights.
+- **Seeking in WavPack:** FFmpeg has no index for `.wv` files and reads everything before the
+  target (7–21 s in a whole album on a network share). PlayAtmos finds the block by bisection on
+  the block headers, which hold sample positions, and adds it to FFmpeg's index: about 0.3 s.
+- **Folder albums** are one HLS stream: a segment that spans a track boundary is filled from
+  both files, by sample position, before encoding, so AVPlayer never sees a join.
+
+## TrueHD Atmos via the Dolby Reference Player
+
+Optional. If Dolby's
+[Reference Player](https://professional.dolby.com/product/media-processing-and-delivery/drp---dolby-reference-player)
+(DRP) is installed, its decoder renders TrueHD Atmos to 7.1.4. It is not bundled or required.
+
+**Data path.** PlayAtmos runs DRP's own `gst-launch-1.0` with its Dolby GStreamer plugins as a
+separate process (DRP is x86_64, so under Rosetta), TrueHD in on stdin and PCM out on stdout. AVPlayer
+gets the result as 12-channel 24-bit PCM (`ipcm` with a `chnl` 7.1.4 layout), which it plays
+discretely to a 7.1.4 device. DRP's output order (sides before rears) is reordered to the ISO order
+the `chnl` box declares.
+
+**One continuous decode.** DRP's Atmos presentation only starts at the very beginning of a stream: it
+refuses every later major sync, and splicing the stream's start onto a later point decodes to silence.
+So one DRP process decodes continuously from the start (about 21× real time) into a window of rendered
+audio from ~2 min behind to 40 s ahead of the latest request (≈280 MB).
+
+**After a jump.** Segments the decode hasn't reached yet are served at once as the lossless 7.1 bed in
+the same 12-channel format (heights silent), and AVPlayer's forward buffer is capped at 15 s. So Atmos
+takes over after roughly *jump ÷ 21 + 15 s*. A jump back past the window restarts the decode from the
+start.
+
+**Holes in the stream.** Where one puts the sound 40 ms or more off, silence is inserted to keep the
+rest in sync.
+
+**First use.** The first file opened after installing DRP waits ~15 s once while DRP's plugin registry
+is built.
+
+An open-source route to TrueHD objects would be
+[truehdd](https://forum.doom9.org/archive/index.php/t-186454.html) (decoder → Dolby Atmos Master
+Format) plus [Cavern](https://cavern.sbence.hu/cavern/downloads.php) (renderer).
+
+## Video conversion
+
+Video AVFoundation can't decode (VC-1, MPEG-4 Part 2/XviD, MPEG-2 …) is decoded by
+libavcodec and re-encoded per segment to H.264 with the VideoToolbox hardware encoder
+(about 0.25 bits/pixel/frame: ~12 Mb/s for 1080p24, 2 Mb/s minimum). Segments are cut at
+the display time of the boundary keyframes, so joins are frame-exact even for AVI files
+with B-frames. 1080p VC-1 converts at roughly 4–8× real time; a seek waits for the first
+converted segment (up to ~1.5 s). H.264/HEVC/AV1 are never re-encoded.
+
+## Subtitles
+
+Subtitles are drawn by the app over the video, not passed to AVPlayer, so the audio/video path that
+Atmos depends on is untouched. (AVPlayer-based players usually convert text subtitles to WebVTT
+inside the HLS stream and burn image subtitles into the video; standalone players such as mpv and VLC
+draw their own, as PlayAtmos does.) A second, independent FFmpeg reader reads only the selected
+subtitle stream, from 15 s before to 30 s after the playhead, and re-seeks when you jump.
+
+Text is drawn white with a dark outline, scaled to the picture; images at their encoded position.
+
+A sidecar file belongs to the video if the folder holds only one video, or its name matches the
+video's (ignoring case and punctuation). The language comes from the file or a trailing name part
+(`.Eng.srt`, `.FR.srt`); names like `Movie.en.forced.srt` also supply the forced flag. Each language
+inside an `.idx` is its own track.
+
+## Titles, years and pictures
+
+- **Title and artist** of music come from the tags. Untagged files take "Artist - Title" from the file
+  name, dropping release details such as `(DDP BD 1536 5.1.4)`.
+- **Year:** from the cue sheet (`REM DATE`), the original release date or the date in the tags, or a
+  year in brackets in the folder's name ("Artist - Album (1984)"), in that order. Folder albums whose
+  tracks have different years show none.
+- **Cover art:** an attached picture or image attachment; failing that, the likeliest image in the
+  file's folder, in a subfolder such as `Scans` or `Artwork`, or in the folder above. Back covers,
+  discs and booklets are passed over.
+- **Films in the library:** title and year come from the file's name, or from the folder's if the
+  file's has no year. The picture is a poster beside the film (named after it, or `poster`, `cover`,
+  `folder`, `front`) or the embedded cover, otherwise one from TMDB if that is set up, otherwise a
+  still from the film. Samples, trailers and extras are left out, going by their names and sizes.
+- **Works:** neighboring tracks whose titles share the text before a colon ("Quartet No. 9: I.
+  Allegro") are grouped under that work in the track list.
+
+## What has been verified
+
+Each test played through the real pipeline (`build/atmostest`) to a 12-channel
+[Loopback](https://rogueamoeba.com/loopback/) virtual device configured as 7.1.4,
+at 3% volume. The harness captured the device's pass-through input and measured
+per-channel RMS:
+
+- A 7.1.4 channel-check clip (E-AC-3 JOC, 5.1 bed): every step lands on exactly one of
+  the 12 outputs, with >80 dB separation from the rest: L, C, R, Rs, Rrs, Lrs, Ls,
+  top-rear-L, top-front-L, top-front-R, top-rear-R, LFE.
+- A channel-test MKV with both TrueHD Atmos and E-AC-3 JOC (7.1 bed) tracks: the E-AC-3
+  track is chosen and all 12 channels come out discretely, including the four tops.
+  Without the dec3 fix, the top-front-left signal plays from L.
+- Two streaming-release DD+ Atmos films (5.1 bed): in one, the top channels carry program
+  sound (≈ −61 dB vs −59 dB front bed). In the other, the rears are active but there was no
+  overhead sound in the scenes sampled (the same when played as a plain MP4, so it's the mix).
+- Seeking to arbitrary points (50 min, 75 min …): playback starts in ≈0.3 s, then runs
+  in real time with no stalls over 30 s runs across segment boundaries.
+- Video frames decode at the source rate (H.264 1080p, HEVC incl. `hev1`). A/V offsets are
+  identical in generated segments vs the MKV.
+- TrueHD 5.1 → ALAC: bit-exact vs a direct decode, no boundary discontinuities.
+  Speaker mapping: the converted ALAC, decoded by Apple's decoder, matches FFmpeg's
+  decode of the source channel for channel (per-channel tones, and real DTS-HD MA
+  dialogue landing in C). Test files must be checked against FFmpeg's *decode*: some
+  FFmpeg encoders (DTS, TrueHD) rotate the front channels of what they write.
+  DTS-HD MA 192 kHz: ≈0.33 s per 6 s segment. Laced mkvmerge TrueHD (7.1 Atmos bed):
+  fronts and LFE bit-exact across consecutive segment joins.
+- 5.1 FLAC → ALAC: bit-identical at 48 and 96 kHz (noise) and 192 kHz (the first 18 s of an album);
+  tones land on L R C LFE Ls Rs of a 7.1.4 device, the other channels stay silent.
+- Folder albums (WavPack, FLAC, WAV; stereo, 5.1 and 7.1.4; 48 and 96 kHz): noise cut into 12
+  tracks of awkward lengths, down to one sample, plays back bit-identical to the uncut original,
+  read in order and after cold jumps.
+- 7.1.4 WAV and WavPack: generated segments bit-exact (24-bit) against FFmpeg's decode of the
+  source, 48 and 96 kHz; the channel-check WAV plays all 12 channels discretely.
+- TrueHD Atmos via DRP: 12-channel PCM over HLS plays every channel of the 7.1.4 test
+  tones discretely (~90 dB separation). Segments served by the continuous decode are
+  bit-exact (24-bit) against DRP's own decode of the whole stream, after jumps forward and
+  back; bed stand-ins are bit-exact against FFmpeg's decode, each at its exact position.
+  On a TrueHD Atmos concert all four heights carry program sound, and after a 10-minute
+  jump the bed played for 44 s before Atmos took over, with no stalls.
+- Converted video (VC-1, XviD): every frame compared with a direct decode of the
+  source (48–56 dB PSNR), even timing across segment joins.
+- The app itself opens a file and logs `Atmos recognized by AVPlayer` (AVPlayer reports
+  the `ec+3` format list). The window subtitle shows the same.
+- Subtitles: SubRip cue times match `ffmpeg`'s extraction to the millisecond, including
+  after large forward and backward jumps. A video frame stamped at 10.010 s is on screen
+  at player time 10.013–10.017 s, so cues follow the picture. Sidecar `.srt` (UTF-8,
+  italics stripped) and a PGS sample from FFmpeg's test suite decode and draw correctly.
+  In the app, a forced track is auto-selected and its line appears at the right time.
+- Queue: an E-AC-3 JOC file played as the second item steps through all 12 channels discretely, and
+  a TrueHD Atmos file in second place is served as Atmos from its first segment.
