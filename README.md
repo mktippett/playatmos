@@ -97,11 +97,15 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
   libavformat, so it is set to 16 (heuristic; verified to work).
 - **hev1 fix.** HEVC with in-band parameter sets (`hev1`) gets a full `hvcC`,
   because AVFoundation needs one.
-- **Audio that starts after the video** (seen in some web releases: audio from 9.4 s):
-  AVPlayer won't start until every track has data and would skip the opening, so the gap
-  is filled with silent (E-AC-3/AC-3) frames ending exactly where the real audio begins.
-  The fallback path pads gaps with digital silence. Files are also analysed for up to
-  30 s at open, so late-starting Atmos tracks are still recognised.
+- **Missing audio** (starting after the video, as in some web releases; gaps; ending before the
+  video): AVPlayer won't start until every track has data and would skip the opening, and it
+  stops where one track ends. So missing audio is filled: with silent frames in the source's
+  format (E-AC-3, AC-3, AAC) when it is passed through, with digital silence when it is
+  decoded. Inside the audio only being off by 100 ms or more counts as a gap, since some files'
+  timestamps wander over unbroken sound. Files are also analyzed for up to 30 s at open, so
+  late-starting Atmos tracks are still recognized.
+- **MPEG-TS:** H.264/HEVC packets with start codes and AAC with ADTS headers are converted to
+  what MP4 needs.
 - **Audio track choice:** E-AC-3 JOC always wins. Otherwise lossless (TrueHD, DTS-HD MA,
   FLAC, PCM) > E-AC-3 > AC-3 > AAC.
 - **Non-Apple codecs** (TrueHD, DTS, FLAC, PCM, Opus …) are decoded by libavcodec and
@@ -134,7 +138,8 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
   Segments it hasn't reached yet are served at once as the lossless 7.1 bed in the same
   12-channel format (heights silent), and AVPlayer's forward buffer is capped at 15 s, so
   after a jump ahead Atmos takes over after roughly *jump ÷ 21 + 15 s*. A jump back past
-  the window restarts the decode from the start. DRP's output order (sides before rears)
+  the window restarts the decode from the start. Where the stream has a hole that puts the sound
+  40 ms or more off, silence is inserted to keep the rest in sync. DRP's output order (sides before rears)
   is reordered to the ISO order the `chnl` box declares.
 - **Video AVFoundation can't decode** (VC-1, MPEG-4 Part 2/XviD, MPEG-2 …) is decoded by
   libavcodec and re-encoded per segment to H.264 with the VideoToolbox hardware encoder
@@ -341,6 +346,7 @@ per-channel RMS:
 - Video: H.264, HEVC and AV1 (AV1 needs hardware support) pass through; anything else is
   converted to H.264 (a second-generation encode, not bit-exact). Dolby Vision profile 5
   is not handled specially.
+- If the video starts after the audio, the sound before the first picture is skipped.
 - MKVs without Cues fall back to a fixed 6 s grid with approximate `#EXTINF`.
 
 ## Layout
