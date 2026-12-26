@@ -69,18 +69,29 @@ static NSString *dictTag(const AVFormatContext *f, const char *k) {
     return e && e->value[0] ? tagString(e->value) : nil;
 }
 
-static AlbumPart *probePart(NSString *path) {
+// Everything the player needs is usually in the header; reading into the audio, over a network for each
+// track of an album, is much slower.
+static BOOL headerSays(AVFormatContext *f) {
+    if (f->nb_streams != 1 || (f->ctx_flags & AVFMTCTX_NOHEADER)) return NO;
+    const AVStream *st = f->streams[0];
+    const AVCodecParameters *p = st->codecpar;
+    return p->codec_type == AVMEDIA_TYPE_AUDIO && p->codec_id != AV_CODEC_ID_NONE && p->sample_rate > 0 && p->ch_layout.nb_channels > 0
+        && st->duration != AV_NOPTS_VALUE && st->duration > 0;
+}
+
+AlbumPart *probePart(NSString *path) {
     AVFormatContext *f = NULL;
     if (avformat_open_input(&f, path.fileSystemRepresentation, NULL, NULL) < 0) return nil;
     AlbumPart *p = nil;
-    int a = avformat_find_stream_info(f, NULL) < 0 ? -1 : av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    int a = !headerSays(f) && avformat_find_stream_info(f, NULL) < 0 ? -1 : av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
     if (a >= 0) {
         AVStream *st = f->streams[a];
         p = [AlbumPart new];
         p->path = path;
         p->codec = st->codecpar->codec_id;
         p->rate = st->codecpar->sample_rate;
-        av_channel_layout_copy(&p->layout, &st->codecpar->ch_layout);
+        p->heights = heightLayout(st->codecpar, &p->layout);
+        if (!p->heights) av_channel_layout_copy(&p->layout, &st->codecpar->ch_layout);
         // The length must be known to the sample, or later tracks would be misplaced.
         BOOL exact = p->rate > 0 && av_cmp_q(st->time_base, (AVRational){1, p->rate}) == 0;
         p->count = exact && st->duration != AV_NOPTS_VALUE ? st->duration : 0;
@@ -120,12 +131,31 @@ static AlbumPart *probePart(NSString *path) {
 
     NSMutableArray<AlbumPart *> *parts = [NSMutableArray array];
     NSMutableSet *slots = [NSMutableSet set];
-    for (NSString *n in names) {
-        AlbumPart *p = probePart([folder stringByAppendingPathComponent:n]);
+    // Several at once: on a share most of the time is waiting.
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSUInteger i = 0; i < names.count; i++) [found addObject:NSNull.null];
+    dispatch_semaphore_t slots4 = dispatch_semaphore_create(4);
+    dispatch_group_t group = dispatch_group_create();
+    dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    for (NSUInteger i = 0; i < names.count; i++) {
+        dispatch_semaphore_wait(slots4, DISPATCH_TIME_FOREVER);
+        dispatch_group_async(group, queue, ^{
+            @autoreleasepool {
+                AlbumPart *p = probePart([folder stringByAppendingPathComponent:names[i]]);
+                if (p) @synchronized (found) { found[i] = p; }
+            }
+            dispatch_semaphore_signal(slots4);
+        });
+    }
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    for (NSUInteger i = 0; i < names.count; i++) {
+        NSString *n = names[i];
+        AlbumPart *p = found[i] == NSNull.null ? nil : found[i];
         if (!p) { *message = [NSString stringWithFormat:@"“%@” could not be read.", n]; return nil; }
         if (p->count <= 0) { *message = [NSString stringWithFormat:@"The exact length of “%@” is unknown, so the folder can't be played as an album.", n]; return nil; }
         AlbumPart *f = parts.firstObject;
-        if (f && (p->rate != f->rate || av_channel_layout_compare(&p->layout, &f->layout) != 0)) {
+        // With heights all play as 7.1.4, whatever the order of their channels in the file.
+        if (f && (p->rate != f->rate || p->heights != f->heights || (!p->heights && av_channel_layout_compare(&p->layout, &f->layout) != 0))) {
             char a[64] = "", b[64] = "";
             av_channel_layout_describe(&f->layout, a, sizeof a); av_channel_layout_describe(&p->layout, b, sizeof b);
             *message = [NSString stringWithFormat:@"The tracks have different formats, so they can't be played as one album: “%@” is %s, %.4g kHz, but “%@” is %s, %.4g kHz.",

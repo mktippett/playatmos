@@ -44,6 +44,29 @@ the current track's title and number. Untagged files take
 The app also registers with macOS Now Playing, so the keyboard's play/pause key and
 Control Center work while it is in the background.
 
+**View ▸ Library** (⇧⌘L) has two sections, Music and Movies.
+
+Music shows the albums with height channels (7.1.4 or 5.1.4, WavPack or WAV) in folders
+you choose (**Folders ▸ Add Folder…**, or drop a folder on the window; folders inside are searched too) as a
+grid of covers. Double-click or Return plays an album, with ⌥ it is queued; the buttons over a cover do the
+same. The search field looks in albums, artists, years and track titles. An album is a file with its cue
+sheet, or a folder of tracks; the discs of a set, in folders such as `disc1` and `disc2` side by side, are
+shown as one album and queued one after the other. Other formats aren't listed yet. New and changed albums
+are looked for whenever the library is opened. While a share isn't mounted its albums stay listed, grayed
+out. Nothing is written to your folders: the index and small copies of the covers are in
+`~/Library/Application Support/PlayAtmos`.
+
+Movies shows the films in its own folders, one per video file, with year, length and "4K" or "Atmos" where that
+applies; all of it can be searched. Title and year come from the file's name, or from the folder's if the file's
+has no year. The picture is the embedded cover or a poster beside the film (named after it, or `poster`, `cover`,
+`folder`, `front`), otherwise a still from the film. A bar shows how far a film was
+watched, and it resumes there. Samples, trailers and extras are left out, going by their names.
+
+Posters can also come from [The Movie Database](https://www.themoviedb.org) (TMDB). That is off, and nothing is
+looked up online, until you save the "API Read Access Token" of your own TMDB account as
+`~/Library/Application Support/PlayAtmos/tmdb-token`. Then the title and year of each film without a poster of its
+own are sent to TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.
+
 **File ▸ Open Recent** lists the last 15 files. Films (video files of 10 minutes or more)
 resume where they were left, unless that was in the first minute or the last 5%;
 **Playback ▸ Start from Beginning** goes back to the start. Started without a file, the app shows
@@ -133,11 +156,12 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
   units per block, only the first timestamped), so access units are counted and their
   positions fitted to all lace timestamps of the segment; rounding each ms timestamp on
   its own would put some segments one access unit (40 samples) off.
-- **7.1.4 files** (12-channel WAV or WavPack whose header labels the channels 7.1.4, such as
-  those made by `tools/atmos2wav.sh` and `tools/adm2wv.py`) go to AVPlayer as 12-channel
-  24-bit PCM, channel for channel, since ALAC can't carry the heights. A 12-channel file
-  without speaker labels is still reduced to 5.1 (its order would be a guess), and other
-  height layouts (e.g. 5.1.4) lose their heights.
+- **Files with height channels** (WAV or WavPack: 7.1.4, such as those made by `tools/atmos2wav.sh` and
+  `tools/adm2wv.py`, or 5.1.4) go to AVPlayer as 12-channel 24-bit PCM, channel for channel, since ALAC
+  can't carry the heights. The surrounds of 5.1.4 play at the sides; the backs are silent. 12- and
+  10-channel files without channel labels are taken to be in film order (L R C LFE Ls Rs, then the backs
+  if there are any, then the front and rear tops), as Dolby's tools and 2L write them. A file that is
+  labeled wrongly plays wrongly. Other height layouts (e.g. 7.1.2) lose their heights.
 - **Seeking in WavPack:** FFmpeg has no index for `.wv` files and reads everything before the
   target (7–21 s in a whole album on a network share). PlayAtmos finds the block by bisection on
   the block headers, which hold sample positions, and adds it to FFmpeg's index: about 0.3 s.
@@ -391,6 +415,10 @@ per-channel RMS:
 - `src/Packets.h`: small FFmpeg helpers these files share
 - `src/Tracks.[hm]`: cue sheet reader, tracks (cue sheet or chapters) and their grouping into works
 - `src/TrackList.[hm]`: the track list in the window
+- `src/Library.[hm]`: the library's folders, the scan for albums and their index
+- `src/Films.[hm]`: title, year, format and picture of a film for the library
+- `src/Posters.[hm]`: film posters from TMDB
+- `src/LibraryWindow.[hm]`: the library's window (covers, search, sorting)
 - `src/HLSServer.[hm]`: minimal keep-alive HTTP server on 127.0.0.1
 - `src/Subtitles.[hm]`: subtitle reader/decoder and the overlay view
 - `src/main.m`: AppKit app (AVPlayerView, menus, drag and drop, queue, output device and subtitle menus).
@@ -403,7 +431,9 @@ per-channel RMS:
   silent health check, `dump` writes segments to disk, `play` plays through AVPlayer and captures
   per-channel RMS (`CAP_SERIES=1` for a 1 s time series). Pass your device UID as the
   6th argument.
-- `tools/queuetest.py`: checks the queue, the track list and "last played" in a scratch copy of the app
+- `tools/heighttest.py`: checks that every channel of 7.1.4 and 5.1.4 files goes to its own speaker (offline)
+- `tools/librarytest.py`: checks how the library finds albums and films and follows changes (offline)
+- `tools/queuetest.py`: checks the queue, the track list, "last played" and the library window in a scratch copy of the app
   (silent, about half a minute)
 - `tools/subtest.m`: list subtitle tracks, print active cues at given times, optionally
   render the overlay to a PNG

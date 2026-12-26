@@ -1,0 +1,491 @@
+#import "LibraryWindow.h"
+
+static const CGFloat kMargin = 24, kGap = 22, kMinCover = 160, kMinStill = 230, kMinPoster = 150, kTextHeight = 62;
+static NSString *const kOrderKey = @"libraryOrder", *const kMovieOrderKey = @"moviesOrder", *const kSectionKey = @"librarySection";
+static NSUserInterfaceItemIdentifier const kItemID = @"album";
+
+static NSString *plural(NSUInteger n, NSString *what) { return [NSString stringWithFormat:@"%lu %@%@", (unsigned long)n, what, n == 1 ? @"" : @"s"]; }
+static NSString *lengthText(double s) {
+    long m = lround(s / 60);
+    return m >= 60 ? [NSString stringWithFormat:@"%ld h %ld min", m / 60, m % 60] : [NSString stringWithFormat:@"%ld min", m];
+}
+
+// ---------------------------------------------------------------------------
+// A cover; with the mouse over it, buttons to play and to queue the album.
+@interface CoverView : NSView
+@property (nonatomic, nullable) NSImage *image;
+@property (nonatomic) BOOL selected;
+@property (nonatomic) BOOL film;          // which symbol stands in for a missing picture
+@property (nonatomic) double watched;     // a bar along the bottom, 0: none
+@property (copy) void (^onButton)(BOOL add);
+@end
+@implementation CoverView {
+    NSImageView *_picture;
+    NSView *_shade;
+    NSView *_bar, *_barBack;
+}
+- (instancetype)initWithFrame:(NSRect)r {
+    if (!(self = [super initWithFrame:r])) return nil;
+    self.wantsLayer = YES;
+    self.layer.cornerRadius = 6;
+    self.layer.masksToBounds = YES;
+    self.layer.borderColor = NSColor.controlAccentColor.CGColor;
+    _picture = [[NSImageView alloc] initWithFrame:self.bounds];
+    _picture.imageScaling = NSImageScaleProportionallyUpOrDown;
+    _picture.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    _picture.contentTintColor = [NSColor colorWithWhite:1 alpha:0.3];
+    [_picture unregisterDraggedTypes];   // else it takes folders dropped on the window
+    [self addSubview:_picture];
+    // Views, not bare layers: those end up behind the picture.
+    _barBack = [NSView new]; _bar = [NSView new];
+    for (NSView *b in @[_barBack, _bar]) { b.wantsLayer = YES; b.hidden = YES; [self addSubview:b]; }
+    _barBack.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.6].CGColor;
+    _bar.layer.backgroundColor = NSColor.controlAccentColor.CGColor;
+    _shade = [[NSView alloc] initWithFrame:self.bounds];
+    _shade.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    _shade.wantsLayer = YES;
+    _shade.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.55].CGColor;
+    _shade.hidden = YES;
+    [self addSubview:_shade];
+    NSStackView *row = [NSStackView stackViewWithViews:@[[self button:@"play.fill" size:34 tip:@"Play" action:@selector(play:)],
+                                                         [self button:@"text.badge.plus" size:22 tip:@"Add to Queue" action:@selector(queue:)]]];
+    row.spacing = 26;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [_shade addSubview:row];
+    [row.centerXAnchor constraintEqualToAnchor:_shade.centerXAnchor].active = YES;
+    [row.centerYAnchor constraintEqualToAnchor:_shade.centerYAnchor].active = YES;
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+                                                         owner:self userInfo:nil]];
+    return self;
+}
+- (NSButton *)button:(NSString *)symbol size:(CGFloat)size tip:(NSString *)tip action:(SEL)action {
+    NSImage *im = [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:tip]
+                   imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:size weight:NSFontWeightRegular]];
+    NSButton *b = [NSButton buttonWithImage:im target:self action:action];
+    b.bordered = NO;
+    b.contentTintColor = NSColor.whiteColor;
+    b.toolTip = tip;
+    return b;
+}
+- (void)play:(id)s { if (self.onButton) self.onButton(NO); }
+- (void)queue:(id)s { if (self.onButton) self.onButton(YES); }
+- (void)setWatched:(double)w { _watched = MIN(MAX(w, 0), 1); self.needsLayout = YES; }
+- (void)layout {
+    [super layout];
+    _bar.hidden = _barBack.hidden = _watched <= 0;
+    _barBack.frame = NSMakeRect(0, 0, self.bounds.size.width, 5);
+    _bar.frame = NSMakeRect(0, 0, round(self.bounds.size.width * _watched), 5);
+}
+- (void)mouseEntered:(NSEvent *)e { _shade.hidden = NO; }
+- (void)mouseExited:(NSEvent *)e { _shade.hidden = YES; }
+- (void)setSelected:(BOOL)s { _selected = s; self.layer.borderWidth = s ? 3 : 0; }
+- (void)setImage:(NSImage *)im {
+    _image = im;
+    _shade.hidden = YES;   // the view may now show another album
+    _picture.image = im ?: [[NSImage imageWithSystemSymbolName:_film ? @"film" : @"music.note" accessibilityDescription:@"No cover"]
+                            imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:64 weight:NSFontWeightLight]];
+    _picture.imageScaling = im ? NSImageScaleProportionallyUpOrDown : NSImageScaleNone;
+    self.layer.backgroundColor = im && !_film ? NULL : [NSColor colorWithWhite:0.16 alpha:1].CGColor;
+}
+@end
+
+// ---------------------------------------------------------------------------
+@interface AlbumItem : NSCollectionViewItem
+@property (readonly) CoverView *cover;
+- (void)showAlbum:(LibraryAlbum *)a image:(nullable NSImage *)im playing:(BOOL)playing offline:(BOOL)offline shape:(CGFloat)shape film:(BOOL)film watched:(double)watched;
+@end
+@implementation AlbumItem {
+    NSTextField *_title, *_sub;
+    NSLayoutConstraint *_shape;   // height / width
+}
+- (void)loadView {
+    NSView *v = [NSView new];
+    _cover = [CoverView new];
+    _title = [NSTextField wrappingLabelWithString:@""];
+    _title.selectable = NO;
+    _title.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+    _title.maximumNumberOfLines = 2;
+    _title.cell.truncatesLastVisibleLine = YES;
+    _sub = [NSTextField labelWithString:@""];
+    _sub.font = [NSFont systemFontOfSize:12];
+    _sub.textColor = NSColor.secondaryLabelColor;
+    _sub.lineBreakMode = NSLineBreakByTruncatingTail;
+    for (NSView *s in @[_cover, _title, _sub]) {
+        s.translatesAutoresizingMaskIntoConstraints = NO;
+        [s setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [v addSubview:s];
+        [s.leadingAnchor constraintEqualToAnchor:v.leadingAnchor].active = YES;
+        [s.trailingAnchor constraintEqualToAnchor:v.trailingAnchor].active = YES;
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [_cover.topAnchor constraintEqualToAnchor:v.topAnchor],
+        [_title.topAnchor constraintEqualToAnchor:_cover.bottomAnchor constant:8],
+        [_sub.topAnchor constraintEqualToAnchor:_title.bottomAnchor constant:2],
+    ]];
+    _shape = [_cover.heightAnchor constraintEqualToAnchor:_cover.widthAnchor];
+    _shape.active = YES;
+    self.view = v;
+}
+- (void)showAlbum:(LibraryAlbum *)a image:(NSImage *)im playing:(BOOL)playing offline:(BOOL)offline shape:(CGFloat)shape film:(BOOL)film watched:(double)watched {
+    if (_shape.multiplier != shape) {
+        _shape.active = NO;
+        _shape = [_cover.heightAnchor constraintEqualToAnchor:_cover.widthAnchor multiplier:shape];
+        _shape.active = YES;
+    }
+    _cover.film = film;
+    _cover.watched = watched;
+    _cover.image = im;
+    _title.stringValue = playing ? [@"▶ " stringByAppendingString:a.title] : a.title;
+    _title.textColor = playing ? NSColor.controlAccentColor : NSColor.labelColor;
+    NSMutableArray *sub = [NSMutableArray array];
+    if (a.year) [sub addObject:a.year];       // first: a long artist would push it out
+    if (a.artist) [sub addObject:a.artist];
+    if (film) [sub addObject:lengthText(a.duration)];
+    if (film && a.format) [sub addObject:a.format];
+    _sub.stringValue = [sub componentsJoinedByString:@" · "];
+    self.view.alphaValue = offline ? 0.4 : 1;
+    NSMutableString *tip = [NSMutableString stringWithFormat:@"%@\n%@", a.title, _sub.stringValue];
+    if (film) {
+        if (watched > 0) [tip appendFormat:@"\n%@ left", lengthText(a.duration * (1 - watched))];
+        [tip appendFormat:@"\n%@", a.paths[0].lastPathComponent];
+    } else if (a.tracks.count) [tip appendFormat:@"\n%@ · %@", plural(a.tracks.count, @"track"), lengthText(a.duration)];
+    else [tip appendFormat:@"\n%@", lengthText(a.duration)];
+    if (a.paths.count > 1) [tip appendFormat:@" · %@", plural(a.paths.count, @"disc")];
+    if (a.format && !film) [tip appendFormat:@"\n%@", a.format];
+    if (offline) [tip appendString:@"\nIts folder can't be reached now."];
+    self.view.toolTip = tip;
+}
+- (void)setSelected:(BOOL)s { super.selected = s; _cover.selected = s; }
+@end
+
+// ---------------------------------------------------------------------------
+@interface AlbumGrid : NSCollectionView
+@property (copy) void (^onOpen)(NSIndexPath *, BOOL add);
+@property (copy) NSMenu *(^menuFor)(NSIndexPath *);
+@end
+@implementation AlbumGrid
+- (void)mouseDown:(NSEvent *)e {
+    [super mouseDown:e];   // returns when the button is released
+    NSIndexPath *p = [self indexPathForItemAtPoint:[self convertPoint:e.locationInWindow fromView:nil]];
+    if (e.clickCount == 2 && p) self.onOpen(p, (e.modifierFlags & NSEventModifierFlagOption) != 0);
+}
+- (void)keyDown:(NSEvent *)e {
+    NSString *c = e.charactersIgnoringModifiers;
+    NSIndexPath *p = self.selectionIndexPaths.anyObject;
+    if (p && ([c isEqualToString:@"\r"] || [c isEqualToString:@"\x03"])) self.onOpen(p, (e.modifierFlags & NSEventModifierFlagOption) != 0);
+    else if ([c isEqualToString:@" "]) [NSApp.mainMenu performKeyEquivalent:e];   // Play/Pause, which would not get it otherwise
+    else [super keyDown:e];
+}
+- (NSMenu *)menuForEvent:(NSEvent *)e {
+    NSIndexPath *p = [self indexPathForItemAtPoint:[self convertPoint:e.locationInWindow fromView:nil]];
+    if (!p) return nil;
+    self.selectionIndexPaths = [NSSet setWithObject:p];
+    return self.menuFor(p);
+}
+@end
+
+// Takes folders dropped anywhere on the window.
+@interface LibraryRoot : NSView
+@property (copy) void (^onFolders)(NSArray<NSURL *> *);
+@end
+@implementation LibraryRoot
+static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
+    NSMutableArray *r = [NSMutableArray array];
+    for (NSURL *u in [s.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }])
+        if (u.hasDirectoryPath) [r addObject:u];
+    return r;
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)s { return foldersIn(s).count ? NSDragOperationCopy : NSDragOperationNone; }
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)s { self.onFolders(foldersIn(s)); return YES; }
+@end
+
+// ---------------------------------------------------------------------------
+@interface LibraryWindow () <NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout, NSSearchFieldDelegate, NSMenuDelegate>
+@end
+
+@implementation LibraryWindow {
+    Library *_lib;               // the section shown, one of:
+    Library *_music, *_movies;
+    NSSegmentedControl *_section;
+    NSUserDefaults *_prefs;
+    NSArray<LibraryAlbum *> *_shown;
+    AlbumGrid *_grid;
+    NSScrollView *_scroll;
+    NSSearchField *_search;
+    NSPopUpButton *_order, *_folders;
+    NSTextField *_total, *_empty;
+    NSButton *_emptyButton;
+    NSCache<NSString *, NSImage *> *_images;
+    CGFloat _laidOutWidth;
+}
+
+- (instancetype)initWithMusic:(Library *)music movies:(Library *)movies prefs:(NSUserDefaults *)prefs tokenFile:(NSString *)tokenFile {
+    if (!(self = [super init])) return nil;
+    _music = music; _movies = movies;
+    movies.tokenFile = tokenFile;
+    _lib = [prefs integerForKey:kSectionKey] == 1 ? movies : music;
+    _prefs = prefs;
+    _shown = @[];
+    _images = [NSCache new];
+    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 980, 680)
+                                          styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
+                                            backing:NSBackingStoreBuffered defer:YES];
+    _window.title = @"Library";
+    _window.releasedWhenClosed = NO;
+    _window.contentMinSize = NSMakeSize(700, 320);
+    _window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];   // like the player
+    _window.backgroundColor = [NSColor colorWithWhite:0.1 alpha:1];
+    _window.titlebarAppearsTransparent = YES;
+    [_window center];
+    if (prefs == NSUserDefaults.standardUserDefaults) [_window setFrameAutosaveName:@"Library"];
+
+    LibraryRoot *root = [[LibraryRoot alloc] initWithFrame:_window.contentView.bounds];
+    [root registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    __weak LibraryWindow *ws = self;
+    root.onFolders = ^(NSArray<NSURL *> *u) { [ws addFolders:u]; };
+
+    _section = [NSSegmentedControl segmentedControlWithLabels:@[@"Music", @"Movies"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(sectionChanged:)];
+    _section.selectedSegment = _lib == movies;
+    _search = [NSSearchField new];
+    _search.delegate = self;
+    _order = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    _order.target = self;
+    _order.action = @selector(orderChanged:);
+    _folders = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
+    [_folders addItemWithTitle:@"Folders"];
+    _folders.menu.delegate = self;
+    _total = [NSTextField labelWithString:@""];
+    _total.textColor = NSColor.secondaryLabelColor;
+    _total.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
+    _total.lineBreakMode = NSLineBreakByTruncatingTail;
+    _total.alignment = NSTextAlignmentRight;
+    [_total setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    for (NSView *v in @[_order, _folders]) [v setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    NSCollectionViewFlowLayout *fl = [NSCollectionViewFlowLayout new];
+    fl.minimumInteritemSpacing = kGap;
+    fl.minimumLineSpacing = kGap;
+    fl.sectionInset = NSEdgeInsetsMake(8, kMargin, kMargin, kMargin);
+    _grid = [[AlbumGrid alloc] initWithFrame:root.bounds];
+    _grid.collectionViewLayout = fl;
+    _grid.backgroundColors = @[NSColor.clearColor];
+    _grid.selectable = YES;
+    _grid.dataSource = self;
+    _grid.delegate = self;
+    [_grid registerClass:AlbumItem.class forItemWithIdentifier:kItemID];
+    _grid.onOpen = ^(NSIndexPath *p, BOOL add) { [ws open:p add:add]; };
+    _grid.menuFor = ^(NSIndexPath *p) { return [ws menuForAlbum:p]; };
+    _scroll = [NSScrollView new];
+    _scroll.drawsBackground = NO;
+    _scroll.hasVerticalScroller = YES;
+    _scroll.scrollerStyle = NSScrollerStyleOverlay;   // over the margin, so that the covers keep their width
+    _scroll.documentView = _grid;
+    _scroll.postsFrameChangedNotifications = YES;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resized:) name:NSViewFrameDidChangeNotification object:_scroll];
+
+    _empty = [NSTextField wrappingLabelWithString:@""];
+    _empty.alignment = NSTextAlignmentCenter;
+    _empty.textColor = NSColor.secondaryLabelColor;
+    _empty.font = [NSFont systemFontOfSize:15];
+    _emptyButton = [NSButton buttonWithTitle:@"Add Folder…" target:self action:@selector(addFolder)];
+    NSStackView *empty = [NSStackView stackViewWithViews:@[_empty, _emptyButton]];
+    empty.orientation = NSUserInterfaceLayoutOrientationVertical;
+    empty.spacing = 14;
+
+    for (NSView *v in @[_scroll, _section, _search, _order, _total, _folders, empty]) { v.translatesAutoresizingMaskIntoConstraints = NO; [root addSubview:v]; }
+    [NSLayoutConstraint activateConstraints:@[
+        [_search.topAnchor constraintEqualToAnchor:root.topAnchor constant:10],
+        [_section.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:kMargin],
+        [_section.centerYAnchor constraintEqualToAnchor:_search.centerYAnchor],
+        [_search.leadingAnchor constraintEqualToAnchor:_section.trailingAnchor constant:16],
+        [_search.widthAnchor constraintEqualToConstant:210],
+        [_order.leadingAnchor constraintEqualToAnchor:_search.trailingAnchor constant:12],
+        [_order.centerYAnchor constraintEqualToAnchor:_search.centerYAnchor],
+        [_total.leadingAnchor constraintEqualToAnchor:_order.trailingAnchor constant:12],
+        [_total.trailingAnchor constraintEqualToAnchor:_folders.leadingAnchor constant:-12],
+        [_total.centerYAnchor constraintEqualToAnchor:_search.centerYAnchor],
+        [_folders.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-kMargin],
+        [_folders.centerYAnchor constraintEqualToAnchor:_search.centerYAnchor],
+        [_scroll.topAnchor constraintEqualToAnchor:_search.bottomAnchor constant:12],
+        [_scroll.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [_scroll.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [_scroll.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
+        [empty.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
+        [empty.centerYAnchor constraintEqualToAnchor:root.centerYAnchor],
+        [_empty.widthAnchor constraintLessThanOrEqualToConstant:440],
+    ]];
+    _window.contentView = root;
+    _window.initialFirstResponder = _grid;
+    for (Library *l in @[music, movies]) { __weak Library *wl = l; l.onChange = ^{ LibraryWindow *s = ws; if (s && s->_lib == wl) [s refresh]; }; }
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh) name:NSWindowDidBecomeKeyNotification object:_window];   // how far films were watched
+    [self fillOrder];
+    // The arrows are menu shortcuts (skip 10 s), and menus come first: hand them to the grid here.
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
+        LibraryWindow *s = ws;
+        unichar c = e.charactersIgnoringModifiers.length ? [e.charactersIgnoringModifiers characterAtIndex:0] : 0;
+        BOOL arrow = c >= NSUpArrowFunctionKey && c <= NSRightArrowFunctionKey && !(e.modifierFlags & NSEventModifierFlagCommand);
+        if (!s || !arrow || e.window != s->_window || s->_window.firstResponder != s->_grid) return e;
+        [s->_grid keyDown:e];
+        return nil;
+    }];
+    [self refresh];
+    return self;
+}
+
+- (void)show {
+    [_window makeKeyAndOrderFront:nil];
+    [_lib scan];
+}
+
+- (BOOL)films { return _lib == _movies; }
+/// Height / width of the pictures: posters are upright, stills wide.
+- (CGFloat)shape { return ![self films] ? 1 : _lib.findsPosters ? 1.5 : 9.0 / 16; }
+- (void)fillOrder {
+    NSArray *names = [self films] ? @[@"By Title", @"By Year", @"Newest First"] : @[@"By Artist", @"By Album", @"By Year", @"Newest First"];
+    NSArray *orders = [self films] ? @[@(LibraryByTitle), @(LibraryByYear), @(LibraryNewestFirst)] : @[@(LibraryByArtist), @(LibraryByTitle), @(LibraryByYear), @(LibraryNewestFirst)];
+    [_order removeAllItems];
+    [_order addItemsWithTitles:names];
+    for (NSUInteger i = 0; i < names.count; i++) [_order itemAtIndex:(NSInteger)i].tag = [orders[i] integerValue];
+    if (![_order selectItemWithTag:[_prefs integerForKey:[self films] ? kMovieOrderKey : kOrderKey]]) [_order selectItemAtIndex:0];
+    _search.placeholderString = [self films] ? @"Title, year or Atmos" : @"Album, artist, track or year";
+}
+- (void)sectionChanged:(id)s {
+    _lib = _section.selectedSegment == 1 ? _movies : _music;
+    [_prefs setInteger:_section.selectedSegment forKey:kSectionKey];
+    _search.stringValue = @"";
+    _grid.selectionIndexPaths = [NSSet set];
+    [self fillOrder];
+    [self refresh];
+    [_grid.collectionViewLayout invalidateLayout];
+    [_grid scrollPoint:NSZeroPoint];
+    [_window makeFirstResponder:_grid];
+    [_lib scan];
+}
+- (void)refresh {
+    NSString *sel = [self albumAt:_grid.selectionIndexPaths.anyObject].paths[0];
+    _shown = [_lib albumsMatching:_search.stringValue order:_order.selectedTag];
+    [_grid reloadData];
+    for (NSUInteger i = 0; sel && i < _shown.count; i++)
+        if ([_shown[i].paths[0] isEqualToString:sel]) _grid.selectionIndexPaths = [NSSet setWithObject:[NSIndexPath indexPathForItem:(NSInteger)i inSection:0]];
+
+    NSUInteger tracks = 0; double secs = 0;
+    for (LibraryAlbum *a in _shown) { tracks += MAX(a.tracks.count, 1u); secs += a.duration; }
+    NSMutableArray *t = [NSMutableArray array];
+    if (_shown.count) [t addObjectsFromArray:[self films] ? @[plural(_shown.count, @"film"), lengthText(secs)] : @[plural(_shown.count, @"album"), plural(tracks, @"track"), lengthText(secs)]];
+    if (_lib.scanning) [t addObject:[self films] ? @"looking for films…" : @"looking for albums…"];
+    else if (_lib.problems.count) [t addObject:[NSString stringWithFormat:@"%lu unreadable", (unsigned long)_lib.problems.count]];
+    _total.stringValue = [t componentsJoinedByString:@" · "];
+    _total.toolTip = _lib.problems.count ? [_lib.problems componentsJoinedByString:@"\n"] : nil;
+
+    NSString *e = @"";
+    if (!_lib.roots.count) e = [self films] ? @"Add the folder that holds your films, or drop it here." : @"Add the folder that holds your 7.1.4 and 5.1.4 albums (WavPack or WAV), or drop it here.";
+    else if (!_shown.count && _lib.albums.count) e = [self films] ? @"No film matches." : @"No album matches.";
+    else if (!_shown.count && !_lib.scanning) e = [self allOffline] ? @"The library's folders can't be reached now." : [self films] ? @"No films in the library's folders." : @"No 7.1.4 or 5.1.4 albums in the library's folders.";
+    _empty.stringValue = e;
+    _empty.hidden = !e.length;
+    _emptyButton.hidden = _lib.roots.count > 0;
+}
+- (BOOL)allOffline {
+    for (NSString *r in _lib.roots) if (![_lib isRootOffline:r]) return NO;
+    return YES;
+}
+- (void)setPlayingPath:(NSString *)p {
+    if (p == _playingPath || [p isEqualToString:_playingPath]) return;
+    _playingPath = [p copy];
+    [self refresh];
+}
+
+// --- Actions ---
+- (void)controlTextDidChange:(NSNotification *)n { [self refresh]; [_grid scrollPoint:NSZeroPoint]; }
+- (void)orderChanged:(id)s {
+    [_prefs setInteger:_order.selectedTag forKey:[self films] ? kMovieOrderKey : kOrderKey];
+    [self refresh];
+    [_grid scrollPoint:NSZeroPoint];
+}
+- (void)addFolder {
+    NSOpenPanel *p = [NSOpenPanel openPanel];
+    p.canChooseFiles = NO;
+    p.canChooseDirectories = YES;
+    p.allowsMultipleSelection = YES;
+    p.message = [self films] ? @"Choose folders with films. Folders inside them are searched too; nothing in them is changed." : @"Choose folders with 7.1.4 or 5.1.4 albums (WavPack or WAV). Folders inside them are searched too; nothing in them is changed.";
+    p.prompt = @"Add to Library";
+    if ([p runModal] == NSModalResponseOK) [self addFolders:p.URLs];
+}
+- (void)addFolders:(NSArray<NSURL *> *)urls {
+    BOOL any = NO;
+    for (NSURL *u in urls) any |= [_lib addRoot:u.path];
+    if (!any && urls.count) [_lib scan];   // there already: at least look for what is new in it
+}
+- (void)rescan:(id)s { [_lib scan]; }
+- (void)removeFolder:(NSMenuItem *)s { [_lib removeRoot:s.representedObject]; }
+- (void)showInFinder:(NSMenuItem *)s { [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:s.representedObject]]]; }
+
+- (nullable LibraryAlbum *)albumAt:(nullable NSIndexPath *)p { return p && p.item < (NSInteger)_shown.count ? _shown[(NSUInteger)p.item] : nil; }
+- (void)open:(NSIndexPath *)p add:(BOOL)add { [self openAlbum:[self albumAt:p] add:add]; }
+- (void)openAlbum:(nullable LibraryAlbum *)a add:(BOOL)add {
+    NSMutableArray *u = [NSMutableArray array];
+    for (NSString *p in a.paths) [u addObject:[NSURL fileURLWithPath:p]];
+    if (u.count && self.onPlay) self.onPlay(u, add);
+}
+- (void)playItem:(NSMenuItem *)s { [self openAlbum:s.representedObject add:NO]; }
+- (void)queueItem:(NSMenuItem *)s { [self openAlbum:s.representedObject add:YES]; }
+
+static NSMenuItem *entry(NSMenu *m, NSString *title, id target, SEL action, id object) {
+    NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
+    it.target = target;
+    it.representedObject = object;
+    [m addItem:it];
+    return it;
+}
+- (NSMenu *)menuForAlbum:(NSIndexPath *)p {
+    LibraryAlbum *a = [self albumAt:p];
+    NSMenu *m = [NSMenu new];
+    entry(m, @"Play", self, @selector(playItem:), a);
+    entry(m, @"Add to Queue", self, @selector(queueItem:), a);
+    [m addItem:[NSMenuItem separatorItem]];
+    entry(m, @"Show in Finder", self, @selector(showInFinder:), a.paths.count > 1 ? a.folder : a.paths[0]);
+    return m;
+}
+// The Folders button.
+- (void)menuNeedsUpdate:(NSMenu *)m {
+    while (m.numberOfItems > 1) [m removeItemAtIndex:1];   // the first is the button's title
+    entry(m, @"Add Folder…", self, @selector(addFolder), nil);
+    entry(m, @"Look for Changes", self, _lib.roots.count ? @selector(rescan:) : NULL, nil);
+    if (_lib.roots.count) [m addItem:[NSMenuItem separatorItem]];
+    for (NSString *r in _lib.roots) {
+        NSMenuItem *it = entry(m, [_lib isRootOffline:r] ? [r stringByAppendingString:@"  (can't be reached)"] : r, nil, NULL, nil);
+        NSMenu *sub = [NSMenu new];
+        entry(sub, @"Show in Finder", self, @selector(showInFinder:), r);
+        entry(sub, @"Remove from Library", self, @selector(removeFolder:), r).toolTip = @"The files stay where they are";
+        it.submenu = sub;
+    }
+}
+
+// --- Grid ---
+- (NSInteger)collectionView:(NSCollectionView *)v numberOfItemsInSection:(NSInteger)s { return (NSInteger)_shown.count; }
+- (NSCollectionViewItem *)collectionView:(NSCollectionView *)v itemForRepresentedObjectAtIndexPath:(NSIndexPath *)p {
+    AlbumItem *it = [v makeItemWithIdentifier:kItemID forIndexPath:p];
+    LibraryAlbum *a = [self albumAt:p];
+    NSString *file = a.poster ?: a.thumb;
+    NSImage *im = file ? [_images objectForKey:file] : nil;
+    if (!im && file && (im = [[NSImage alloc] initWithContentsOfFile:file])) [_images setObject:im forKey:file];
+    [it showAlbum:a image:im playing:_playingPath && [a.paths containsObject:_playingPath] offline:[_lib isOffline:a]
+              shape:[self shape] film:[self films] watched:[self films] && self.watched ? self.watched(a.paths[0]) : 0];
+    __weak LibraryWindow *ws = self;
+    it.cover.onButton = ^(BOOL add) { [ws openAlbum:a add:add]; };
+    return it;
+}
+// As many columns as fit; the covers grow to fill the width.
+- (NSSize)collectionView:(NSCollectionView *)v layout:(NSCollectionViewLayout *)l sizeForItemAtIndexPath:(NSIndexPath *)p {
+    CGFloat w = _scroll.contentSize.width - 2 * kMargin;
+    CGFloat n = MAX(1, floor((w + kGap) / (([self shape] > 1 ? kMinPoster : [self films] ? kMinStill : kMinCover) + kGap)));
+    CGFloat side = floor((w - (n - 1) * kGap) / n);
+    return NSMakeSize(side, round(side * [self shape]) + kTextHeight);
+}
+- (void)resized:(NSNotification *)n {
+    if (_scroll.contentSize.width == _laidOutWidth) return;
+    _laidOutWidth = _scroll.contentSize.width;
+    [_grid.collectionViewLayout invalidateLayout];
+}
+@end

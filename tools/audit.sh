@@ -21,8 +21,8 @@ BREW="$(brew --prefix 2>/dev/null || echo /opt/homebrew)"
 FFI=(-isystem "$BREW/include")   # -isystem: no warnings from FFmpeg headers
 FFL=(-L"$BREW/lib" -lavformat -lavcodec -lavutil -lswresample -lswscale -Wl,-rpath,"$BREW/lib")
 CF=(-fobjc-arc -Wall -Wno-four-char-constants -Wno-deprecated-declarations)
-SRC=(src/Segmenter.m src/AudioDecoder.m src/Album.m src/DRPStream.m src/FileInfo.m src/MP4Boxes.m src/HLSServer.m src/Subtitles.m src/Tracks.m src/TrackList.m)
-ALL=(src/main.m "${SRC[@]}" tools/atmostest.m tools/capture.m tools/subtest.m tools/makeicon.m)
+SRC=(src/Segmenter.m src/AudioDecoder.m src/Album.m src/DRPStream.m src/FileInfo.m src/MP4Boxes.m src/HLSServer.m src/Subtitles.m src/Tracks.m src/TrackList.m src/Library.m src/Films.m src/Posters.m)
+ALL=(src/main.m src/LibraryWindow.m "${SRC[@]}" tools/atmostest.m tools/capture.m tools/subtest.m tools/makeicon.m)
 OUT=build/audit
 ASAN_BIN=$OUT/atmostest-asan
 REFS=("7.1.4_Atmos_Channel_Check_for_Academy_1sec_Black_2238fps_H265-15Mbps_DD+JOC-768Kbps.mp4"
@@ -174,7 +174,7 @@ step_tsan() {
     if [ ! -x $app/Contents/MacOS/PlayAtmos ] || [ -n "$(find src Info.plist -newer $app/Contents/MacOS/PlayAtmos)" ]; then
         echo "building $app"
         rm -rf $app; mkdir -p $app/Contents/MacOS
-        clang "${CF[@]}" -O1 -g -fno-omit-frame-pointer -fsanitize=thread src/main.m "${SRC[@]}" "${FFI[@]}" "${FFL[@]}" \
+        clang "${CF[@]}" -O1 -g -fno-omit-frame-pointer -fsanitize=thread src/main.m src/LibraryWindow.m "${SRC[@]}" "${FFI[@]}" "${FFL[@]}" \
             -framework Cocoa -framework AVKit -framework AVFoundation -framework CoreMedia -framework CoreAudio -framework MediaPlayer \
             -o $app/Contents/MacOS/PlayAtmos || exit 1
         cp Info.plist $app/Contents/Info.plist

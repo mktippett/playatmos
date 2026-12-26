@@ -33,6 +33,11 @@ void seekBefore(AVFormatContext *fmt, NSString *path, int stream, int audio, int
 /// Free the result of -decode:... or of an album.
 void freePCM(int32_t *_Nullable *_Nullable pcm, int nch);
 
+/// Does the stream carry height channels that go to AVPlayer as 7.1.4?  If so `*lay` says where each of its
+/// channels plays: 7.1.4 as labeled; 12 channels without labels are taken to be in film order (sides before
+/// backs, as Dolby's tools and 2L write them); the surrounds of 5.1.4 play at the sides, the backs are silent.
+BOOL heightLayout(const AVCodecParameters *p, AVChannelLayout *lay);
+
 /// Decodes one stream to 32-bit planar samples in the layout sent to AVPlayer.
 @interface AudioDecoder : NSObject
 /// `st` must outlive the decoder.  as714: always output 7.1.4 (channels the source lacks are silent).
@@ -41,7 +46,7 @@ void freePCM(int32_t *_Nullable *_Nullable pcm, int nch);
 @property (readonly) int rate;
 /// Output layout: mono, stereo, 5.1 or 7.1.4.
 @property (readonly) const AVChannelLayout *layout NS_RETURNS_INNER_POINTER;
-/// The output is 7.1.4: DRP's, or a source that is already 7.1.4, whose heights ALAC could not carry.
+/// The output is 7.1.4: DRP's, or a source with heights (see heightLayout), which ALAC could not carry.
 @property (readonly) BOOL is714;
 - (BOOL)hasSameOutputAs:(AudioDecoder *)other;
 /// Decode `raw` to exactly the samples [n0, n1) of the source's own timeline (fewer at its end;

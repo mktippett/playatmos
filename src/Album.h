@@ -13,10 +13,14 @@ NS_ASSUME_NONNULL_BEGIN
     int disc, track;
     enum AVCodecID codec;
     int rate;
-    AVChannelLayout layout;
+    AVChannelLayout layout;   // of what plays (heightLayout), else the file's own
+    BOOL heights;             // plays as 7.1.4
     int64_t first, count;     // samples
 }
 @end
+
+/// What the file's header says; nil if it can't be read.
+AlbumPart *_Nullable probePart(NSString *path);
 
 @interface Album : NSObject
 /// Finds the folder's tracks.  Returns nil with `*single` set if it has only one (to be played

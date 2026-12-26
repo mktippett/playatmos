@@ -20,6 +20,9 @@ NSUInteger trackIndexAt(NSArray<MediaTrack *> *tracks, double t);
 /// with a neighbor ("Quartet No. 9: I. Allegro", "Quartet No. 9: II. Andante").
 NSArray<NSString *> *trackWorks(NSArray<MediaTrack *> *tracks);
 
+/// A folder for one disc of a set, by its name: "disc1", "CD 2", "02".
+BOOL isDiscFolder(NSString *folder);
+
 /// The year in a date tag ("1984", "1984-02-17", "19840217", "17/02/1984"), nil if there is none.
 NSString *_Nullable yearIn(NSString *_Nullable date);
 

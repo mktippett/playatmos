@@ -125,6 +125,24 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
     }
 }
 
+BOOL heightLayout(const AVCodecParameters *p, AVChannelLayout *lay) {
+    static const enum AVChannel film[12] = {
+        AV_CHAN_FRONT_LEFT, AV_CHAN_FRONT_RIGHT, AV_CHAN_FRONT_CENTER, AV_CHAN_LOW_FREQUENCY, AV_CHAN_SIDE_LEFT, AV_CHAN_SIDE_RIGHT,
+        AV_CHAN_BACK_LEFT, AV_CHAN_BACK_RIGHT, AV_CHAN_TOP_FRONT_LEFT, AV_CHAN_TOP_FRONT_RIGHT, AV_CHAN_TOP_BACK_LEFT, AV_CHAN_TOP_BACK_RIGHT };
+    const AVChannelLayout l714 = AV_CHANNEL_LAYOUT_7POINT1POINT4_BACK;
+    const uint64_t tops = AV_CH_TOP_FRONT_LEFT | AV_CH_TOP_FRONT_RIGHT | AV_CH_TOP_BACK_LEFT | AV_CH_TOP_BACK_RIGHT;
+    const AVChannelLayout *in = &p->ch_layout;
+    if (av_channel_layout_compare(in, &l714) == 0) return av_channel_layout_copy(lay, &l714) >= 0;
+    const int n = in->nb_channels;
+    const BOOL unlabeled = in->order == AV_CHANNEL_ORDER_UNSPEC;
+    // 5.1.4 may have its surrounds labeled as sides or as backs.
+    const BOOL is514 = in->order == AV_CHANNEL_ORDER_NATIVE && (in->u.mask == (AV_CH_LAYOUT_5POINT1 | tops) || in->u.mask == (AV_CH_LAYOUT_5POINT1_BACK | tops));
+    if (!(unlabeled && (n == 12 || n == 10)) && !is514) return NO;
+    if (av_channel_layout_custom_init(lay, n) < 0) return NO;
+    for (int i = 0; i < n; i++) lay->u.map[i].id = film[n == 10 && i > 5 ? i + 2 : i];
+    return YES;
+}
+
 void freePCM(int32_t **pcm, int nch) {
     for (int c = 0; pcm && c < nch; c++) free(pcm[c]);
     free(pcm);
@@ -139,6 +157,7 @@ static int cmpDouble(const void *a, const void *b) {
     const AVStream *_st;
     AVCodecContext *_dec;
     AVChannelLayout _out;
+    AVChannelLayout _heights;   // of a source with height channels, else empty
     int _phase[16], _nPhase;    // see placeFrames
 }
 
@@ -156,9 +175,9 @@ static int cmpDouble(const void *a, const void *b) {
     // Stereo/mono stay as they are; anything else becomes 5.1 (7.1 rears folded
     // into the side surrounds).  ALAC's 8-channel layout is "7.1 wide" (front
     // Lc/Rc), so true 7.1 cannot be carried.  The DRP path outputs 7.1.4.
-    // So does a source labeled 7.1.4, channel for channel.
+    // So does a source with height channels, channel for channel.
     const AVChannelLayout l714 = AV_CHANNEL_LAYOUT_7POINT1POINT4_BACK;
-    d->_is714 = as714 || av_channel_layout_compare(&p->ch_layout, &l714) == 0;
+    d->_is714 = heightLayout(p, &d->_heights) || as714;
     if (d->_is714) d->_out = l714;
     else if (p->ch_layout.nb_channels <= 2) av_channel_layout_default(&d->_out, p->ch_layout.nb_channels);
     else d->_out = (AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1_BACK;
@@ -168,6 +187,7 @@ static int cmpDouble(const void *a, const void *b) {
 - (void)dealloc {
     if (_dec) avcodec_free_context(&_dec);
     av_channel_layout_uninit(&_out);
+    av_channel_layout_uninit(&_heights);
 }
 
 - (const AVChannelLayout *)layout { return &_out; }
@@ -300,6 +320,7 @@ typedef struct { int32_t *pcm; int n; int64_t t, pos; } Decoded;   // t: stream 
         while (avcodec_receive_frame(_dec, fr) >= 0) {
             const AVChannelLayout *lay = &fr->ch_layout;
             if (lay->order == AV_CHANNEL_ORDER_UNSPEC && lay->nb_channels == _dec->ch_layout.nb_channels) lay = &_dec->ch_layout;
+            if (_heights.nb_channels && lay->nb_channels == _heights.nb_channels) lay = &_heights;
             if (!swr || fr->format != inFmt || fr->sample_rate != inRate || av_channel_layout_compare(lay, &inLay)) {
                 swr_free(&swr);
                 swr_alloc_set_opts2(&swr, &_out, AV_SAMPLE_FMT_S32P, _rate, lay, fr->format, fr->sample_rate, 0, NULL);

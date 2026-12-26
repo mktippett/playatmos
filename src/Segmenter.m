@@ -758,8 +758,10 @@ static const int64_t kTrackGapUs = 15000000;
         return;
     }
     if (_dec.is714) {
-        _audioSummary = [NSString stringWithFormat:@"%s%s%s 7.1.4 → 24-bit PCM, all 12 channels", avcodec_get_name(p->codec_id),
-                         prof ? " " : "", prof ? prof : ""];
+        BOOL labeled = p->ch_layout.order != AV_CHANNEL_ORDER_UNSPEC;
+        _audioSummary = [NSString stringWithFormat:@"%s%s%s %@%@ → 24-bit PCM, all %d channels", avcodec_get_name(p->codec_id),
+                         prof ? " " : "", prof ? prof : "", p->ch_layout.nb_channels == 10 ? @"5.1.4" : @"7.1.4",
+                         labeled ? @"" : @" (no channel labels, film order assumed)", p->ch_layout.nb_channels];
         return;
     }
     _audioSummary = [NSString stringWithFormat:@"%s%s%s %d ch → ALAC %d ch (lossless re-encode)", avcodec_get_name(p->codec_id),

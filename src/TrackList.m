@@ -1,8 +1,15 @@
 #import "TrackList.h"
 
+#import "Tracks.h"
+
 @implementation QueueItem
 - (instancetype)initWithURL:(NSURL *)url {
-    if ((self = [super init])) { _url = url; _name = [url.lastPathComponent copy] ?: @""; }
+    if ((self = [super init])) {
+        _url = url;
+        _name = [url.lastPathComponent copy] ?: @"";
+        // "disc2" alone says little.
+        if (isDiscFolder(url.path)) _name = [NSString stringWithFormat:@"%@ · %@", url.path.stringByDeletingLastPathComponent.lastPathComponent, _name];
+    }
     return self;
 }
 @end

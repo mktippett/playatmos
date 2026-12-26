@@ -96,6 +96,10 @@ static double cueTime(NSString *s) {
 @implementation CueFile
 @end
 
+BOOL isDiscFolder(NSString *folder) {
+    return [folder.lastPathComponent rangeOfString:@"(\\b|_)(disc|disk|cd)[ _.-]*\\d+|^\\d{1,2}$" options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location != NSNotFound;
+}
+
 @implementation CueSheet
 
 + (NSArray<CueFile *> *)parse:(NSString *)text title:(NSString **)title performer:(NSString **)performer year:(NSString **)year {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Checks the queue, the track list, the year and "last played at launch" in the real app.
+"""Checks the queue, the track list, the year, "last played at launch" and the library window in the real app.
 
-  tools/queuetest.py [-v] [--no-tsan] [--main <main.m>]
+  tools/queuetest.py [-v] [--no-tsan] [--only <case>] [--main <main.m>]
 
 Builds a scratch copy of the app whose main.m gets one addition: it performs the actions in
 QUEUETEST at set times and logs the app's state after each. The copy plays short made-up files
@@ -12,7 +12,7 @@ runs with Thread Sanitizer. The project's build and the user's settings are not 
 Not covered: clicks, keys, drag and drop, full screen, and what reaches the speakers.
 Exit status 1 if a check fails. Needs ffmpeg and what build.sh needs.
 """
-import argparse, json, os, re, subprocess, sys, tempfile
+import argparse, json, os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -22,7 +22,7 @@ HOOK = r'''
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([c[@"at"] doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             NSString *k = c[@"do"];
             NSMutableArray *u = [NSMutableArray array];
-            for (id a in c[@"args"]) if ([a isKindOfClass:NSString.class]) [u addObject:[NSURL fileURLWithPath:a]];
+            for (id a in c[@"args"]) if ([a isKindOfClass:NSString.class] && [a length]) [u addObject:[NSURL fileURLWithPath:a]];
             if ([k isEqual:@"play"]) [self playURLs:u];
             if ([k isEqual:@"add"]) [self queueURLs:u];
             if ([k isEqual:@"next"]) [self nextTrack:nil];
@@ -31,6 +31,25 @@ HOOK = r'''
             if ([k isEqual:@"list"]) [self toggleList:nil];
             if ([k isEqual:@"toggle"]) [self togglePlay:nil];
             if ([k isEqual:@"row"]) [self playRow:[self listRows][[c[@"args"][0] unsignedIntegerValue]] andPlay:YES];
+            if ([k isEqual:@"library"]) { [self showLibrary:nil]; for (NSURL *f in u) [[_library valueForKey:@"_lib"] addRoot:f.path]; }
+            if ([k isEqual:@"section"]) { NSSegmentedControl *g = [_library valueForKey:@"_section"]; g.selectedSegment = [c[@"args"][0] integerValue]; [_library performSelector:@selector(sectionChanged:) withObject:nil]; }
+            if ([k isEqual:@"search"]) { ((NSSearchField *)[_library valueForKey:@"_search"]).stringValue = c[@"args"][0]; [_library performSelector:@selector(refresh)]; }
+            if ([k isEqual:@"open"]) { NSMutableArray *a = [NSMutableArray array];
+                for (NSString *p in [(LibraryAlbum *)[[_library valueForKey:@"_shown"] objectAtIndex:[c[@"args"][0] unsignedIntegerValue]] paths]) [a addObject:[NSURL fileURLWithPath:p]];
+                _library.onPlay(a, [c[@"args"][1] boolValue]); }
+            if ([k isEqual:@"closeplayer"]) [_win performClose:nil];
+            if ([k isEqual:@"select"]) { NSCollectionView *g = [_library valueForKey:@"_grid"]; [_library.window makeKeyAndOrderFront:nil]; [_library.window makeFirstResponder:g];
+                g.selectionIndexPaths = [NSSet setWithObject:[NSIndexPath indexPathForItem:[c[@"args"][0] integerValue] inSection:0]]; }
+            if ([k isEqual:@"focus"]) { [_library.window makeKeyAndOrderFront:nil]; [_library.window makeFirstResponder:[_library valueForKey:@"_search"]]; }
+            if ([k isEqual:@"key"]) {   // through the app, as a real key press: menu shortcuts get their chance
+                NSString *ch = c[@"args"][0];
+                BOOL arrow = [ch characterAtIndex:0] >= 0xF700;
+                [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:arrow ? NSEventModifierFlagFunction | NSEventModifierFlagNumericPad : 0 timestamp:0
+                    windowNumber:_library.window.windowNumber context:nil characters:ch charactersIgnoringModifiers:ch isARepeat:NO
+                    keyCode:[ch isEqual:@" "] ? 49 : [ch isEqual:@"\r"] ? 36 : [ch characterAtIndex:0] == NSRightArrowFunctionKey ? 124 : 0]];
+            }
+            if ([k isEqual:@"snap"]) { NSView *v = _library.window.contentView; NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+                [v cacheDisplayInRect:v.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:c[@"args"][0] atomically:YES]; }
             NSMutableString *rows = [NSMutableString string];
             for (ListRow *r in [self listRows]) [rows appendString:@[@"i", @"A", @"W", @"t", @"Q"][(NSUInteger)r.kind]];
             NSMutableArray *names = [NSMutableArray array], *bad = [NSMutableArray array];
@@ -38,7 +57,11 @@ HOOK = r'''
             NSDictionary *s = @{ @"n": c[@"n"], @"items": names, @"bad": bad, @"cur": @(_cur), @"track": _trackIndex == NSNotFound ? @(-1) : @(_trackIndex),
                 @"pos": @([self position]), @"playing": @(_player.rate != 0), @"opening": @(_opening), @"restored": @(_restored), @"rows": rows,
                 @"list": @(!_list.hidden), @"button": @(!_listButton.hidden), @"left": _listButton.title, @"height": @(_win.contentView.frame.size.height),
-                @"hint": @(!_hint.hidden), @"alert": @(_alert != nil), @"awake": @(_activity != nil), @"sub": _win.subtitle, @"year": _cue.year ?: _seg.year ?: @"" };
+                @"hint": @(!_hint.hidden), @"alert": @(_alert != nil), @"awake": @(_activity != nil), @"sub": _win.subtitle, @"window": @(_win.visible), @"library": @(_library.window.visible),
+                @"albums": _library ? [[_library valueForKey:@"_shown"] valueForKey:@"title"] : @[], @"marked": _library.playingPath.lastPathComponent ?: @"",
+                @"query": _library ? [[_library valueForKey:@"_search"] stringValue] : @"", @"total": _library ? [[_library valueForKey:@"_total"] stringValue] : @"",
+                @"selected": @(_library ? [[[_library valueForKey:@"_grid"] selectionIndexPaths].anyObject item] : -1),
+                @"year": _cue.year ?: _seg.year ?: @"" };
             fprintf(stderr, "QT %s\n", [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:s options:0 error:nil] encoding:NSUTF8StringEncoding].UTF8String);
             if ([k isEqual:@"quit"]) [NSApp terminate:nil];
         });
@@ -61,6 +84,7 @@ def build(tmp, main, tsan):
     with open(patched, 'w') as f:
         f.write(src.replace(ANCHOR, HOOK + ANCHOR))
     files = re.search(r'^SRC=\((.*)\)', open(f'{ROOT}/build.sh').read(), re.M)[1].split()
+    files.append('src/LibraryWindow.m')
     brew = sh('brew', '--prefix')
     cmd = ['clang', '-fobjc-arc', '-Wno-deprecated-declarations', '-Wno-four-char-constants', f'-I{ROOT}/src', f'-I{brew}/include', patched,
            *(f'{ROOT}/{f}' for f in files), f'-L{brew}/lib', '-lavformat', '-lavcodec', '-lavutil', '-lswresample', '-lswscale', f'-Wl,-rpath,{brew}/lib']
@@ -85,10 +109,22 @@ def media(tmp):
         make(f'Quartets (1974)/{n}.flac', 8, [f'title={t}', 'album=Quartets', f'track={n}'])
     for n in (1, 2):
         make(f'Songs (2024)/{n}.flac', 5, [f'title=Song {n}', 'album=Songs', f'track={n}', 'date=2024', 'originaldate=1985-06-03'])
+    make714 = lambda rel, tags: sh('ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'anoisesrc=r=48000:d=8:a=0.01,pan=7.1.4|' +
+        '|'.join(f'c{i}=c0' for i in range(12)), *(x for t in tags for x in ('-metadata', t)), '-c:a', 'wavpack', f'{tmp}/{rel}')
+    for d in ('Zoë - One (1990)', 'Abe - Two (1980)', 'Two channels'):
+        os.makedirs(f'{tmp}/lib/{d}')
+    make714('lib/Zoë - One (1990)/One.wv', ['artist=Zoë', 'album=One'])
+    with open(f'{tmp}/lib/Zoë - One (1990)/One.cue', 'w') as f:
+        f.write('PERFORMER "Zoë"\nTITLE "One"\nFILE "One.wv" WAVE\n  TRACK 01 AUDIO\n    TITLE "Été"\n    INDEX 01 00:00:00\n'
+                '  TRACK 02 AUDIO\n    TITLE "Hiver"\n    INDEX 01 00:04:00\n')
+    for n in (1, 2):
+        make714(f'lib/Abe - Two (1980)/{n}.wv', [f'title=Part {n}', 'album=Two', 'artist=Abe', f'track={n}'])
+    make('lib/Two channels/x.wv', 2)
     make('a2.flac', 4)
     make('a10.flac', 4)
     make('gone.flac', 8)
     make('film.mkv', 6, video=True)
+    make('films/Little.Film.2001.1080p.mkv', 6, video=True)
     for name in ('bad.mkv', 'cover.jpg', 'a2.cue'):
         with open(f'{tmp}/{name}', 'w') as f:
             f.write('not media\n')
@@ -110,6 +146,27 @@ def cases(t):
             (11, 'next', [], {'cur': 1, 'opening': True}),
             (13, 'state', [], {'cur': 1, 'playing': True, 'rows': 'iiQii'}),
             (13.2, 'clear', [], {'items': ['Quartets (1974)', 'a2.flac'], 'rows': 'ii'})]],
+        'library': [[
+            (.5, 'library', [f'{t}/lib'], {'library': True}),
+            (4, 'state', [], {'albums': ['Two', 'One'], 'total': '2 albums · 4 tracks · 0 min', 'window': True, 'playing': False}),
+            (4.2, 'search', ['ete ZOE'], {'albums': ['One']}), (4.4, 'search', [''], {'albums': ['Two', 'One']}),
+            (4.6, 'open', [1, False], {'items': ['One.wv'], 'opening': True, 'marked': 'One.wv'}),
+            (5, 'open', [0, True], {'items': ['One.wv', 'Abe - Two (1980)'], 'cur': 0}),
+            (7, 'state', [], {'playing': True, 'rows': 'AttQi'}),
+            (7.2, 'focus', [], {}), (7.4, 'key', [' '], {'playing': True, 'query': ' '}),   # typed, not Play/Pause
+            (7.6, 'search', [''], {}), (7.8, 'select', [0], {'selected': 0}),
+            (8, 'key', ['\uf703'], {'selected': 1, 'pos': lambda p: p < 7}),   # → moves in the grid, no skip
+            (8.2, 'key', [' '], {'playing': False}), (8.4, 'key', [' '], {'playing': True}),
+            (8.6, 'closeplayer', [], {'window': False, 'library': True, 'playing': False}),
+            (9.2, 'select', [0], {}), (9.4, 'key', ['\r'], {'window': True, 'cur': 1, 'marked': 'Abe - Two (1980)'}),
+            (12, 'state', [], {'playing': True, 'rows': 'iAttQi'})], [
+            (2.8, 'section', [1], {'albums': []}), (2.9, 'library', [f'{t}/films'], {}), (5, 'state', [], {'albums': ['Little Film'], 'total': '1 film · 0 min'}),
+            (5.2, 'open', [0, False], {'items': ['Little.Film.2001.1080p.mkv']}), (8, 'state', [], {'playing': True, 'marked': 'Little.Film.2001.1080p.mkv'}),
+            (8.2, 'section', [0], {'albums': ['Two', 'One']}), (8.4, 'section', [1], {'albums': ['Little Film']})], [
+            (3, 'state', [], {'albums': ['Little Film'], 'library': True})]],
+        'library again': [[
+            (.5, 'library', [f'{t}/lib'], {}), (3, 'open', [0, False], {})], [
+            (3, 'state', [], {'library': True, 'window': True, 'albums': ['Two', 'One'], 'restored': True, 'playing': False})]],
         'files that fail, going back': [[
             (.5, 'play', [a2], {}), (2, 'add', [bad, s], {'items': ['a2.flac', 'bad.mkv', 'Songs (2024)']}),
             (8, 'state', [], {'cur': 2, 'bad': ['bad.mkv'], 'alert': False, 'playing': True, 'sub': lambda x: x.startswith('Skipped bad.mkv'), 'year': '1985'}),
@@ -178,6 +235,7 @@ def run_case(tmp, name, launches, exe, suite, verbose):
                 if not (want(got) if callable(want) else got == want):
                     out.append(f'launch {nr}, {at} s, {do}: {k} = {got!r}' + ('' if callable(want) else f', expected {want!r}'))
     subprocess.run(['defaults', 'delete', suite], capture_output=True)
+    shutil.rmtree(os.path.join(tempfile.gettempdir(), suite), ignore_errors=True)   # the library's index
     plist = os.path.expanduser(f'~/Library/Preferences/{suite}.plist')
     if os.path.exists(plist):
         os.remove(plist)
@@ -188,6 +246,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('-v', action='store_true')
     ap.add_argument('--no-tsan', action='store_true')
+    ap.add_argument('--only', default='', help='only the cases whose name contains this')
     ap.add_argument('--main', default=f'{ROOT}/src/main.m')
     o = ap.parse_args()
     failed = 0
@@ -197,7 +256,7 @@ def main():
             jobs = [ex.submit(build, tmp, o.main, not o.no_tsan), ex.submit(media, tmp)]
             for j in jobs:
                 j.result()
-        todo = [(n, c, f'{tmp}/app') for n, c in cases(tmp).items()]
+        todo = [(n, c, f'{tmp}/app') for n, c in cases(tmp).items() if o.only in n]
         if not o.no_tsan:
             n = 'album, list, queue'
             todo.append((n + ' (Thread Sanitizer)', cases(tmp)[n], f'{tmp}/app_tsan'))

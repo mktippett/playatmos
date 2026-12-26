@@ -1,0 +1,53 @@
+// The library: folders the user added, and an index of what is in them: albums with height channels
+// (7.1.4, 5.1.4; WavPack or WAV), or films.  Each kind has a library of its own.  Knows nothing about playing: an album is only paths that main.m opens like any others.
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// An album or a film.
+@interface LibraryAlbum : NSObject
+@property (readonly) NSArray<NSString *> *paths;  // what to open: a file or a folder of tracks; one for each disc
+@property (readonly) NSString *folder;           // where it lies
+@property (readonly) NSString *title;
+@property (readonly, nullable) NSString *artist, *year;
+@property (readonly) NSArray<NSString *> *tracks;   // titles
+@property (readonly) double duration;            // seconds
+@property (readonly, nullable) NSString *format;    // "7.1.4 · 48 kHz"; films: "4K · Atmos"
+@property (readonly) NSDate *date;               // of its newest audio file
+@property (readonly, nullable) NSString *thumb;  // small copy of the cover, on this Mac
+@property (readonly, nullable) NSString *poster; // likewise, a film's poster from TMDB
+@end
+
+typedef NS_ENUM(NSInteger, LibraryOrder) { LibraryByArtist, LibraryByTitle, LibraryByYear, LibraryNewestFirst };
+
+typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
+
+@interface Library : NSObject
+/// `dir` holds the index and the covers' small copies; created when first needed.
+- (instancetype)initWithDirectory:(NSString *)dir kind:(LibraryKind)kind;
+@property (readonly) LibraryKind kind;
+/// Where the TMDB token for film posters is; set before the first scan.
+@property (copy, nullable) NSString *tokenFile;
+@property (readonly) BOOL findsPosters;
+@property (readonly) NSArray<NSString *> *roots;            // the folders added, in the order added
+@property (readonly) NSArray<LibraryAlbum *> *albums;       // by artist, year, title
+@property (readonly) BOOL scanning;
+/// Albums found but not listed because they couldn't be read, with the reason.
+@property (readonly) NSArray<NSString *> *problems;
+/// Called on the main thread after any change of the above.
+@property (copy, nullable) void (^onChange)(void);
+
+/// NO if the folder is in the library already, itself or within another one.
+- (BOOL)addRoot:(NSString *)path;
+- (void)removeRoot:(NSString *)path;
+/// Look for new, changed and removed albums, in the background. Only those are read.
+- (void)scan;
+/// In a folder that couldn't be reached at the last scan (a share that isn't mounted).
+- (BOOL)isOffline:(LibraryAlbum *)album;
+- (BOOL)isRootOffline:(NSString *)root;
+/// Every word of `text` occurs in the title, artist, year or a track title; accents and case don't matter.
+- (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text order:(LibraryOrder)order;
+@end
+
+NS_ASSUME_NONNULL_END

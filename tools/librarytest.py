@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Checks how the library finds albums and follows changes (offline, silent, a few seconds).
+
+  tools/librarytest.py [<atmostest>]        default: build/atmostest
+
+Makes a small library of noise in a temporary folder, changes it step by step, and compares what
+`atmostest library` lists. Exit status 1 if a check fails. Needs ffmpeg.
+"""
+import http.server, json, os, shutil, subprocess, sys, tempfile, threading, urllib.parse
+
+exe = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'build/atmostest')
+failed = 0
+
+
+def ff(*a):
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', *a], check=True)
+
+
+def make(path, layout='7.1.4', secs=1, **tags):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    n = {'7.1.4': 12, '5.1': 6}[layout]
+    ff('-f', 'lavfi', '-i', f'anoisesrc=r=48000:d={secs}:a=0.1,pan={layout}|' + '|'.join(f'c{i}=c0' for i in range(n)),
+       *(x for k, v in tags.items() for x in ('-metadata', f'{k}={v}')), '-c:a', 'wavpack' if path.endswith('.wv') else 'pcm_s24le', path)
+
+
+def picture(path, color):
+    ff('-f', 'lavfi', '-i', f'color={color}:s=900x900', '-frames:v', '1', path)
+
+
+def film(path, secs=20, src='testsrc2=s=640x360:r=24', *more):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ff('-f', 'lavfi', '-i', f'{src}:d={secs}', '-f', 'lavfi', '-i', f'sine=300:r=48000:d={secs}', *more, '-c:v', 'libx264', '-g', '24', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', path)
+
+
+def scan(idx, arg='', search='', order=0, kind='library'):
+    r = subprocess.run([exe, kind, idx, arg, search, str(order)], capture_output=True, text=True, timeout=60)
+    if r.returncode:
+        sys.exit(f'atmostest failed ({r.returncode}): {r.stderr[-500:]}')
+    d = dict(known=0, albums=[], roots=[], problems=[], raw=r.stdout)
+    for line in r.stdout.splitlines():
+        kind, _, rest = line.partition(' ')
+        if kind == 'known':
+            d['known'] = int(rest)
+        if kind == 'album':
+            d['albums'].append(rest.split(' | '))
+        if kind == 'root':
+            d['roots'].append(rest)
+        if kind == 'problem':
+            d['problems'].append(rest)
+    d['titles'] = [a[1] for a in d['albums']]
+    return d
+
+
+def check(what, got, want):
+    global failed
+    ok = got == want
+    failed += not ok
+    print(('ok    ' if ok else 'FAIL  ') + what + ('' if ok else f'\n        got  {got!r}\n        want {want!r}'))
+
+
+with tempfile.TemporaryDirectory(prefix='librarytest') as t:
+    t = os.path.realpath(t)
+    lib, idx, covers = f'{t}/lib', f'{t}/idx', f'{t}/idx/covers'
+    one, two = f'{lib}/a/Zoë - One (1990)', f'{lib}/The Abe - Two (1980)'
+    make(f'{one}/One.wv', secs=2, artist='wrong', album='wrong')
+    with open(f'{one}/One.cue', 'w') as f:
+        f.write('REM DATE 1991\nPERFORMER "Zoë"\nTITLE "One"\nFILE "One.wv" WAVE\n  TRACK 01 AUDIO\n    TITLE "Été"\n    INDEX 01 00:00:00\n'
+                '  TRACK 02 AUDIO\n    TITLE "Hiver"\n    INDEX 01 00:01:00\n')
+    picture(f'{one}/Cover.jpg', 'red')
+    for n in (1, 2, 3):
+        make(f'{two}/{n}.wv', artist='The Abe', album='Two', title=f'Part {n}', track=n)
+    make(f'{lib}/c/Plain.wv')
+    make(f'{lib}/five/x.wv', layout='5.1', album='Five')
+    make(f'{lib}/pair/A.wv', album='Pair A', artist='M')      # two albums in one folder
+    make(f'{lib}/pair/B.wv', album='Pair B', artist='M')
+    for x in 'AB':
+        with open(f'{lib}/pair/{x}.cue', 'w') as f:
+            f.write(f'TITLE "Pair {x}"\nPERFORMER "M"\nFILE "{x}.wv" WAVE\n  TRACK 01 AUDIO\n    TITLE "T"\n    INDEX 01 00:00:00\n')
+    os.makedirs(f'{lib}/bad')
+    with open(f'{lib}/bad/bad.wv', 'w') as f:
+        f.write('not a WavPack file')
+    os.symlink(lib, f'{lib}/loop')
+    old = 1.6e9
+    for i, p in enumerate((f'{two}/1.wv', f'{two}/2.wv', f'{two}/3.wv', f'{one}/One.wv')):
+        os.utime(p, (old + i, old + i))
+
+    everything = ['Plain', 'Two', 'Pair A', 'Pair B', 'One']      # by artist, without one first, "The" ignored
+    s = scan(idx, lib)
+    check('finds the 7.1.4 albums only', s['titles'], everything)
+    check('cue sheet before tags, cover, lengths', [a[:6] for a in s['albums'] if a[1] in ('One', 'Two')],
+          [['The Abe', 'Two', '1980', '3', '3.0', '-'], ['Zoë', 'One', '1991', '2', '2.0', 'cover']])
+    check('unreadable file reported', [p.split(':')[0] for p in s['problems']], ['bad.wv'])
+    check('order: album', scan(idx, order=1)['titles'], ['One', 'Pair A', 'Pair B', 'Plain', 'Two'])
+    check('order: year, unknown last', scan(idx, order=2)['titles'][:2], ['Two', 'One'])
+    check('order: newest first', scan(idx, order=3)['titles'][-2:], ['One', 'Two'])
+    check('search: track and artist, no accents', scan(idx, search='ete zoe')['titles'], ['One'])
+    check('index remembered', scan(idx)['known'], 5)
+    check('folder within a folder', 'already there' in scan(idx, f'{lib}/a')['raw'], True)
+
+    thumb = os.listdir(covers)
+    picture(f'{one}/Cover.jpg', 'blue')
+    s = scan(idx)
+    check('new cover replaces the old copy', (len(os.listdir(covers)), os.listdir(covers) != thumb), (1, True))
+    os.remove(f'{covers}/{os.listdir(covers)[0]}')
+    scan(idx)
+    check('lost copy made again', len(os.listdir(covers)), 1)
+
+    shutil.move(f'{lib}/c', f'{t}/c')
+    check('removed album goes', scan(idx)['titles'], everything[1:])
+    os.chmod(f'{lib}/a', 0)
+    s = scan(idx)
+    os.chmod(f'{lib}/a', 0o755)
+    check('unreadable folder: its album stays', s['titles'], everything[1:])
+    os.rename(lib, f'{t}/away')
+    s = scan(idx)
+    check('share gone: albums stay, marked', (s['titles'], all(a[8].endswith(' offline') for a in s['albums'])), (everything[1:], True))
+    os.mkdir(lib)
+    check('empty mount point: albums stay', scan(idx)['titles'], everything[1:])
+    os.rmdir(lib)
+    os.rename(f'{t}/away', lib)
+    s = scan(idx)
+    check('share back', (s['titles'], s['roots']), (everything[1:], [lib]))
+    check('larger folder replaces the one in it', scan(idx, t)['roots'], [t])
+    s = scan(idx, f'-{t}')
+    check('folder removed: albums and covers go', (s['titles'], s['roots'], os.listdir(covers)), ([], [], []))
+    check('files untouched', os.path.exists(f'{one}/One.wv'), True)
+    with open(f'{idx}/index.plist', 'w') as f:
+        f.write('garbage')
+    check('damaged index: starts empty', scan(idx)['known'], 0)
+
+    sets = f'{t}/sets'
+    for d in (1, 2, 10):
+        make(f'{sets}/Box/disc{d}/01.wav', album='Box', artist='Q ', title=f'From {d}', track=1)
+        make(f'{sets}/Box/disc{d}/02.wav', album='Box', artist='Q ', title='Last', track=2)
+    for d in ('00', '02'):      # numbers only, different albums
+        make(f'{sets}/Two/{d}/1.wav', album=f'Album {d}', artist='R')
+    make(f'{sets}/Both/a.wv', album='Both', artist='S')
+    make(f'{sets}/Both/a.wav', album='Both', artist='S')
+    make(f'{sets}/Low/a.wav', layout='5.1', album='Low')
+    s = scan(f'{t}/idx2', sets)
+    check('WAV, disc sets', [(a[0], a[1], a[3], a[7]) for a in s['albums']],
+          [('Q', 'Box', '6', '3'), ('R', 'Album 00', '0', '1'), ('R', 'Album 02', '0', '1'), ('S', 'Both', '0', '1')])
+    check('WavPack rather than the same in WAV', s['albums'][3][8].endswith('a.wv'), True)
+    shutil.rmtree(f'{sets}/Box/disc2')
+    check('a disc removed', [a[7] for a in scan(f'{t}/idx2')['albums']][0], '2')
+
+    m, mi = f'{t}/films', f'{t}/idx3'
+    film(f'{m}/Blue.Train.2049.2017.1080p.BluRay.x264-GRP.mkv')
+    film(f'{m}/2001.A.Moon.Voyage.1968.720p.mkv')
+    film(f'{m}/the.quiet.film.1080p.WEB-DL.mkv')
+    film(f'{m}/Salt.And.Fog.2012.DVDRip.XviD-X/x-raf.mkv')
+    film(f'{m}/Salt.And.Fog.2012.DVDRip.XviD-X/Sample/x-raf.sample.mkv', 2)
+    for p in (1, 2):
+        film(f'{m}/Pier/the.pier.1969.part.{p}.1080p.mkv')
+    film(f'{m}/Tin.2011.1080p.BluRay/Tin.2011.1080p.BluRay.mkv')
+    film(f'{m}/Tin.2011.1080p.BluRay/Extra.Part1.mkv')
+    picture(f'{m}/Tin.2011.1080p.BluRay/Tin.2011.jpg', 'red')
+    picture(f'{m}/Tin.2011.1080p.BluRay/12345.png', 'blue')
+    film(f'{m}/Nothing (Such Pier) 1969.mkv')
+    film(f'{m}/Bars.2020.mkv', 20, 'testsrc2=s=640x270:r=24', '-vf', 'pad=640:480:0:105')
+    make(f'{m}/sound.wav')
+    with open(f'{m}/broken.mkv', 'w') as f:
+        f.write('no film')
+    s = scan(mi, m, order=1, kind='movies')
+    check('films: titles, years', [(a[1], a[2]) for a in s['albums']],
+          [('2001 A Moon Voyage', '1968'), ('Bars', '2020'), ('Blue Train 2049', '2017'), ('Nothing (Such Pier)', '1969'), ('The Pier, Part 1', '1969'), ('The Pier, Part 2', '1969'),
+           ('The Quiet Film', '-'), ('Salt And Fog', '2012'), ('Tin', '2011')])
+    check('films: a picture for each', {a[5] for a in s['albums']}, {'cover'})
+    check('films: broken file reported', [p.split(':')[0] for p in s['problems']], ['broken.mkv'])
+
+    def color(name):   # average of the picture's top row, and its size
+        f = [f'{mi}/covers/{x}' for x in os.listdir(f'{mi}/covers')]
+        for p in f:
+            r = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', p], capture_output=True, text=True).stdout.strip()
+            if r == '400,400':
+                return subprocess.run(['ffmpeg', '-v', 'error', '-i', p, '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True).stdout
+    c = color('Tin')
+    check('films: the poster, not the screenshot', bool(c and c[0] > 200 and c[2] < 60), True)
+    sizes = set()
+    for x in os.listdir(f'{mi}/covers'):
+        r = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', f'{mi}/covers/{x}'], capture_output=True, text=True).stdout.strip().split(',')
+        sizes.add(round(int(r[0]) / int(r[1]), 1))
+    check('films: stills are 16:9', sizes, {1.0, 1.8})
+    first = sorted(os.listdir(f'{mi}/covers'))
+    check('films: rescan reads nothing again', (scan(mi, kind='movies')['known'], sorted(os.listdir(f'{mi}/covers'))), (9, first))
+    check('films: search', scan(mi, search='2049 blue', order=1, kind='movies')['titles'], ['Blue Train 2049'])
+
+    # Posters, from a stand-in for TMDB on this Mac.
+    asked, wrong = [], []
+
+    class Fake(http.server.BaseHTTPRequestHandler):
+        status = 200
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path)
+            image = u.path.startswith('/t/p/')
+            if (self.headers.get('Authorization') == 'Bearer secret') == image:   # needed for the search, not for images
+                wrong.append(self.path)
+            if image:
+                body = open(f'{t}/poster.jpg', 'rb').read()
+            else:
+                q = dict(urllib.parse.parse_qsl(u.query))
+                asked.append((q['query'], q.get('year')))
+                r = [dict(title=n, original_title=n, release_date=y + '-01-01', poster_path='/p.jpg') for n, y in
+                     (('The Pier', '1969'), ('Other Pier', '1969'), ('The Quiet Film', '1999'), ('The Quiet Film 2', '2003'), ('Salt & Fog', '2012'))
+                     if '(' not in q['query'] and q['query'].lower().split()[-1] in n.lower() and q.get('year', y) == y]
+                body = json.dumps(dict(results=r)).encode()
+            self.send_response(Fake.status)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    ff('-f', 'lavfi', '-i', 'color=green:s=500x750', '-frames:v', '1', f'{t}/poster.jpg')
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Fake)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    os.environ['PLAYATMOS_TMDB'] = f'http://127.0.0.1:{server.server_port}'
+    ff('-f', 'lavfi', '-i', 'color=red:s=500x750', '-frames:v', '1', f'{m}/Tin.2011.1080p.BluRay/Tin.2011.jpg')
+    scan(mi, kind='movies')
+    check('posters: nothing asked without a token', asked, [])
+    with open(f'{t}/tmdb-token', 'w') as f:
+        f.write('secret\n')
+    Fake.status = 401
+    s = scan(mi, kind='movies')
+    check('posters: refused token reported, films stay', (len(s['albums']), s['problems'][-1]), (9, 'TMDB refused the token for posters'))
+    Fake.status = 200
+    asked.clear()
+    s = scan(mi, order=1, kind='movies')
+    check('posters: found, else the still or own poster', [(a[1], a[2], a[5]) for a in s['albums']],
+          [('2001 A Moon Voyage', '1968', 'cover'), ('Bars', '2020', 'cover'), ('Blue Train 2049', '2017', 'cover'), ('Nothing (Such Pier)', '1969', 'cover'), ('The Pier, Part 1', '1969', 'poster'),
+           ('The Pier, Part 2', '1969', 'poster'), ('The Quiet Film', '1999', 'poster'), ('Salt And Fog', '2012', 'poster'), ('Tin', '2011', 'cover')])
+    check('posters: own one is not looked up', [q for q in asked if 'Tin' in q[0]], [])
+    check('posters: token sent to the search only', wrong, [])
+    asked.clear()
+    check('posters: not asked again, kept', ([a[5] for a in scan(mi, kind='movies')['albums']].count('poster'), asked), (4, []))
+print(f'{failed} failed' if failed else 'all passed')
+sys.exit(bool(failed))

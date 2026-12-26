@@ -6,12 +6,13 @@ cd "$(dirname "$0")"
 BREW="$(brew --prefix 2>/dev/null || echo /opt/homebrew)"
 FF=(-I"$BREW/include" -L"$BREW/lib" -lavformat -lavcodec -lavutil -lswresample -lswscale -Wl,-rpath,"$BREW/lib")
 CF=(-fobjc-arc -O2 -Wall -Wno-four-char-constants -Wno-deprecated-declarations)
-SRC=(src/Segmenter.m src/AudioDecoder.m src/Album.m src/DRPStream.m src/FileInfo.m src/MP4Boxes.m src/HLSServer.m src/Subtitles.m src/Tracks.m src/TrackList.m)
+SRC=(src/Segmenter.m src/AudioDecoder.m src/Album.m src/DRPStream.m src/FileInfo.m src/MP4Boxes.m src/HLSServer.m src/Subtitles.m src/Tracks.m src/TrackList.m src/Library.m src/Films.m src/Posters.m)
+APPSRC=(src/main.m src/LibraryWindow.m)
 
 APP=build/PlayAtmos.app
 rm -rf "$APP"
 mkdir -p build "$APP/Contents/MacOS" "$APP/Contents/Resources"
-clang "${CF[@]}" src/main.m "${SRC[@]}" "${FF[@]}" \
+clang "${CF[@]}" "${APPSRC[@]}" "${SRC[@]}" "${FF[@]}" \
   -framework Cocoa -framework AVKit -framework AVFoundation -framework CoreMedia -framework CoreAudio -framework MediaPlayer \
   -o "$APP/Contents/MacOS/PlayAtmos"
 cp Info.plist "$APP/Contents/Info.plist"

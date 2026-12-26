@@ -9,6 +9,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Cocoa/Cocoa.h>
 #import <CoreImage/CoreImage.h>
+#import "../src/Library.h"
 #import "../src/Segmenter.h"
 #import "../src/HLSServer.h"
 #import "../src/Subtitles.h"
@@ -18,9 +19,26 @@
 static NSString *const kDefaultUID = @"com.rogueamoeba.Loopback:39FEBD16-3F2D-4064-9FAE-B105143B9734"; // "7.1.4 (atmos)"
 
 int main(int argc, char **argv) { @autoreleasepool {
-    if (argc < 3 || (argc < 4 && strcmp(argv[1], "info") && strcmp(argv[1], "tracks"))) { fprintf(stderr, "usage: see source\n"); return 2; }
+    if (argc < 3 || (argc < 4 && strcmp(argv[1], "info") && strcmp(argv[1], "tracks") && strcmp(argv[1], "library") && strcmp(argv[1], "movies"))) { fprintf(stderr, "usage: see source\n"); return 2; }
     setvbuf(stdout, NULL, _IONBF, 0);
     NSString *mode = @(argv[1]);
+    // library|movies <index folder> [<folder to add> | -<folder to remove> | "" [<search> [<order>]]]: scan and list, for tools/librarytest.py
+    if ([mode isEqualToString:@"library"] || [mode isEqualToString:@"movies"]) {
+        Library *l = [[Library alloc] initWithDirectory:@(argv[2]) kind:[mode isEqualToString:@"movies"] ? LibraryMovies : LibraryMusic];
+    l.tokenFile = [[@(argv[2]) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"tmdb-token"];
+        printf("known %lu\n", (unsigned long)l.albums.count);
+        NSString *arg = argc > 3 ? @(argv[3]) : nil;
+        if ([arg hasPrefix:@"-"]) [l removeRoot:[arg substringFromIndex:1]];
+        else if (arg.length && ![l addRoot:arg]) printf("already there\n");
+        [l scan];
+        while (l.scanning) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        for (NSString *r in l.roots) printf("root %s%s\n", r.UTF8String, [l isRootOffline:r] ? " offline" : "");
+        for (LibraryAlbum *a in [l albumsMatching:argc > 4 ? @(argv[4]) : @"" order:argc > 5 ? atoi(argv[5]) : 0])
+            printf("album %s | %s | %s | %lu | %.1f | %s | %s | %lu | %s%s\n", a.artist.UTF8String ?: "-", a.title.UTF8String, a.year.UTF8String ?: "-", (unsigned long)a.tracks.count,
+                   a.duration, a.poster ? "poster" : a.thumb ? "cover" : "-", a.format.UTF8String ?: "-", (unsigned long)a.paths.count, a.paths[0].UTF8String, [l isOffline:a] ? " offline" : "");
+        for (NSString *p in l.problems) printf("problem %s\n", p.UTF8String);
+        return 0;
+    }
     if ([mode isEqualToString:@"info"]) {
         av_log_set_level(AV_LOG_QUIET);
         NSError *e;

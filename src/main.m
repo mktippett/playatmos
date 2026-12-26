@@ -12,6 +12,7 @@
 #import "HLSServer.h"
 #import "Subtitles.h"
 #import "TrackList.h"
+#import "LibraryWindow.h"
 #import <os/log.h>
 
 // ---------------------------------------------------------------------------
@@ -164,11 +165,14 @@ static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
     NSString *_playerStatus;    // what AVPlayer reported once the item was ready
     AudioCard *_card;           // shown instead of video for audio-only files
     NSView *_cardBackdrop;      // opaque, in the overlay: hides AVKit's own audio-only placeholder
+    LibraryWindow *_library;    // made when first shown
+    BOOL _quitting;             // the windows close then too, but not by the user
+    BOOL _playerClosed;         // its window, while the library keeps the app running: nothing may play
     NSMutableArray *_playerObs; // notification observers tied to the current player
 }
 
 // --- Settings: output device, recent files, positions in films ---------------
-static NSString *const kDeviceKey = @"outputDeviceUID", *const kRecentKey = @"recentFiles", *const kPositionsKey = @"positions", *const kListKey = @"showTrackList", *const kLastKey = @"lastPlayed";
+static NSString *const kDeviceKey = @"outputDeviceUID", *const kRecentKey = @"recentFiles", *const kPositionsKey = @"positions", *const kListKey = @"showTrackList", *const kLastKey = @"lastPlayed", *const kLibraryKey = @"showLibrary";
 static const NSUInteger kMaxRecent = 15, kMaxPositions = 100;
 static const double kResumeMinDuration = 600;   // shorter files always start at the beginning
 static const double kResumeMinPosition = 60;    // barely started
@@ -248,6 +252,7 @@ static BOOL deviceConnected(NSString *uid) {
     NSDictionary *e = [_prefs dictionaryForKey:kPositionsKey][_openedURL.path];
     return e && fabs([e[@"duration"] doubleValue] - _seg.duration) < 1 ? [e[@"t"] doubleValue] : 0;
 }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a { _quitting = YES; return NSTerminateNow; }
 - (void)applicationWillTerminate:(NSNotification *)n { [self savePosition]; }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
@@ -311,6 +316,7 @@ static BOOL deviceConnected(NSString *uid) {
     [_win center];
     [_win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+    if ([_prefs boolForKey:kLibraryKey]) { [self showLibrary:nil]; [_win makeKeyAndOrderFront:nil]; }   // it was open at the end
     if (_pendingOpen) { [self playURLs:_pendingOpen]; _pendingOpen = nil; }
     else [self restoreLast];
 }
@@ -341,6 +347,7 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     _recentMenu.delegate = self;
     recent.submenu = _recentMenu;
     [file addItem:recent];
+    [file addItem:item(@"Add Folder to Library…", @selector(addLibraryFolder:), @"")];
     [file addItem:item(@"Info", @selector(showInfo:), @"i")];
     [file addItem:item(@"Close Window", @selector(performClose:), @"w")];
     fileItem.submenu = file;
@@ -380,6 +387,8 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     fs.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
     [view addItem:fs];
     [view addItem:item(@"Show Track List", @selector(toggleList:), @"l")];
+    [view addItem:item(@"Player", @selector(showPlayer:), @"P")];     // ⇧⌘P
+    [view addItem:item(@"Library", @selector(showLibrary:), @"L")];   // ⇧⌘L
     viewItem.submenu = view;
     NSApp.mainMenu = bar;
 }
@@ -498,6 +507,40 @@ static NSArray<NSURL *> *askForFiles(NSString *prompt) {
 - (void)openDocument:(id)sender { [self playURLs:askForFiles(@"Open")]; }
 - (void)addToQueue:(id)sender { [self queueURLs:askForFiles(@"Add to Queue")]; }
 
+// --- Library: albums are played and queued like anything else ------------------
+- (LibraryWindow *)library {
+    if (_library) return _library;
+    // Test runs have an index of their own, and those without settings a temporary one.
+    const char *suite = getenv("PLAYATMOS_PREFS");
+    NSString *base = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *dir = suite ? [NSTemporaryDirectory() stringByAppendingPathComponent:@(suite)]
+                  : _prefs ? [base stringByAppendingPathComponent:@"PlayAtmos"]
+                  : [NSTemporaryDirectory() stringByAppendingFormat:@"playatmos-library-%d", getpid()];
+    _library = [[LibraryWindow alloc] initWithMusic:[[Library alloc] initWithDirectory:[dir stringByAppendingPathComponent:@"Library"] kind:LibraryMusic]
+                                              movies:[[Library alloc] initWithDirectory:[dir stringByAppendingPathComponent:@"Movies"] kind:LibraryMovies] prefs:_prefs tokenFile:[dir stringByAppendingPathComponent:@"tmdb-token"]];
+    __weak AppDelegate *ws = self;
+    _library.watched = ^double(NSString *path) {
+        AppDelegate *s = ws;
+        NSDictionary *e = s ? [s->_prefs dictionaryForKey:kPositionsKey][path] : nil;
+        double d = [e[@"duration"] doubleValue];
+        return d > 0 ? [e[@"t"] doubleValue] / d : 0;
+    };
+    _library.onPlay = ^(NSArray<NSURL *> *u, BOOL add) { add ? [ws queueURLs:u] : [ws playURLs:u]; };
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:_library.window queue:nil
+                                                usingBlock:^(NSNotification *n) { AppDelegate *s = ws; if (s && !s->_quitting) [s->_prefs setBool:NO forKey:kLibraryKey]; }];
+    // With the library still open, closing the player doesn't quit; the music must stop all the same.
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:_win queue:nil
+                                                usingBlock:^(NSNotification *n) { AppDelegate *s = ws; if (s) { [s savePosition]; [s->_player pause]; s->_playerClosed = YES; } }];
+    return _library;
+}
+- (void)showLibrary:(id)s {
+    [[self library] show];
+    _library.playingPath = [self openItem].url.path;
+    [_prefs setBool:YES forKey:kLibraryKey];
+}
+- (void)showPlayer:(id)s { _playerClosed = NO; [_win makeKeyAndOrderFront:nil]; }
+- (void)addLibraryFolder:(id)s { [self showLibrary:nil]; [_library addFolder]; }
+
 // --- Queue: items opened one after the other, each as if the user had opened it ---
 // Several items at once: by name (Finder's order is arbitrary), without what lies beside the
 // media, and without a cue sheet whose audio file is there too (the audio opens with its sheet).
@@ -561,6 +604,7 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
 - (void)openNext { if ([self upcoming]) [self openItem:_cur + 1]; }
 - (void)openItem:(NSInteger)k {
     _restored = NO;
+    if (_playerClosed) [self showPlayer:nil];
     _cur = k;
     QueueItem *it = _items[(NSUInteger)k];
     it.problem = nil;
@@ -621,6 +665,7 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
     cc.nextTrackCommand.enabled = [self hasNext];
     cc.previousTrackCommand.enabled = [self hasPrevious];
     cc.skipForwardCommand.enabled = cc.skipBackwardCommand.enabled = !music;
+    _library.playingPath = [self openItem].url.path;
     [self refreshList];
 }
 
@@ -724,7 +769,7 @@ static const CGFloat kCardHeight = 260, kListMin = 100, kListMax = 380;
     _listButton.frame = NSMakeRect(NSMaxX(top) - 76, NSMinY(top) + 48, 64, 24);   // right above the controls
 }
 
-- (void)togglePlay:(id)s { if (!_player) return; _player.rate == 0 ? [_player play] : [_player pause]; }
+- (void)togglePlay:(id)s { if (!_player) return; if (_playerClosed) [self showPlayer:nil]; _player.rate == 0 ? [_player play] : [_player pause]; }
 - (void)skipBy:(double)d {
     if (!_player) return;
     CMTime t = CMTimeAdd(_player.currentTime, CMTimeMakeWithSeconds(d, 600));
@@ -986,6 +1031,8 @@ static NSString *mediaInfoPath(void) {
     _seg = seg; _server = srv;
     _opening = NO;
     [self openItem].name = seg.hasVideo ? [self fileTitle] : _cue.title ?: seg.album ?: [self fileTitle];
+    if (!seg.hasVideo && isDiscFolder(_openedURL.path))   // the discs of a set have the same title
+        [self openItem].name = [NSString stringWithFormat:@"%@ · %@", [self openItem].name, _openedURL.lastPathComponent];
     [self updateCommands];
     _hint.hidden = YES;
     _player = [AVPlayer playerWithURL:srv.playlistURL];
@@ -1131,7 +1178,7 @@ static NSString *mediaInfoPath(void) {
                    [texts componentsJoinedByString:@" | "].UTF8String);
         });
     }
-    if (_restored) _activity = nil;   // stays paused: the Mac may sleep
+    if (_restored || _playerClosed) _activity = nil;   // stays paused: the Mac may sleep
     else [_player play];
     _tracking = YES;
     [self saveLast];
@@ -1192,7 +1239,7 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
         dispatch_async(dispatch_get_main_queue(), ^{ AppDelegate *s = ws; if (s && s->_player) b(s); });
         return MPRemoteCommandHandlerStatusSuccess;
     };
-    [cc.playCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s->_player play]; }); }];
+    [cc.playCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { if (s->_playerClosed) [s showPlayer:nil]; [s->_player play]; }); }];
     [cc.pauseCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s->_player pause]; }); }];
     [cc.togglePlayPauseCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s togglePlay:nil]; }); }];
     cc.skipForwardCommand.preferredIntervals = @[@10];
