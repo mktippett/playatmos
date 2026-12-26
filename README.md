@@ -36,7 +36,8 @@ its full report below.
 
 Audio-only files (e.g. Atmos music in MKV) get a compact window with AVKit's inline
 control bar and a card showing the cover art (an attached picture or image attachment; failing
-that, an image in the file's folder named after the file or `cover`/`folder`/`front`/`albumart`),
+that, the likeliest image in the file's folder, in a subfolder such as `Scans` or `Artwork`, or in
+the folder above; back covers, discs and booklets are passed over),
 title, artist and album from the tags, and the audio format. Files with tracks (below) show
 the current track's title and number. Untagged files take
 "Artist - Title" from the filename, dropping release details such as `(DDP BD 1536 5.1.4)`.

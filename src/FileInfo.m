@@ -1,3 +1,5 @@
+#import <ImageIO/ImageIO.h>
+#include <dirent.h>
 #import "FileInfo.h"
 #import "Packets.h"
 #include <libavutil/dovi_meta.h>
@@ -180,31 +182,100 @@ NSString *describeMediaFile(AVFormatContext *fmt, NSString *path, NSString *cove
     return self;
 }
 
-// Cover art from the file's folder, for files with none embedded: an image named
-// after the file, else cover/folder/front/albumart. Names match case-insensitively
-// (one directory listing, so it also works on case-sensitive NFS shares).
+// Cover art from the folder, for files with none embedded.  In order: an image named after the file;
+// cover/folder/front/albumart; a name with such a word in it; one like the folder's name; any image
+// that isn't evidently something else (back, disc, booklet...).  First in the file's own folder, then in
+// subfolders such as "Scans", then in the folder above (for sets with a folder per disc).
 - (void)readFolderCover:(NSString *)path {
+    if (!path.length) return;
+    // Absolute, as the folder above is needed too.
+    if (!path.absolutePath) path = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:path];
     NSString *dir = path.stringByDeletingLastPathComponent;
-    NSArray<NSString *> *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
-    if (!names.count) return;
     NSString *stem = path.lastPathComponent.stringByDeletingPathExtension.lowercaseString;
-    NSArray<NSString *> *stems = @[stem, @"cover", @"folder", @"front", @"albumart"];
-    NSArray<NSString *> *exts = @[@"jpg", @"jpeg", @"png"];
-    NSString *best = nil; NSUInteger bestRank = NSNotFound;
-    for (NSString *n in names) {
-        NSString *lc = n.lowercaseString;
-        if (![exts containsObject:lc.pathExtension]) continue;
-        NSUInteger r = [stems indexOfObject:lc.stringByDeletingPathExtension];
-        if (r < bestRank) { bestRank = r; best = n; }
+    NSArray<NSString *> *subs;
+    if ([self coverIn:dir prefix:@"" stem:stem folders:&subs]) return;
+    NSSet *art = [NSSet setWithArray:@[@"art", @"arts", @"artwork", @"artworks", @"cover", @"covers", @"scan", @"scans", @"image", @"images", @"booklet", @"pictures"]];
+    for (NSString *d in subs)
+        if ([art containsObject:d.lowercaseString] &&
+            [self coverIn:[dir stringByAppendingPathComponent:d] prefix:[d stringByAppendingString:@"/"] stem:nil folders:NULL]) return;
+    [self coverIn:dir.stringByDeletingLastPathComponent prefix:@"../" stem:nil folders:NULL];
+}
+
+// Letters and digits only, lowercase.
+static NSString *plain(NSString *s) {
+    return [[s.lowercaseString componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet] componentsJoinedByString:@""];
+}
+
+// How likely an image is the cover, by its name; 0: not.  `guess`: also accept other names than
+// the usual ones.
+static int coverRank(NSString *name, NSString *stem, NSString *folder, BOOL guess) {
+    NSString *n = name.stringByDeletingPathExtension.lowercaseString;
+    if (stem && [n isEqualToString:stem]) return 100;
+    NSUInteger k = [@[@"cover", @"folder", @"front", @"albumart"] indexOfObject:n];
+    if (k != NSNotFound) return 90 - (int)k;
+    if (!guess) return 0;
+    NSMutableSet *words = [NSMutableSet set];
+    for (NSString *w in [n componentsSeparatedByCharactersInSet:NSCharacterSet.letterCharacterSet.invertedSet]) [words addObject:w];
+    if ([words intersectsSet:[NSSet setWithArray:@[@"spectrogram", @"spectrograms", @"spectrum", @"thumb", @"thumbnail"]]]) return 0;
+    NSString *f = plain(folder), *p = plain(n);
+    BOOL like = p.length >= 5 && ([f containsString:p] || (f.length >= 5 && [p containsString:f]));
+    BOOL other = [words intersectsSet:[NSSet setWithArray:@[@"back", @"backcover", @"rear", @"inside", @"inner", @"inlay", @"inlet", @"tray", @"traycard",
+                                                            @"booklet", @"matrix", @"obi", @"spine"]]];
+    if (!other && ([words intersectsSet:[NSSet setWithArray:@[@"front", @"frontcover", @"folder", @"albumart"]]] ||
+                   ([n containsString:@"cover"] && ![n containsString:@"discover"] && ![n containsString:@"recover"]))) return 70;
+    if (like) return other ? 30 : 60;   // (other: "Back to Black", or a back cover)
+    if (other || [words intersectsSet:[NSSet setWithArray:@[@"disc", @"disk", @"cd", @"sacd", @"dvd", @"bluray", @"label", @"sticker", @"logo", @"screenshot", @"screen", @"box", @"outside"]]]) return 0;
+    return 40;
+}
+
+// Takes the likeliest cover in `dir`; NO if there is none.  `stem`: the played file, if it is in there.
+- (BOOL)coverIn:(NSString *)dir prefix:(NSString *)prefix stem:(NSString *)stem folders:(NSArray **)folders {
+    NSArray *exts = @[@"jpg", @"jpeg", @"png", @"webp", @"heic", @"tif", @"tiff", @"bmp", @"gif"];   // preferred first
+    NSArray *docs = @[@"pdf", @"cue", @"txt", @"log", @"nfo", @"m3u", @"m3u8", @"xml", @"md5", @"sfv", @"torrent", @"url", @"html", @"accurip"];
+    NSMutableArray<NSString *> *images = [NSMutableArray array], *subs = [NSMutableArray array];
+    NSMutableSet<NSString *> *others = [NSMutableSet set];   // names of the media files
+    DIR *d = opendir(dir.UTF8String);
+    if (!d) return NO;
+    for (struct dirent *e; (e = readdir(d)); ) {
+        NSString *n = e->d_name[0] == '.' ? nil : @(e->d_name);   // no hidden files ("._x.jpg" isn't an image)
+        if (!n) continue;
+        NSString *x = n.pathExtension.lowercaseString;
+        if (e->d_type == DT_DIR) [subs addObject:n];
+        else if ([exts containsObject:x]) [images addObject:n];
+        else if (![docs containsObject:x]) [others addObject:n.stringByDeletingPathExtension.lowercaseString];
     }
-    if (!best) return;
-    NSString *file = [dir stringByAppendingPathComponent:best];
-    unsigned long long size = [[NSFileManager.defaultManager attributesOfItemAtPath:file error:nil] fileSize];
-    if (size == 0 || size > 32u << 20) return;  // skip empty or implausibly large files
-    NSData *d = [NSData dataWithContentsOfFile:file];
-    if (!d) return;
-    _coverArt = d;
-    _coverFile = best;
+    closedir(d);
+    [subs sortUsingSelector:@selector(localizedStandardCompare:)];
+    if (folders) *folders = subs;
+    // Many subfolders: a whole library, whose images needn't have to do with this file.
+    BOOL guess = subs.count <= 12;
+    if (!guess && !stem) return NO;
+    NSMutableDictionary<NSString *, NSNumber *> *rank = [NSMutableDictionary dictionary];
+    for (NSString *n in images) {
+        // Named after another file here: that one's picture (or its spectrogram).
+        NSString *s = n.stringByDeletingPathExtension.lowercaseString;
+        int r = [others containsObject:s] && !(stem && [s isEqualToString:stem]) ? 0 : coverRank(n, stem, dir.lastPathComponent, guess);
+        if (r) rank[n] = @(r);
+    }
+    NSArray<NSString *> *best = [rank.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        NSComparisonResult c = [rank[b] compare:rank[a]];
+        if (c == NSOrderedSame) c = [@([exts indexOfObject:a.pathExtension.lowercaseString]) compare:@([exts indexOfObject:b.pathExtension.lowercaseString])];
+        return c != NSOrderedSame ? c : [a localizedStandardCompare:b];
+    }];
+    for (NSUInteger i = 0; i < MIN(best.count, 3u); i++) {
+        NSString *file = [dir stringByAppendingPathComponent:best[i]];
+        unsigned long long size = [[NSFileManager.defaultManager attributesOfItemAtPath:file error:nil] fileSize];
+        if (size == 0 || size > 32u << 20) continue;  // skip empty or implausibly large files
+        NSData *data = [NSData dataWithContentsOfFile:file];
+        CGImageSourceRef src = data ? CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL) : NULL;
+        BOOL ok = src && CGImageSourceGetCount(src) > 0 && CGImageSourceGetStatusAtIndex(src, 0) == kCGImageStatusComplete;
+        if (src) CFRelease(src);
+        if (!ok) continue;   // damaged, or not an image
+        _coverArt = data;
+        _coverFile = [prefix stringByAppendingString:best[i]];
+        return YES;
+    }
+    return NO;
 }
 
 @end
