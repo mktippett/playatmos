@@ -122,6 +122,7 @@ static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
     NSString *_deviceUID;       // nil = follow system default output; remembered between launches
     NSUserDefaults *_prefs;     // nil in test runs, so they leave the user's settings alone
     NSMenu *_recentMenu;
+    BOOL _restored;             // the open item is the last one of the previous launch and hasn't been played yet
     BOOL _tracking;             // playback has started: the position may be saved
     CFTimeInterval _lastSave;
     NSMenu *_outputMenu;
@@ -129,8 +130,7 @@ static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
     NSMutableArray<QueueItem *> *_items;  // everything opened or queued, in playing order
     NSInteger _cur;             // the open one (-1: none yet); those before it have been played or skipped
     TrackListView *_list;       // below the card when music plays: see refreshList
-    NSTitlebarAccessoryViewController *_listAccessory;   // its button, with the number of tracks and items to come
-    NSButton *_listButton;
+    NSButton *_listButton;      // on the card; with the number of tracks and items to come
     BOOL _showList;             // the user wants it; remembered between launches
     BOOL _listShown;            // it is on screen
     CGFloat _autoHeight;        // content height set for the list; if the user changed it, it is left alone
@@ -168,7 +168,7 @@ static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
 }
 
 // --- Settings: output device, recent files, positions in films ---------------
-static NSString *const kDeviceKey = @"outputDeviceUID", *const kRecentKey = @"recentFiles", *const kPositionsKey = @"positions", *const kListKey = @"showTrackList";
+static NSString *const kDeviceKey = @"outputDeviceUID", *const kRecentKey = @"recentFiles", *const kPositionsKey = @"positions", *const kListKey = @"showTrackList", *const kLastKey = @"lastPlayed";
 static const NSUInteger kMaxRecent = 15, kMaxPositions = 100;
 static const double kResumeMinDuration = 600;   // shorter files always start at the beginning
 static const double kResumeMinPosition = 60;    // barely started
@@ -200,10 +200,33 @@ static BOOL deviceConnected(NSString *uid) {
     [_prefs setObject:r forKey:kRecentKey];
 }
 - (void)openRecent:(NSMenuItem *)sender { [self playURLs:@[[NSURL fileURLWithPath:sender.representedObject]]]; }
-- (void)clearRecent:(id)s { [_prefs removeObjectForKey:kRecentKey]; }
+- (void)clearRecent:(id)s { [_prefs removeObjectForKey:kRecentKey]; [_prefs removeObjectForKey:kLastKey]; }
 
+// What the next launch shows, music included.
+- (void)saveLast {
+    if (!_prefs || !_tracking) return;
+    _lastSave = NSProcessInfo.processInfo.systemUptime;
+    [_prefs setObject:@{ @"path": _openedURL.path, @"t": @([self position]), @"duration": @(_seg.duration) } forKey:kLastKey];
+}
+// Launched without a file: show the last one, paused where it was left.
+- (void)restoreLast {
+    NSString *path = [_prefs dictionaryForKey:kLastKey][@"path"] ?: [_prefs stringArrayForKey:kRecentKey].firstObject;
+    if (!path.length) return;
+    [_items addObject:[[QueueItem alloc] initWithURL:[NSURL fileURLWithPath:path]]];
+    [self openItem:0];
+    _restored = YES;
+}
+// 0 if it had (nearly) finished, or the file has changed since.
+- (double)lastPosition {
+    NSDictionary *e = [_prefs dictionaryForKey:kLastKey];
+    if (!e) return [self savedPosition];
+    double t = [e[@"t"] doubleValue], end = _seg.duration;
+    if (fabs([e[@"duration"] doubleValue] - end) >= 1 || t > end - 2 || (_seg.hasVideo && t > end * kResumeMaxFraction)) return 0;
+    return t;
+}
 // Films resume where they were left. Entries: path -> { t, duration, date }.
 - (void)savePosition {
+    [self saveLast];
     if (!_prefs || !_tracking || !_seg.hasVideo || _seg.duration < kResumeMinDuration) return;
     _lastSave = NSProcessInfo.processInfo.systemUptime;
     double t = [self position];
@@ -269,17 +292,11 @@ static BOOL deviceConnected(NSString *uid) {
     _listButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"list.bullet" accessibilityDescription:@"Track List"] target:self action:@selector(toggleList:)];
     _listButton.bezelStyle = NSBezelStyleRecessed;
     _listButton.showsBorderOnlyWhileMouseInside = YES;
-    _listButton.autoresizingMask = NSViewMinYMargin | NSViewMaxYMargin;   // centered in the title bar
     _listButton.imagePosition = NSImageLeft;
     _listButton.toolTip = @"Show or hide the track list (⌘L)";
-    _listButton.frame = NSMakeRect(0, 0, 64, 24);
-    _listAccessory = [NSTitlebarAccessoryViewController new];
-    _listAccessory.layoutAttribute = NSLayoutAttributeRight;
-    NSView *holder = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 72, 24)];   // leaves a margin at the window's edge
-    [holder addSubview:_listButton];
-    _listAccessory.view = holder;
-    _listAccessory.hidden = YES;
-    [_win addTitlebarAccessoryViewController:_listAccessory];
+    _listButton.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];   // it lies on the dark card
+    _listButton.hidden = YES;
+    [root addSubview:_listButton positioned:NSWindowAbove relativeTo:_card];   // not in the title bar: long titles run under it
     [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidExitFullScreenNotification object:_win queue:nil usingBlock:^(NSNotification *n) { [ws fitList]; }];
     _playerObs = [NSMutableArray array];
     [self setupRemoteCommands];
@@ -295,6 +312,7 @@ static BOOL deviceConnected(NSString *uid) {
     [_win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     if (_pendingOpen) { [self playURLs:_pendingOpen]; _pendingOpen = nil; }
+    else [self restoreLast];
 }
 
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
@@ -513,6 +531,7 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
     [_win makeKeyAndOrderFront:nil];
     [_skipped removeAllObjects];
     if (urls.count == 1 && _cur >= 0 && [_items[(NSUInteger)_cur].url.path isEqualToString:urls[0].path]) { [self openItem:_cur]; return; }   // again
+    if (_restored) { [_items removeObjectAtIndex:(NSUInteger)_cur]; _cur--; }   // only shown, never played
     [_items insertObjects:queueItems(urls) atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange((NSUInteger)(_cur + 1), urls.count)]];
     [self openItem:_cur + 1];
 }
@@ -541,6 +560,7 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
 - (void)playNext { [_skipped removeAllObjects]; [self openNext]; }
 - (void)openNext { if ([self upcoming]) [self openItem:_cur + 1]; }
 - (void)openItem:(NSInteger)k {
+    _restored = NO;
     _cur = k;
     QueueItem *it = _items[(NSUInteger)k];
     it.problem = nil;
@@ -558,6 +578,16 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
     _opening = NO; _activity = nil;
     _win.subtitle = @"";
     os_log(OS_LOG_DEFAULT, "PlayAtmos: cannot open %{public}s: %{public}s", _openedURL.lastPathComponent.UTF8String, msg.UTF8String ?: "");
+    if (_restored) {   // gone, or on a share that isn't mounted: start blank, without a message
+        _restored = NO;
+        [_items removeObjectAtIndex:(NSUInteger)_cur--];
+        _pv.player = nil; _player = nil;
+        _win.title = @"PlayAtmos";
+        _hint.hidden = NO;
+        [self updateCommands];
+        [self openNext];   // queued meanwhile
+        return;
+    }
     [self openItem].problem = msg ?: @"cannot be played";
     if (![self upcoming]) { [self updateCommands]; [self fail:msg]; return; }
     [_skipped addObject:[NSString stringWithFormat:@"%@: %@", _openedURL.lastPathComponent, [self openItem].problem]];
@@ -655,7 +685,7 @@ static const CGFloat kCardHeight = 260, kListMin = 100, kListMax = 380;
 - (CGFloat)listHeight { return MIN(MAX(_list.naturalHeight, kListMin), kListMax); }
 - (void)updateLayout {
     if (_opening) return;   // the next item's tracks aren't known yet: keep the window as it is
-    _listAccessory.hidden = _listButton.hidden = ![self hasList];
+    _listButton.hidden = ![self hasList];
     BOOL show = _showList && [self hasList];
     if (show == _listShown) {   // a longer album or queue: more room, unless the user chose the size
         CGFloat h = _win.contentView.frame.size.height, want = kCardHeight + [self listHeight];
@@ -691,6 +721,7 @@ static const CGFloat kCardHeight = 260, kListMin = 100, kListMax = 380;
     _list.hidden = !_listShown;
     _pv.frame = top;
     _card.frame = top;
+    _listButton.frame = NSMakeRect(NSMaxX(top) - 76, NSMinY(top) + 48, 64, 24);   // right above the controls
 }
 
 - (void)togglePlay:(id)s { if (!_player) return; _player.rate == 0 ? [_player play] : [_player pause]; }
@@ -991,7 +1022,7 @@ static NSString *mediaInfoPath(void) {
                                       usingBlock:^(NSNotification *n) { [ws itemEnded]; }]];
     // Keep Now Playing's clock in step: play/pause and seeks.
     [_playerObs addObject:[nc addObserverForName:AVPlayerRateDidChangeNotification object:_player queue:NSOperationQueue.mainQueue
-                                      usingBlock:^(NSNotification *n) { [ws updateNowPlayingTime]; }]];
+                                      usingBlock:^(NSNotification *n) { [ws rateChanged]; }]];
     [_playerObs addObject:[nc addObserverForName:AVPlayerItemTimeJumpedNotification object:it queue:NSOperationQueue.mainQueue
                                       usingBlock:^(NSNotification *n) { [ws updateNowPlayingTime]; }]];
     [self waitForReady:it];
@@ -1065,10 +1096,10 @@ static NSString *mediaInfoPath(void) {
     //   PLAYATMOS_STRESS=<n>      n steps 0.7 s apart (random seeks, skips, subtitle-track
     //                             switches, one reopen halfway), then quit: for sanitizer runs
     const char *seek = getenv("PLAYATMOS_SEEK"), *snap = getenv("PLAYATMOS_SNAPSHOT");
-    double resume = seek || getenv("PLAYATMOS_TRACK") ? 0 : [self savedPosition];
+    double resume = seek || getenv("PLAYATMOS_TRACK") ? 0 : _restored ? [self lastPosition] : [self savedPosition];
     if (resume > 0) {
         [self seekTo:resume];
-        _win.subtitle = [NSString stringWithFormat:@"Resumed at %@ — %@", trackClock(resume), _win.subtitle];
+        _win.subtitle = [NSString stringWithFormat:@"%@ at %@ — %@", _restored ? @"Paused" : @"Resumed", trackClock(resume), _win.subtitle];
         os_log(OS_LOG_DEFAULT, "PlayAtmos: resumed at %.1f", resume);
     }
     if (_skipped.count) _win.subtitle = [NSString stringWithFormat:@"Skipped %@ — %@", [_skipped componentsJoinedByString:@"; "], _win.subtitle];
@@ -1100,9 +1131,10 @@ static NSString *mediaInfoPath(void) {
                    [texts componentsJoinedByString:@" | "].UTF8String);
         });
     }
-    [_player play];
+    if (_restored) _activity = nil;   // stays paused: the Mac may sleep
+    else [_player play];
     _tracking = YES;
-    _lastSave = NSProcessInfo.processInfo.systemUptime;
+    [self saveLast];
     if (getenv("PLAYATMOS_QUIT"))
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(atof(getenv("PLAYATMOS_QUIT")) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
     os_log(OS_LOG_DEFAULT, "PlayAtmos: output device %{public}s", _player.audioOutputDeviceUniqueID.UTF8String ?: "system default");
@@ -1195,6 +1227,14 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
     if (cover) d[MPMediaItemPropertyArtwork] = [[MPMediaItemArtwork alloc] initWithBoundsSize:cover.size
                                                                                requestHandler:^NSImage *(CGSize sz) { return cover; }];
     MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = d;
+    [self updateNowPlayingTime];
+}
+
+- (void)rateChanged {
+    if (_player.rate != 0 && _restored) {
+        _restored = NO;
+        if ([_win.subtitle hasPrefix:@"Paused at "]) _win.subtitle = [@"Resumed" stringByAppendingString:[_win.subtitle substringFromIndex:6]];
+    }
     [self updateNowPlayingTime];
 }
 

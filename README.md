@@ -46,7 +46,9 @@ Control Center work while it is in the background.
 
 **File ▸ Open Recent** lists the last 15 files. Films (video files of 10 minutes or more)
 resume where they were left, unless that was in the first minute or the last 5%;
-**Playback ▸ Start from Beginning** goes back to the start. Finder offers PlayAtmos under
+**Playback ▸ Start from Beginning** goes back to the start. Started without a file, the app shows
+what was played last, music included, paused where it was left (or an empty window if that can't
+be opened); **Clear Menu** in Open Recent forgets it too. Finder offers PlayAtmos under
 "Open With" for MKV, WAV, WavPack and cue files without making it their default app.
 
 Tracks: a cue sheet (`.cue`) opens the audio file it describes, and an audio file opens with
@@ -70,7 +72,7 @@ one before. An item that can't be opened is skipped, with the reason shown.
 
 Track list: with music, the window shows the album's tracks with their lengths, below them the
 queue and above them, in gray, what was played before. Double-click (or Return) plays a row. The
-button in the title bar, which shows how many tracks and items are left, or ⌘L hides the list. The
+button above the player controls, which shows how many tracks and items are left, or ⌘L hides the list. The
 **Tracks** menu has the same rows, for films too (chapters and queue). Neighboring tracks whose
 titles share the text before a colon ("Quartet No. 9: I. Allegro") are grouped under that work.
 
@@ -302,6 +304,8 @@ per-channel RMS:
   FFmpeg encoders (DTS, TrueHD) rotate the front channels of what they write.
   DTS-HD MA 192 kHz: ≈0.33 s per 6 s segment. Laced mkvmerge TrueHD (7.1 Atmos bed):
   fronts and LFE bit-exact across consecutive segment joins.
+- 5.1 FLAC → ALAC: bit-identical at 48 and 96 kHz (noise) and 192 kHz (the first 18 s of an album);
+  tones land on L R C LFE Ls Rs of a 7.1.4 device, the other channels stay silent.
 - Folder albums (WavPack, FLAC, WAV; stereo, 5.1 and 7.1.4; 48 and 96 kHz): noise cut into 12
   tracks of awkward lengths, down to one sample, plays back bit-identical to the uncut original,
   read in order and after cold jumps.
@@ -359,6 +363,7 @@ per-channel RMS:
   7.1 can't be carried; FLAC in HLS played silent in testing. Front channels and LFE pass
   through bit-exact; 7.1 side + rear surrounds (and a 6.1 back centre) fold into the 5.1
   surrounds at −3 dB each.
+- The output device keeps its sample rate; macOS converts files with another one.
 - DTS:X objects are not rendered (DTS core / MA decoded as a bed).
 - Queue: there is a short gap between items (each is opened afresh; use a folder or cue sheet for
   gapless albums), it is forgotten on quitting, and its
