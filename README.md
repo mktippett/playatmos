@@ -386,6 +386,12 @@ per-channel RMS:
 - `tools/segcompare.sh`: `save` records checksums of every segment served for the given files,
   `check` compares them after a code change (offline, silent; not for converted video, and
   TrueHD Atmos with DRP off)
+- `tools/gaptest.py`: makes awkward files (audio that starts late, ends early or has holes, MPEG-TS,
+  odd start times, damaged data …) and checks pictures, sound and sync of what is served for them;
+  `--sound` compares the decoded audio of real files with FFmpeg's, `--truehd` tests a hole in
+  TrueHD Atmos (offline, silent; needs NumPy)
+- `tools/libcompare.py`: compares two builds over a media folder: tracks, segment sizes, playlists
+- `tools/covercompare.sh`: compares the folder covers found with those of an earlier commit
 - `tools/ioerrtest.sh`: makes reads of the given files fail, as on a network share in trouble, and
   checks that segments and the DRP decode recover (offline, silent)
 - `tools/atmos2wav.sh`: TrueHD Atmos MKV → 7.1.4 WavPack + cue sheet (+ per-chapter WAVs) via DRP
