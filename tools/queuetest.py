@@ -35,6 +35,7 @@ HOOK = r'''
             if ([k isEqual:@"library"]) { [self showLibrary:nil]; for (NSURL *f in u) [[_library valueForKey:@"_lib"] addRoot:f.path]; }
             if ([k isEqual:@"section"]) { NSSegmentedControl *g = [_library valueForKey:@"_section"]; g.selectedSegment = [c[@"args"][0] integerValue]; [_library performSelector:@selector(sectionChanged:) withObject:nil]; }
             if ([k isEqual:@"search"]) { ((NSSearchField *)[_library valueForKey:@"_search"]).stringValue = c[@"args"][0]; [_library performSelector:@selector(refresh)]; }
+            if ([k isEqual:@"type"]) [(NSTextView *)_library.window.firstResponder insertText:c[@"args"][0] replacementRange:NSMakeRange(NSNotFound, 0)];
             if ([k isEqual:@"open"]) { NSMutableArray *a = [NSMutableArray array];
                 for (NSString *p in [(LibraryAlbum *)[[_library valueForKey:@"_shown"] objectAtIndex:[c[@"args"][0] unsignedIntegerValue]] paths]) [a addObject:[NSURL fileURLWithPath:p]];
                 _library.onPlay(a, [c[@"args"][1] boolValue], [[_library valueForKey:@"_section"] selectedSegment] == 1); }
@@ -65,9 +66,9 @@ HOOK = r'''
             if ([k isEqual:@"key"]) {   // through the app, as a real key press: menu shortcuts get their chance
                 NSString *ch = c[@"args"][0];
                 BOOL arrow = [ch characterAtIndex:0] >= 0xF700;
-                [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:arrow ? NSEventModifierFlagFunction | NSEventModifierFlagNumericPad : 0 timestamp:0
+                [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:(arrow ? NSEventModifierFlagFunction | NSEventModifierFlagNumericPad : 0) | ([c[@"args"] count] > 1 ? NSEventModifierFlagCommand : 0) timestamp:0
                     windowNumber:_library.window.windowNumber context:nil characters:ch charactersIgnoringModifiers:ch isARepeat:NO
-                    keyCode:[ch isEqual:@" "] ? 49 : [ch isEqual:@"\x1b"] ? 53 : [ch isEqual:@"\r"] ? 36 : [ch characterAtIndex:0] == NSRightArrowFunctionKey ? 124 : 0]];
+                    keyCode:[ch isEqual:@" "] ? 49 : [ch isEqual:@"\x1b"] ? 53 : [ch isEqual:@"\r"] ? 36 : [ch characterAtIndex:0] == NSRightArrowFunctionKey ? 124 : [ch characterAtIndex:0] == NSLeftArrowFunctionKey ? 123 : [ch characterAtIndex:0] == NSDownArrowFunctionKey ? 125 : [ch isEqual:@"f"] ? 3 : 0]];
             }
             if ([k isEqual:@"snap"]) { NSView *v = _library.window.contentView; NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
                 [v cacheDisplayInRect:v.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:c[@"args"][0] atomically:YES]; }
@@ -75,7 +76,13 @@ HOOK = r'''
             for (ListRow *r in [self listRows]) [rows appendString:@[@"i", @"A", @"W", @"t", @"Q"][(NSUInteger)r.kind]];
             NSMutableArray *names = [NSMutableArray array], *bad = [NSMutableArray array];
             for (QueueItem *q in _items) { [names addObject:q.url.lastPathComponent]; if (q.problem) [bad addObject:q.url.lastPathComponent]; }
-            NSDictionary *s = @{ @"n": c[@"n"], @"items": names, @"bad": bad, @"cur": @(_cur), @"track": _trackIndex == NSNotFound ? @(-1) : @(_trackIndex),
+            NSMutableArray *hits = [NSMutableArray array];
+            NSCollectionView *hg = _library ? [_library valueForKey:@"_grid"] : nil;
+            [hg layoutSubtreeIfNeeded];
+            for (NSUInteger i = 0; i < (NSUInteger)[hg numberOfItemsInSection:0]; i++) [hits addObject:[[hg itemAtIndex:i] valueForKey:@"match"] ?: @"-"];
+            NSResponder *fr = _library.window.firstResponder;
+            NSDictionary *s = @{ @"hits": hits, @"focus": !_library ? @"" : fr == hg ? @"grid" : [fr isKindOfClass:NSText.class] ? @"search" : fr == ((AlbumPage *)[_library valueForKey:@"_page"]).keyView ? @"page" : @"?",
+                @"caret": @([fr isKindOfClass:NSTextView.class] ? (NSInteger)((NSTextView *)fr).selectedRange.location : -1), @"n": c[@"n"], @"items": names, @"bad": bad, @"cur": @(_cur), @"track": _trackIndex == NSNotFound ? @(-1) : @(_trackIndex),
                 @"pos": @([self position]), @"playing": @(_player.rate != 0), @"opening": @(_opening), @"restored": @(_restored), @"rows": rows,
                 @"list": @(!_list.hidden), @"button": @(!_listButton.hidden), @"left": _listButton.title, @"height": @(_win.contentView.frame.size.height),
                 @"hint": @(!_hint.hidden), @"alert": @(_alert != nil), @"awake": @(_activity != nil), @"sub": _win.subtitle, @"window": @(_win.visible), @"library": @(_library.window.visible), @"bar": _library.barShown ? _library.bar.summary : @"", @"page": _library && ![[_library valueForKey:@"_page"] isHidden] ? [[_library valueForKey:@"_page"] summary] : @"", @"picked": @(_library ? [(NSTableView *)((AlbumPage *)[_library valueForKey:@"_page"]).keyView selectedRow] : -1),
@@ -211,6 +218,16 @@ def cases(t):
             (14.4, 'open', [0, False], {}), (16.5, 'state', [], {'playing': True, 'window': False}),
             (16.7, 'closelibrary', [], {'library': False, 'window': True, 'playing': True})], [   # else the music would stop
             (3, 'state', [], {'library': False, 'window': True, 'restored': True})]],
+        'search': [[
+            (.5, 'library', [f'{t}/lib'], {}), (3, 'key', ['f', 'cmd'], {'focus': 'search', 'hits': ['', '']}),
+            (3.2, 'type', ['hiv'], {'albums': ['One'], 'hits': ['♪ Hiver'], 'focus': 'search', 'caret': 3}),
+            (3.3, 'key', ['\uf702'], {'caret': 2}),   # ← moves in the text, no skip
+            (3.4, 'key', ['\r'], {'focus': 'grid', 'selected': 0, 'items': []}),
+            (3.6, 'click', [0, 1], {}), (4.2, 'state', [], {'focus': 'page', 'picked': 1, 'page': lambda p: '*Hiver' in p and '*Été' not in p, 'items': []}),
+            (4.4, 'key', ['\r'], {'opening': True}), (7, 'state', [], {'playing': True, 'track': 1}),
+            (7.2, 'key', ['\x1b'], {'page': '', 'query': 'hiv', 'focus': 'grid'}), (7.4, 'key', ['\x1b'], {'query': '', 'albums': ['Two', 'One'], 'hits': ['', '']}),
+            (7.6, 'key', ['f', 'cmd'], {'focus': 'search'}), (7.7, 'type', ['part'], {'albums': ['Two'], 'hits': ['♪ Part 1  +1']}),
+            (7.8, 'key', ['\x1b'], {'query': '', 'focus': 'search'}), (7.9, 'key', ['\uf701'], {'focus': 'grid', 'selected': 0})]],
         'sorting': [[
             (.5, 'library', [f'{t}/lib'], {}), (3, 'state', [], {'albums': ['Two', 'One'], 'order': 'By Artist, Ascending'}),
             (3.2, 'order', ['Descending'], {'albums': ['One', 'Two'], 'order': 'By Artist, Descending'}),

@@ -9,6 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// playing: the open item's path and track, to mark it.
 - (void)showAlbum:(LibraryAlbum *)a cover:(nullable NSImage *)cover playing:(nullable NSString *)path track:(NSUInteger)track;
 @property (readonly, nullable) LibraryAlbum *album;
+@property (copy, nullable) NSString *search;     // marks the tracks it finds; set before showAlbum:
+- (void)selectFirstFound;                       // so that Return plays it
 @property (copy, nullable) void (^onBack)(void), (^onFinder)(void);
 @property (copy, nullable) void (^onPlay)(BOOL add);
 @property (copy, nullable) void (^onTrack)(NSUInteger disc, NSUInteger track);

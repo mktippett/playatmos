@@ -36,6 +36,8 @@ int main(int argc, char **argv) { @autoreleasepool {
         for (LibraryAlbum *a in [l albumsMatching:argc > 4 ? @(argv[4]) : @"" order:argc > 5 ? atoi(argv[5]) : 0 descending:argc > 6 && atoi(argv[6])]) {
             printf("album %s | %s | %s | %lu | %.1f | %s | %s | %lu | %s%s\n", a.artist.UTF8String ?: "-", a.title.UTF8String, a.year.UTF8String ?: "-", (unsigned long)a.tracks.count,
                    a.duration, a.poster ? "poster" : a.thumb ? "cover" : "-", a.format.UTF8String ?: "-", (unsigned long)a.paths.count, a.paths[0].UTF8String, [l isOffline:a] ? " offline" : "");
+            if (argc > 4) for (NSString *t in [a.tracks objectsAtIndexes:[a tracksMatching:@(argv[4])]]) printf("found %s\n", t.UTF8String);
+            if (argc > 4) for (NSString *t in [a.tracks objectsAtIndexes:[a allTracksMatching:@(argv[4])]]) printf("marked %s\n", t.UTF8String);
             for (LibraryAlbum *x in a.discs) printf("starts %s | %s\n", x.paths[0].UTF8String, [[x.starts valueForKey:@"stringValue"] componentsJoinedByString:@" "].UTF8String);
         }
         for (NSString *p in l.problems) printf("problem %s\n", p.UTF8String);

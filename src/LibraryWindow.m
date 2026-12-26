@@ -106,9 +106,10 @@ static NSString *lengthText(double s) {
 @interface AlbumItem : NSCollectionViewItem
 @property (readonly) CoverView *cover;
 - (void)showAlbum:(LibraryAlbum *)a image:(nullable NSImage *)im playing:(BOOL)playing offline:(BOOL)offline shape:(CGFloat)shape film:(BOOL)film watched:(double)watched;
+@property (copy) NSString *match;   // a third line: the track that was searched for
 @end
 @implementation AlbumItem {
-    NSTextField *_title, *_sub;
+    NSTextField *_title, *_sub, *_match;
     NSLayoutConstraint *_shape;   // height / width
 }
 - (void)loadView {
@@ -123,7 +124,10 @@ static NSString *lengthText(double s) {
     _sub.font = [NSFont systemFontOfSize:12];
     _sub.textColor = NSColor.secondaryLabelColor;
     _sub.lineBreakMode = NSLineBreakByTruncatingTail;
-    for (NSView *s in @[_cover, _title, _sub]) {
+    _match = [NSTextField labelWithString:@""];
+    _match.font = [NSFont systemFontOfSize:12];
+    _match.lineBreakMode = NSLineBreakByTruncatingTail;
+    for (NSView *s in @[_cover, _title, _sub, _match]) {
         s.translatesAutoresizingMaskIntoConstraints = NO;
         [s setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
         [v addSubview:s];
@@ -134,6 +138,7 @@ static NSString *lengthText(double s) {
         [_cover.topAnchor constraintEqualToAnchor:v.topAnchor],
         [_title.topAnchor constraintEqualToAnchor:_cover.bottomAnchor constant:8],
         [_sub.topAnchor constraintEqualToAnchor:_title.bottomAnchor constant:2],
+        [_match.topAnchor constraintEqualToAnchor:_sub.bottomAnchor constant:2],
     ]];
     _shape = [_cover.heightAnchor constraintEqualToAnchor:_cover.widthAnchor];
     _shape.active = YES;
@@ -169,6 +174,8 @@ static NSString *lengthText(double s) {
     self.view.toolTip = tip;
 }
 - (void)setSelected:(BOOL)s { super.selected = s; _cover.selected = s; }
+- (NSString *)match { return _match.stringValue; }
+- (void)setMatch:(NSString *)m { _match.stringValue = m; }
 @end
 
 // ---------------------------------------------------------------------------
@@ -237,6 +244,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     NSCache<NSString *, NSImage *> *_images;
     CGFloat _laidOutWidth;
     NSLayoutConstraint *_barHeight;
+    BOOL _showsMatches;          // some album was found by a track: room for its title
     AlbumPage *_page;            // over the grid, hidden: none
     NSTimeInterval _pageOpened;  // by a click, which may be the first of two
 }
@@ -361,15 +369,18 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     for (Library *l in @[music, movies]) { __weak Library *wl = l; l.onChange = ^{ LibraryWindow *s = ws; if (s && s->_lib == wl) [s refresh]; }; }
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh) name:NSWindowDidBecomeKeyNotification object:_window];   // how far films were watched
     [self fillOrder];
-    // The arrows are menu shortcuts (skip 10 s), and menus come first: hand them to the grid here.
+    // The arrows are menu shortcuts (skip 10 s), and menus come first: hand them to the grid and the search field here.
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
         LibraryWindow *s = ws;
         if (s && !s->_page.hidden && e.window == s->_window && ![s->_window.firstResponder isKindOfClass:NSText.class] &&
             (e.keyCode == 53 || (e.keyCode == 126 && e.modifierFlags & NSEventModifierFlagCommand))) { [s closePage]; return nil; }   // Esc, ⌘↑
         unichar c = e.charactersIgnoringModifiers.length ? [e.charactersIgnoringModifiers characterAtIndex:0] : 0;
         BOOL arrow = c >= NSUpArrowFunctionKey && c <= NSRightArrowFunctionKey && !(e.modifierFlags & NSEventModifierFlagCommand);
-        if (!s || !arrow || e.window != s->_window || s->_window.firstResponder != s->_grid) return e;
-        [s->_grid keyDown:e];
+        if (!s || e.window != s->_window) return e;
+        NSResponder *r = s->_window.firstResponder;
+        if (e.keyCode == 53 && r == s->_grid && s->_search.stringValue.length) { [s clearSearch]; return nil; }
+        if (!arrow || (r != s->_grid && ![r isKindOfClass:NSText.class])) return e;   // NSText: the search field
+        [r keyDown:e];
         return nil;
     }];
     // A click opens the album's page at once; if it was the first of a double click, the second one plays the album.
@@ -434,6 +445,9 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
 - (void)refresh {
     NSString *sel = [self albumAt:_grid.selectionIndexPaths.anyObject].paths[0];
     _shown = [_lib albumsMatching:_search.stringValue order:_by descending:[self isDescending]];
+    BOOL matches = NO;
+    for (LibraryAlbum *a in _shown) if ((matches = [a tracksMatching:_search.stringValue].count > 0)) break;
+    if (matches != _showsMatches) { _showsMatches = matches; [_grid.collectionViewLayout invalidateLayout]; }
     [_grid reloadData];
     for (NSUInteger i = 0; sel && i < _shown.count; i++)
         if ([_shown[i].paths[0] isEqualToString:sel]) _grid.selectionIndexPaths = [NSSet setWithObject:[NSIndexPath indexPathForItem:(NSInteger)i inSection:0]];
@@ -462,6 +476,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
 - (void)showPageOf:(nullable LibraryAlbum *)a {
     if (!a || [self films]) return;
     [self fillPage:a];
+    [_page selectFirstFound];
     _page.hidden = NO;
     _scroll.hidden = YES;
     _pageOpened = NSProcessInfo.processInfo.systemUptime;
@@ -473,7 +488,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     _scroll.hidden = NO;
     if (![_window.firstResponder isKindOfClass:NSText.class]) [_window makeFirstResponder:_grid];   // not while typing
 }
-- (void)fillPage:(LibraryAlbum *)a { [_page showAlbum:a cover:[self pictureOf:a] playing:_playingPath track:_playingTrack]; }
+- (void)fillPage:(LibraryAlbum *)a { _page.search = _search.stringValue; [_page showAlbum:a cover:[self pictureOf:a] playing:_playingPath track:_playingTrack]; }
 // After a scan the album may have changed, or be gone.
 - (void)updatePage {
     if (_page.hidden) return;
@@ -503,6 +518,25 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
 
 // --- Actions ---
 - (void)controlTextDidChange:(NSNotification *)n { [self closePage]; [self refresh]; [_grid scrollPoint:NSZeroPoint]; }
+- (void)find {
+    [_window makeKeyAndOrderFront:nil];
+    [_window makeFirstResponder:_search];   // selects what is in it
+}
+- (void)clearSearch { _search.stringValue = @""; [self controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:_search]]; }
+- (void)leaveSearch {
+    if (!_page.hidden) { [_window makeFirstResponder:_page.keyView]; return; }
+    [_window makeFirstResponder:_grid];
+    if (!_shown.count) return;
+    if (!_grid.selectionIndexPaths.count) _grid.selectionIndexPaths = [NSSet setWithObject:[NSIndexPath indexPathForItem:0 inSection:0]];
+    [_grid scrollToItemsAtIndexPaths:_grid.selectionIndexPaths scrollPosition:NSCollectionViewScrollPositionNearestHorizontalEdge];
+}
+// ↓ and Return go on to the albums, Esc empties the field, and leaves it if it is empty.
+- (BOOL)control:(NSControl *)c textView:(NSTextView *)v doCommandBySelector:(SEL)s {
+    if (s == @selector(cancelOperation:) && _search.stringValue.length) { [self clearSearch]; return YES; }
+    if (s != @selector(moveDown:) && s != @selector(insertNewline:) && s != @selector(cancelOperation:)) return NO;
+    if (s == @selector(cancelOperation:) || _shown.count) [self leaveSearch];
+    return YES;
+}
 - (void)orderChanged:(id)s {
     [self closePage];
     NSInteger tag = _order.selectedTag;
@@ -599,6 +633,9 @@ static NSMenuItem *entry(NSMenu *m, NSString *title, id target, SEL action, id o
     LibraryAlbum *a = [self albumAt:p];
     [it showAlbum:a image:[self pictureOf:a] playing:[self isPlaying:a] offline:[_lib isOffline:a]
               shape:[self shape] film:[self films] watched:[self films] && self.watched ? self.watched(a.paths[0]) : 0];
+    NSIndexSet *found = [a tracksMatching:_search.stringValue];
+    NSString *more = found.count > 1 ? [NSString stringWithFormat:@"  +%lu", (unsigned long)found.count - 1] : @"";
+    it.match = found.count ? [NSString stringWithFormat:@"♪ %@%@", a.tracks[found.firstIndex], more] : @"";
     __weak LibraryWindow *ws = self;
     it.cover.onButton = ^(BOOL add) { [ws openAlbum:a add:add]; };
     return it;
@@ -608,7 +645,7 @@ static NSMenuItem *entry(NSMenu *m, NSString *title, id target, SEL action, id o
     CGFloat w = _scroll.contentSize.width - 2 * kMargin;
     CGFloat n = MAX(1, floor((w + kGap) / (([self shape] > 1 ? kMinPoster : [self films] ? kMinStill : kMinCover) + kGap)));
     CGFloat side = floor((w - (n - 1) * kGap) / n);
-    return NSMakeSize(side, round(side * [self shape]) + kTextHeight);
+    return NSMakeSize(side, round(side * [self shape]) + kTextHeight + (_showsMatches ? 17 : 0));
 }
 - (void)resized:(NSNotification *)n {
     if (_scroll.contentSize.width == _laidOutWidth) return;

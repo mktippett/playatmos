@@ -32,12 +32,12 @@
 @end
 
 @interface PlayingRowView : NSTableRowView
-@property BOOL playing;
+@property BOOL playing, found;
 @end
 @implementation PlayingRowView
 - (void)drawBackgroundInRect:(NSRect)r {
-    if (!self.playing) return;
-    [[NSColor.controlAccentColor colorWithAlphaComponent:0.45] setFill];
+    if (!self.playing && !self.found) return;
+    [self.playing ? [NSColor.controlAccentColor colorWithAlphaComponent:0.45] : [NSColor.systemYellowColor colorWithAlphaComponent:0.18] setFill];
     NSRectFillUsingOperation(self.bounds, NSCompositingOperationSourceOver);
 }
 @end
@@ -104,6 +104,13 @@ static CGFloat rowHeight(ListRow *r) { return r.kind == ListRowItem || r.kind ==
     return nil;
 }
 - (NSView *)keyView { return _table; }
+- (void)selectFirstFound {
+    for (NSUInteger i = 0; i < _rows.count; i++) if (_rows[i].found) {
+        [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:i] byExtendingSelection:NO];
+        [_table scrollRowToVisible:(NSInteger)i];
+        return;
+    }
+}
 - (CGFloat)naturalHeight {
     CGFloat h = 2 * kPad;
     for (ListRow *r in _rows) h += rowHeight(r);
@@ -125,6 +132,7 @@ static CGFloat rowHeight(ListRow *r) { return r.kind == ListRowItem || r.kind ==
 - (NSTableRowView *)tableView:(NSTableView *)t rowViewForRow:(NSInteger)k {
     PlayingRowView *v = [PlayingRowView new];
     v.playing = _rows[(NSUInteger)k].playing;
+    v.found = _rows[(NSUInteger)k].found;
     return v;
 }
 

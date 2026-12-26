@@ -56,8 +56,9 @@ window and goes on when it is closed. A film opens it, and pauses when it is clo
 
 Music lists albums with height channels (7.1.4 or 5.1.4, WavPack or WAV); other formats aren't listed yet. An album is
 a file, with its cue sheet if there is one, or a folder of tracks. The discs of a set, in folders such as `disc1` and
-`disc2` side by side, are shown as one album and play one after the other. The search field looks in albums, artists,
-years and track titles. The menu beside it sorts, ascending or descending (By Date: when the files were last changed).
+`disc2` side by side, are shown as one album and play one after the other. The search field (⌘F) looks in albums, artists,
+years and track titles, for words that begin with what you type. An album found by a track shows its title under the
+cover, and its page opens with that track selected; ↓ or Return goes on to the covers, Esc empties the field. The menu beside it sorts, ascending or descending (By Date: when the files were last changed).
 A click on a cover opens the album's page, with its tracks: double-click one (or Return) to
 start there, Esc goes back. Double-click or Return on a cover plays the album, with ⌥ it is queued; the buttons over a
 cover do the same.

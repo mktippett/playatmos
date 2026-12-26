@@ -19,13 +19,81 @@ static const double kSaveEvery = 15;     // seconds, while a scan finds new thin
 @interface LibraryAlbum ()
 @property (readonly) NSString *path;        // the first of paths
 @property (readonly) NSString *signature;   // of the files it was read from; changes when they do
-@property (readonly) NSString *searchText;
+- (BOOL)matches:(NSArray<NSString *> *)words;   // from searchWords
 @property (readwrite) NSArray<LibraryAlbum *> *discs;
 @property (readonly, nullable) NSDate *asked;   // when a poster was looked for
 @end
 
+// For searching: small letters without accents, and one space before each word: "Don't Stop!" -> " dont stop".
+static NSString *plain(NSString *s) {
+    NSMutableString *m = [s mutableCopy];
+    CFStringTransform((__bridge CFMutableStringRef)m, NULL, CFSTR("Latin-ASCII"), false);   // ø, ß, curly quotes
+    [m replaceOccurrencesOfString:@"'" withString:@"" options:NSLiteralSearch range:NSMakeRange(0, m.length)];
+    NSString *f = [m stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch | NSWidthInsensitiveSearch locale:nil];
+    NSMutableString *r = [NSMutableString string];
+    for (NSString *w in [f componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet]) if (w.length) [r appendFormat:@" %@", w];
+    return r;
+}
+// "7.1.4" stays together, as " 7 1 4".
+static NSArray<NSString *> *searchWords(NSString *text) {
+    NSMutableArray *r = [NSMutableArray array];
+    for (NSString *w in [text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) {
+        NSString *p = plain(w);
+        if (!p.length) continue;
+        // Chinese and Japanese have no spaces between words: found anywhere.
+        [r addObject:[p characterAtIndex:1] >= 0x2E80 ? [p substringFromIndex:1] : p];
+    }
+    return r;
+}
+static BOOL has(NSString *plainText, NSString *word) { return [plainText rangeOfString:word options:NSLiteralSearch].location != NSNotFound; }
+
 @implementation LibraryAlbum {
     NSArray<LibraryAlbum *> *_set;
+    NSString *_plainHead;                  // for searching, made when first needed
+    NSArray<NSString *> *_plainTracks;
+}
+- (void)preparePlain {
+    if (_plainHead) return;
+    NSMutableArray *head = [NSMutableArray arrayWithObject:plain(_title)], *t = [NSMutableArray array];
+    for (NSString *s in @[_artist ?: @"", _year ?: @"", _format ?: @""]) [head addObject:plain(s)];
+    for (NSString *s in _tracks) [t addObject:plain(s)];
+    _plainTracks = t;
+    _plainHead = [head componentsJoinedByString:@"\n"];
+}
+- (BOOL)matches:(NSArray<NSString *> *)words {
+    [self preparePlain];
+    for (NSString *w in words) {
+        BOOL any = has(_plainHead, w);
+        for (NSUInteger i = 0; !any && i < _plainTracks.count; i++) any = has(_plainTracks[i], w);
+        if (!any) return NO;
+    }
+    return YES;
+}
+- (NSIndexSet *)tracksMatching:(NSString *)text {
+    [self preparePlain];
+    NSMutableArray<NSString *> *missing = [NSMutableArray array];
+    for (NSString *w in searchWords(text)) if (!has(_plainHead, w)) [missing addObject:w];
+    return [self tracksWith:missing];
+}
+- (NSIndexSet *)allTracksMatching:(NSString *)text {
+    NSMutableIndexSet *r = [[self tracksMatching:text] mutableCopy];
+    NSArray<NSString *> *words = searchWords(text);
+    for (NSUInteger i = 0; words.count && i < _plainTracks.count; i++) {
+        BOOL all = YES;
+        for (NSString *w in words) all &= has(_plainTracks[i], w);
+        if (all) [r addIndex:i];
+    }
+    return r;
+}
+- (NSIndexSet *)tracksWith:(NSArray<NSString *> *)missing {
+    NSMutableIndexSet *all = [NSMutableIndexSet indexSet], *some = [NSMutableIndexSet indexSet];
+    for (NSUInteger i = 0; missing.count && i < _plainTracks.count; i++) {
+        NSUInteger n = 0;
+        for (NSString *w in missing) n += has(_plainTracks[i], w);
+        if (n) [some addIndex:i];
+        if (n == missing.count) [all addIndex:i];
+    }
+    return all.count ? all : some;   // some: the words are in different tracks
 }
 - (NSArray<LibraryAlbum *> *)discs { return _set ?: @[self]; }
 - (void)setDiscs:(NSArray<LibraryAlbum *> *)d { _set = d; }
@@ -42,12 +110,6 @@ static const double kSaveEvery = 15;     // seconds, while a scan finds new thin
     _starts = [d[@"starts"] isKindOfClass:NSArray.class] ? d[@"starts"] : @[];
     _duration = [d[@"duration"] doubleValue];
     _date = [d[@"date"] isKindOfClass:NSDate.class] ? d[@"date"] : NSDate.distantPast;
-    NSMutableArray *t = [NSMutableArray arrayWithObject:_title];
-    if (_artist) [t addObject:_artist];
-    if (_year) [t addObject:_year];
-    if (_format) [t addObject:_format];
-    [t addObjectsFromArray:_tracks];
-    _searchText = [t componentsJoinedByString:@"\n"];
     return self;
 }
 - (NSDictionary *)dictionary {
@@ -596,13 +658,8 @@ static NSString *formatOf(AlbumPart *p) {
 
 - (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text order:(LibraryOrder)order descending:(BOOL)descending {
     NSMutableArray *r = [NSMutableArray array];
-    NSArray *words = [text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    for (LibraryAlbum *a in _albums) {
-        BOOL all = YES;
-        for (NSString *w in words)
-            if (w.length && [a.searchText rangeOfString:w options:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch].location == NSNotFound) { all = NO; break; }
-        if (all) [r addObject:a];
-    }
+    NSArray *words = searchWords(text);
+    for (LibraryAlbum *a in _albums) if ([a matches:words]) [r addObject:a];
     return sorted(r, order, descending);
 }
 @end

@@ -36,7 +36,7 @@ def scan(idx, arg='', search='', order=0, kind='library', down=0):
     r = subprocess.run([exe, kind, idx, arg, search, str(order), str(down)], capture_output=True, text=True, timeout=60)
     if r.returncode:
         sys.exit(f'atmostest failed ({r.returncode}): {r.stderr[-500:]}')
-    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, raw=r.stdout)
+    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, found=[], marked=[], raw=r.stdout)
     for line in r.stdout.splitlines():
         kind, _, rest = line.partition(' ')
         if kind == 'known':
@@ -46,6 +46,8 @@ def scan(idx, arg='', search='', order=0, kind='library', down=0):
         if kind == 'starts':
             p, _, times = rest.partition(' | ')
             d['starts'][p] = [float(x) for x in times.split()]
+        if kind in ('found', 'marked'):
+            d[kind].append(rest)
         if kind == 'root':
             d['roots'].append(rest)
         if kind == 'problem':
@@ -104,6 +106,18 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     check('order: artist, descending, their albums as before', [x for x in dn if x[0] == 'M'], [x for x in up if x[0] == 'M'])
     check('order: artist, descending', [a for a, _ in dn], [a for a, _ in up][::-1])
     check('search: track and artist, no accents', scan(idx, search='ete zoe')['titles'], ['One'])
+    for q, titles, found in (('hiv', ['One'], ['Hiver']), ('iver', [], []), ('two part', ['Two'], ['Part 1', 'Part 2', 'Part 3']), ('one', ['One'], []),
+                             ('part-2', ['Two'], ['Part 2']), ("p'art", ['Two'], ['Part 1', 'Part 2', 'Part 3']), ('7.1.4 abe', ['Two'], []), ('7.1.2', [], []),
+                             ('ete hiver', ['One'], ['Été', 'Hiver']), ('  -  ', everything, [])):
+        s = scan(idx, search=q)
+        check(f'search: {q!r}', (s['titles'], s['found']), (titles, found))
+    # A track named like its album: marked on the page, but not what the album was found by.
+    make(f'{t}/song/Song.wv', secs=2, artist='Q', album='Song')
+    with open(f'{t}/song/Song.cue', 'w') as f:
+        f.write('PERFORMER "Q"\nTITLE "Song"\nFILE "Song.wv" WAVE\n  TRACK 01 AUDIO\n    TITLE "First"\n    INDEX 01 00:00:00\n'
+                '  TRACK 02 AUDIO\n    TITLE "Song"\n    INDEX 01 00:01:00\n')
+    s = scan(f'{t}/idx_song', f'{t}/song', search='song')
+    check('search: track named like its album', (s['found'], s['marked']), ([], ['Song']))
     check('index remembered', scan(idx)['known'], 5)
     check('folder within a folder', 'already there' in scan(idx, f'{lib}/a')['raw'], True)
 

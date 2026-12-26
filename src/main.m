@@ -405,6 +405,7 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     [view addItem:item(@"Show Track List", @selector(toggleList:), @"l")];
     [view addItem:item(@"Player", @selector(showPlayer:), @"P")];     // ⇧⌘P
     [view addItem:item(@"Library", @selector(showLibrary:), @"L")];   // ⇧⌘L
+    [view addItem:item(@"Find in Library", @selector(findInLibrary:), @"f")];
     viewItem.submenu = view;
     NSApp.mainMenu = bar;
 }
@@ -575,6 +576,10 @@ static NSArray<NSURL *> *askForFiles(NSString *prompt) {
     _library.playingPath = [self openItem].url.path;
     [self updateBar];
     [_prefs setBool:YES forKey:kLibraryKey];
+}
+- (void)findInLibrary:(id)s {
+    if (!_library.window.visible) [self showLibrary:nil];
+    [_library find];
 }
 - (void)showPlayer:(id)s { _playerClosed = NO; [_win makeKeyAndOrderFront:nil]; }
 - (BOOL)playerHidden { return !_win.visible && !_win.miniaturized; }

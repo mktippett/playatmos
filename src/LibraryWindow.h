@@ -21,6 +21,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// How much of a film has been watched, 0 to 1; asked when the grid is drawn.
 @property (copy, nullable) double (^watched)(NSString *path);
 - (void)show;            // and look for changes
+- (void)find;            // to the search field
 - (void)addFolder;       // asks which
 @end
 

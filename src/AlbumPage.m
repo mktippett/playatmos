@@ -91,6 +91,8 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
 }
 - (NSArray<ListRow *> *)rowsPlaying:(NSString *)path track:(NSUInteger)track {
     NSMutableArray<ListRow *> *rows = [NSMutableArray array];
+    NSIndexSet *found = [_album allTracksMatching:_search ?: @""];   // counted through all discs
+    NSUInteger before = 0;
     for (NSUInteger d = 0; d < _album.discs.count; d++) {
         LibraryAlbum *disc = _album.discs[d];
         BOOL open = samePath(disc.paths[0], path);
@@ -119,14 +121,17 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
             r.number = [NSString stringWithFormat:@"%lu", (unsigned long)k + 1];
             r.track = k;
             r.playing = open && k == track;
+            r.found = [found containsIndex:before + k];
         }
+        before += t.count;
     }
     return rows;
 }
 - (NSView *)keyView { return _list.keyView; }
+- (void)selectFirstFound { [_list selectFirstFound]; }
 - (NSString *)summary {
     NSMutableArray *r = [NSMutableArray array];
-    for (ListRow *x in _list.rows) [r addObject:[NSString stringWithFormat:@"%@%@ %@", x.playing ? @">" : @"", x.title, x.detail]];
+    for (ListRow *x in _list.rows) [r addObject:[NSString stringWithFormat:@"%@%@%@ %@", x.playing ? @">" : @"", x.found ? @"*" : @"", x.title, x.detail]];
     return [NSString stringWithFormat:@"%@ | %@ | %@", _title.stringValue, _facts.stringValue, [r componentsJoinedByString:@", "]];
 }
 

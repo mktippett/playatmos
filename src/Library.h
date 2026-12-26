@@ -22,6 +22,10 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 @property (readonly) NSDate *date;               // of its newest audio file
 @property (readonly, nullable) NSString *thumb;  // small copy of the cover, on this Mac
 @property (readonly, nullable) NSString *poster; // likewise, a film's poster from TMDB
+/// The tracks a search found the album by; none if its title, artist, year and format are enough.
+- (NSIndexSet *)tracksMatching:(NSString *)text;
+/// The same, and the tracks that have all the words themselves.
+- (NSIndexSet *)allTracksMatching:(NSString *)text;
 @end
 
 typedef NS_ENUM(NSInteger, LibraryOrder) { LibraryByArtist, LibraryByTitle, LibraryByYear, LibraryByDate };
@@ -51,7 +55,8 @@ typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
 /// In a folder that couldn't be reached at the last scan (a share that isn't mounted).
 - (BOOL)isOffline:(LibraryAlbum *)album;
 - (BOOL)isRootOffline:(NSString *)root;
-/// Every word of `text` occurs in the title, artist, year or a track title; accents and case don't matter.
+/// Every word of `text` begins a word of the title, artist, year, format or a track title; accents, case and
+/// punctuation don't matter.
 - (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text order:(LibraryOrder)order descending:(BOOL)descending;
 @end
 
