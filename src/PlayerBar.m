@@ -3,7 +3,7 @@
 
 @implementation PlayerBar {
     NSImageView *_cover;
-    NSTextField *_title, *_detail, *_now, *_length;
+    NSTextField *_title, *_detail, *_format, *_now, *_length;
     NSButton *_previous, *_play, *_next, *_open;
     NSSlider *_time, *_volume;
     double _seconds;
@@ -40,6 +40,11 @@ static NSTextField *label(CGFloat size, NSColor *color) {
     _title = label(13, NSColor.labelColor);
     _title.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
     _detail = label(12, NSColor.secondaryLabelColor);
+    _format = label(11, [NSColor colorWithWhite:1 alpha:0.45]);
+    NSStackView *text = [NSStackView stackViewWithViews:@[_title, _detail, _format]];   // empty lines are left out
+    text.orientation = NSUserInterfaceLayoutOrientationVertical;
+    text.alignment = NSLayoutAttributeLeading;
+    text.spacing = 2;
     _now = label(11, NSColor.secondaryLabelColor);
     _now.alignment = NSTextAlignmentRight;
     _length = label(11, NSColor.secondaryLabelColor);
@@ -51,23 +56,23 @@ static NSTextField *label(CGFloat size, NSColor *color) {
     _time.continuous = NO;           // seeks once, where it is let go
     _volume = [NSSlider sliderWithValue:1 minValue:0 maxValue:1 target:self action:@selector(volume:)];
     _volume.toolTip = @"Volume";
+    _time.accessibilityLabel = @"Position";
+    _volume.accessibilityLabel = @"Volume";
     for (NSSlider *s in @[_time, _volume]) { s.controlSize = NSControlSizeSmall; s.refusesFirstResponder = YES; }
     NSImageView *speaker = [NSImageView imageViewWithImage:symbol(@"speaker.wave.2.fill", @"Volume", 11)];
     speaker.contentTintColor = NSColor.secondaryLabelColor;
     NSView *line = [NSView new];
     line.wantsLayer = YES;
     line.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.12].CGColor;
-    for (NSView *v in @[line, _cover, _title, _detail, _previous, _play, _next, _now, _time, _length, speaker, _volume, _open]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self addSubview:v]; }
+    for (NSView *v in @[line, _cover, text, _previous, _play, _next, _now, _time, _length, speaker, _volume, _open]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self addSubview:v]; }
     NSLayoutConstraint *wide = [_time.widthAnchor constraintEqualToAnchor:self.widthAnchor multiplier:0.34];
     [NSLayoutConstraint activateConstraints:@[
         [line.topAnchor constraintEqualToAnchor:self.topAnchor], [line.heightAnchor constraintEqualToConstant:1],
         [line.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [line.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
         [_cover.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14], [_cover.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
         [_cover.widthAnchor constraintEqualToConstant:52], [_cover.heightAnchor constraintEqualToConstant:52],
-        [_title.leadingAnchor constraintEqualToAnchor:_cover.trailingAnchor constant:12], [_title.bottomAnchor constraintEqualToAnchor:self.centerYAnchor constant:-1],
-        [_title.trailingAnchor constraintLessThanOrEqualToAnchor:_now.leadingAnchor constant:-8],
-        [_detail.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor], [_detail.topAnchor constraintEqualToAnchor:self.centerYAnchor constant:2],
-        [_detail.trailingAnchor constraintLessThanOrEqualToAnchor:_now.leadingAnchor constant:-8],
+        [text.leadingAnchor constraintEqualToAnchor:_cover.trailingAnchor constant:12], [text.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [text.trailingAnchor constraintLessThanOrEqualToAnchor:_now.leadingAnchor constant:-8],
         [_play.centerXAnchor constraintEqualToAnchor:self.centerXAnchor], [_play.centerYAnchor constraintEqualToAnchor:self.topAnchor constant:25], [_play.widthAnchor constraintEqualToConstant:32],
         [_previous.centerYAnchor constraintEqualToAnchor:_play.centerYAnchor], [_previous.trailingAnchor constraintEqualToAnchor:_play.leadingAnchor constant:-20],
         [_next.centerYAnchor constraintEqualToAnchor:_play.centerYAnchor], [_next.leadingAnchor constraintEqualToAnchor:_play.trailingAnchor constant:20],
@@ -81,9 +86,11 @@ static NSTextField *label(CGFloat size, NSColor *color) {
     return self;
 }
 
-- (void)showTitle:(NSString *)title detail:(NSString *)detail cover:(NSImage *)cover film:(BOOL)film {
+- (void)showTitle:(NSString *)title detail:(NSString *)detail format:(NSString *)format cover:(NSImage *)cover film:(BOOL)film {
     _title.stringValue = title;
     _detail.stringValue = detail;
+    _format.stringValue = format ?: @"";
+    for (NSTextField *l in @[_title, _detail, _format]) { l.hidden = !l.stringValue.length; l.toolTip = l.stringValue; }   // they may be cut off
     _cover.image = cover ?: symbol(film ? @"film" : @"music.note", @"No cover", 24);
 }
 - (void)showTime:(double)t of:(double)length playing:(BOOL)playing volume:(float)volume {
@@ -93,11 +100,12 @@ static NSTextField *label(CGFloat size, NSColor *color) {
     _time.enabled = length > 0;
     _now.stringValue = length > 0 ? trackClock(t) : @"";
     _length.stringValue = length > 0 ? trackClock(length) : @"";
+    _time.accessibilityValueDescription = length > 0 ? [NSString stringWithFormat:@"%@ of %@", trackClock(t), trackClock(length)] : nil;
     NSString *name = playing ? @"pause.fill" : @"play.fill";
     if (![_play.identifier isEqualToString:name]) { _play.identifier = name; _play.image = symbol(name, playing ? @"Pause" : @"Play", 22); }
 }
 - (void)enablePrevious:(BOOL)previous next:(BOOL)next { _previous.enabled = previous; _next.enabled = next; }
-- (NSString *)summary { return [NSString stringWithFormat:@"%@ | %@ | %@ | %@", _title.stringValue, _detail.stringValue, _length.stringValue, [_play.identifier hasPrefix:@"pause"] ? @"playing" : @"paused"]; }
+- (NSString *)summary { return [NSString stringWithFormat:@"%@ | %@ | %@ | %@ | %@", _title.stringValue, _detail.stringValue, _format.stringValue, _length.stringValue, [_play.identifier hasPrefix:@"pause"] ? @"playing" : @"paused"]; }
 
 - (void)playPause:(id)s { if (_onPlayPause) _onPlayPause(); }
 - (void)previous:(id)s { if (_onPrevious) _onPrevious(); }

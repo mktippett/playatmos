@@ -293,7 +293,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _total.alignment = NSTextAlignmentRight;
     [_total setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
 
-    for (NSView *v in @[_order, _folders]) [v setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    for (NSView *v in @[_section, _order, _folders]) [v setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
 
     NSCollectionViewFlowLayout *fl = [NSCollectionViewFlowLayout new];
     fl.minimumInteritemSpacing = kGap;
@@ -400,6 +400,10 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     [_lib scan];
 }
 
+- (LibraryAlbum *)filmAt:(NSString *)path {
+    for (LibraryAlbum *a in _movies.albums) if (samePath(a.paths[0], path)) return a;
+    return nil;
+}
 - (BOOL)hasFolders { return _music.roots.count || _movies.roots.count; }
 - (void)setBarShown:(BOOL)b { _barShown = b; _bar.hidden = !b; _barHeight.constant = b ? 76 : 0; }
 - (BOOL)films { return _lib == _movies; }
@@ -456,10 +460,11 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     for (LibraryAlbum *a in _shown) { tracks += MAX(a.tracks.count, 1u); secs += a.duration; }
     NSMutableArray *t = [NSMutableArray array];
     if (_shown.count) [t addObjectsFromArray:[self films] ? @[plural(_shown.count, @"film"), lengthText(secs)] : @[plural(_shown.count, @"album"), plural(tracks, @"track"), lengthText(secs)]];
-    if (_lib.scanning) [t addObject:[self films] ? @"looking for films…" : @"looking for albums…"];
-    else if (_lib.problems.count) [t addObject:[NSString stringWithFormat:@"%lu unreadable", (unsigned long)_lib.problems.count]];
+    // First, since a narrow window cuts off the end.
+    if (_lib.scanning) [t insertObject:[self films] ? @"looking for films…" : @"looking for albums…" atIndex:0];
+    else if (_lib.problems.count) [t insertObject:plural(_lib.problems.count, @"problem") atIndex:0];
     _total.stringValue = [t componentsJoinedByString:@" · "];
-    _total.toolTip = _lib.problems.count ? [_lib.problems componentsJoinedByString:@"\n"] : nil;
+    _total.toolTip = [[@[_total.stringValue] arrayByAddingObjectsFromArray:_lib.problems] componentsJoinedByString:@"\n"];
 
     NSString *e = @"";
     if (!_lib.roots.count) e = [self films] ? @"Add the folder that holds your films, or drop it here." : @"Add the folder that holds your 7.1.4 and 5.1.4 albums (WavPack or WAV), or drop it here.";

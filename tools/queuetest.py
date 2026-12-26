@@ -2,12 +2,15 @@
 """Checks the queue, the track list, the year, "last played at launch" and the library window in the real app.
 
   tools/queuetest.py [-v] [--no-tsan] [--only <case>] [--main <main.m>]
+  tools/queuetest.py --shots <folder>
 
 Builds a scratch copy of the app whose main.m gets one addition: it performs the actions in
 QUEUETEST at set times and logs the app's state after each. The copy plays short made-up files
 at volume 0, several launches at once, so windows come and go for about half a minute. One case
 runs with Thread Sanitizer. The project's build and the user's settings are not touched.
 --main tests another version of main.m (to see that the checks can fail). -v prints every state.
+--shots checks nothing: it draws the windows, with the made-up media, to PNGs in <folder>, to look at after
+a change of layout (the system's playback controls come out blank).
 
 Not covered: clicks, keys, drag and drop, full screen, and what reaches the speakers.
 Exit status 1 if a check fails. Needs ffmpeg and what build.sh needs.
@@ -40,6 +43,7 @@ HOOK = r'''
                 for (NSString *p in [(LibraryAlbum *)[[_library valueForKey:@"_shown"] objectAtIndex:[c[@"args"][0] unsignedIntegerValue]] paths]) [a addObject:[NSURL fileURLWithPath:p]];
                 _library.onPlay(a, [c[@"args"][1] boolValue], [[_library valueForKey:@"_section"] selectedSegment] == 1); }
             if ([k isEqual:@"bar"]) { PlayerBar *b = _library.bar; void (^h)(void) = [@{@"play": b.onPlayPause, @"next": b.onNext, @"prev": b.onPrevious, @"open": b.onOpen} objectForKey:c[@"args"][0]]; h(); }
+            if ([k isEqual:@"resize"]) [_library.window setContentSize:NSMakeSize([c[@"args"][0] doubleValue], [c[@"args"][1] doubleValue])];
             if ([k isEqual:@"refresh"]) [_library performSelector:@selector(refresh)];
             if ([k isEqual:@"page"]) { NSInteger n = [c[@"args"][0] integerValue];
                 if (n < 0) [_library performSelector:@selector(closePage)]; else [_library performSelector:@selector(showPage:) withObject:[NSIndexPath indexPathForItem:n inSection:0]]; }
@@ -70,7 +74,7 @@ HOOK = r'''
                     windowNumber:_library.window.windowNumber context:nil characters:ch charactersIgnoringModifiers:ch isARepeat:NO
                     keyCode:[ch isEqual:@" "] ? 49 : [ch isEqual:@"\x1b"] ? 53 : [ch isEqual:@"\r"] ? 36 : [ch characterAtIndex:0] == NSRightArrowFunctionKey ? 124 : [ch characterAtIndex:0] == NSLeftArrowFunctionKey ? 123 : [ch characterAtIndex:0] == NSDownArrowFunctionKey ? 125 : [ch isEqual:@"f"] ? 3 : 0]];
             }
-            if ([k isEqual:@"snap"]) { NSView *v = _library.window.contentView; NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+            if ([k isEqual:@"snap"]) { NSView *v = ([c[@"args"] count] > 1 ? _win : _library.window).contentView.superview; NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
                 [v cacheDisplayInRect:v.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:c[@"args"][0] atomically:YES]; }
             NSMutableString *rows = [NSMutableString string];
             for (ListRow *r in [self listRows]) [rows appendString:@[@"i", @"A", @"W", @"t", @"Q"][(NSUInteger)r.kind]];
@@ -85,12 +89,12 @@ HOOK = r'''
                 @"caret": @([fr isKindOfClass:NSTextView.class] ? (NSInteger)((NSTextView *)fr).selectedRange.location : -1), @"n": c[@"n"], @"items": names, @"bad": bad, @"cur": @(_cur), @"track": _trackIndex == NSNotFound ? @(-1) : @(_trackIndex),
                 @"pos": @([self position]), @"playing": @(_player.rate != 0), @"opening": @(_opening), @"restored": @(_restored), @"rows": rows,
                 @"list": @(!_list.hidden), @"button": @(!_listButton.hidden), @"left": _listButton.title, @"height": @(_win.contentView.frame.size.height),
-                @"hint": @(!_hint.hidden), @"alert": @(_alert != nil), @"awake": @(_activity != nil), @"sub": _win.subtitle, @"window": @(_win.visible), @"library": @(_library.window.visible), @"bar": _library.barShown ? _library.bar.summary : @"", @"page": _library && ![[_library valueForKey:@"_page"] isHidden] ? [[_library valueForKey:@"_page"] summary] : @"", @"picked": @(_library ? [(NSTableView *)((AlbumPage *)[_library valueForKey:@"_page"]).keyView selectedRow] : -1),
+                @"hint": @(!_hint.hidden), @"alert": @(_alert != nil), @"awake": @(_activity != nil), @"sub": _win.subtitle, @"title": _win.title, @"names": [_items valueForKey:@"name"], @"window": @(_win.visible), @"library": @(_library.window.visible), @"bar": _library.barShown ? _library.bar.summary : @"", @"page": _library && ![[_library valueForKey:@"_page"] isHidden] ? [[_library valueForKey:@"_page"] summary] : @"", @"picked": @(_library ? [(NSTableView *)((AlbumPage *)[_library valueForKey:@"_page"]).keyView selectedRow] : -1),
                 @"scrolled": @(_library ? ((AlbumPage *)[_library valueForKey:@"_page"]).keyView.enclosingScrollView.contentView.bounds.origin.y > 0 : NO), @"order": _library ? [[[[[_library valueForKey:@"_order"] itemArray] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"state == 1"]] valueForKey:@"title"] componentsJoinedByString:@", "] : @"", @"volume": @(round(_player.volume * 100)), @"libbutton": @(!_libraryButton.hidden),
                 @"albums": _library ? [[_library valueForKey:@"_shown"] valueForKey:@"title"] : @[], @"marked": _library.playingPath.lastPathComponent ?: @"",
                 @"query": _library ? [[_library valueForKey:@"_search"] stringValue] : @"", @"total": _library ? [[_library valueForKey:@"_total"] stringValue] : @"",
                 @"selected": @(_library ? [[[_library valueForKey:@"_grid"] selectionIndexPaths].anyObject item] : -1),
-                @"year": _cue.year ?: _seg.year ?: @"" };
+                @"chosen": [fr isKindOfClass:NSTextView.class] ? [((NSTextView *)fr).string substringWithRange:((NSTextView *)fr).selectedRange] : @"", @"year": _cue.year ?: _seg.year ?: @"" };
             fprintf(stderr, "QT %s\n", [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:s options:0 error:nil] encoding:NSUTF8StringEncoding].UTF8String);
             if ([k isEqual:@"quit"]) [NSApp terminate:nil];
         });
@@ -206,8 +210,8 @@ def cases(t):
         'library bar': [[
             (.5, 'library', [f'{t}/lib'], {'bar': ''}), (1, 'closeplayer', [], {'window': False, 'library': True}),
             (3, 'open', [1, False], {'window': False, 'bar': lambda b: 'Opening' in b}),
-            (6, 'state', [], {'window': False, 'playing': True, 'bar': 'Été | Zoë · One | 0:04 | playing'}),
-            (6.2, 'bar', ['play'], {'playing': False}), (6.4, 'bar', ['next'], {'track': 1, 'bar': 'Hiver | Zoë · One | 0:04 | paused'}),
+            (6, 'state', [], {'window': False, 'playing': True, 'bar': 'Été | Zoë · One | 7.1.4 · WavPack · 48 kHz · 32-bit | 0:04 | playing'}),
+            (6.2, 'bar', ['play'], {'playing': False}), (6.4, 'bar', ['next'], {'track': 1, 'bar': 'Hiver | Zoë · One | 7.1.4 · WavPack · 48 kHz · 32-bit | 0:04 | paused'}),
             (6.8, 'seek', [1], {'pos': lambda p: 4.9 < p < 5.1}),   # in the track
             (7, 'volume', [.01], {'volume': 1}), (7.2, 'bar', ['open'], {'window': True}), (7.6, 'bar', ['open'], {'window': False, 'library': True}),
             (7.8, 'add', [film], {}), (8, 'bar', ['next'], {'cur': 1, 'opening': True}),
@@ -222,6 +226,7 @@ def cases(t):
             (.5, 'library', [f'{t}/lib'], {}), (3, 'key', ['f', 'cmd'], {'focus': 'search', 'hits': ['', '']}),
             (3.2, 'type', ['hiv'], {'albums': ['One'], 'hits': ['♪ Hiver'], 'focus': 'search', 'caret': 3}),
             (3.3, 'key', ['\uf702'], {'caret': 2}),   # ← moves in the text, no skip
+            (3.35, 'key', ['a', 'cmd'], {'chosen': 'hiv'}),   # needs the Edit menu
             (3.4, 'key', ['\r'], {'focus': 'grid', 'selected': 0, 'items': []}),
             (3.6, 'click', [0, 1], {}), (4.2, 'state', [], {'focus': 'page', 'picked': 1, 'page': lambda p: '*Hiver' in p and '*Été' not in p, 'items': []}),
             (4.4, 'key', ['\r'], {'opening': True}), (7, 'state', [], {'playing': True, 'track': 1}),
@@ -298,8 +303,28 @@ def cases(t):
             lambda: os.remove(f'{t}/gone.flac'), [
             (2.5, 'state', [], {'items': [], 'hint': True, 'alert': False, 'restored': False}),
             (3, 'play', [a2], {}), (5, 'state', [], {'items': ['a2.flac'], 'playing': True, 'hint': False})]],
+        'names and format': [[
+            (.5, 'library', [f'{t}/films'], {}), (.7, 'section', [1], {}), (.9, 'library', [f'{t}/films'], {}),
+            (1.2, 'play', [f'{t}/Songs (2024)/1.flac'], {}), (1.4, 'add', [f'{t}/Songs (2024)/2.flac'], {}),
+            (3.5, 'state', [], {'names': ['Song 1', '2.flac'], 'bar': lambda b: b.startswith('Song 1 | Songs | Mono · FLAC · 48 kHz · '), 'sub': lambda x: x.startswith('Mono · FLAC')}),
+            (3.6, 'next', [], {}), (5.5, 'state', [], {'names': ['Song 1', 'Song 2']}),   # one album, two names
+            (5.6, 'play', [f'{t}/films/Little.Film.2001.1080p.mkv'], {}),
+            (8.5, 'state', [], {'title': 'Little.Film.2001.1080p.mkv', 'bar': lambda b: b.startswith('Little Film | 2001 | Mono · AC-3 · ') and 'kb/s' in b}),
+            (8.6, 'play', [f'{t}/set/Box/disc1'], {'title': 'Box · disc1'}), (11, 'state', [], {'title': 'Box · disc1', 'names': lambda n: 'Box · disc1' in n})]],
+        'notes go away': [[
+            (.5, 'play', [bad, q], {}), (4, 'state', [], {'sub': lambda x: x.startswith('Skipped bad.mkv')}), (16, 'state', [], {'sub': lambda x: x.startswith('Mono · FLAC')})]],
         'first launch ever': [[(2, 'state', [], {'items': [], 'hint': True, 'alert': False})]],
     }
+
+
+def shots(t, folder):
+    """One launch that goes through the screens."""
+    snap = lambda at, name, *player: (at, 'snap', [f'{folder}/{name}.png', *player], {})
+    return [[(.5, 'library', [f'{t}/lib'], {}), (3, 'open', [1, False], {}), snap(6, 'music'),
+             (6.2, 'resize', [700, 480], {}), snap(6.8, 'music-narrow'), (7, 'resize', [980, 640], {}),
+             (7.2, 'page', [0], {}), snap(7.8, 'album-page'), (8, 'page', [-1], {}), (8.1, 'search', ['hiv'], {}), snap(8.6, 'search'), (8.8, 'search', [''], {}),
+             (9, 'play', [f'{t}/Quartets (1974)'], {}), (9.2, 'add', [f'{t}/a2.flac'], {}), snap(12, 'player', 'player'),
+             (12.2, 'section', [1], {}), (12.3, 'library', [f'{t}/films'], {}), (14.5, 'open', [0, False], {}), snap(17.5, 'movies'), snap(17.7, 'film', 'player')]]
 
 
 def run_case(tmp, name, launches, exe, suite, verbose):
@@ -346,7 +371,12 @@ def main():
     ap.add_argument('--no-tsan', action='store_true')
     ap.add_argument('--only', default='', help='only the cases whose name contains this')
     ap.add_argument('--main', default=f'{ROOT}/src/main.m')
+    ap.add_argument('--shots', metavar='FOLDER', help='draw the screens instead of checking')
     o = ap.parse_args()
+    if o.shots:
+        o.no_tsan = True
+        o.shots = os.path.abspath(o.shots)
+        os.makedirs(o.shots, exist_ok=True)
     failed = 0
     with tempfile.TemporaryDirectory(prefix='queuetest') as tmp:
         tmp = os.path.realpath(tmp)
@@ -354,14 +384,21 @@ def main():
             jobs = [ex.submit(build, tmp, o.main, not o.no_tsan), ex.submit(media, tmp)]
             for j in jobs:
                 j.result()
+        if o.shots:
+            bad = run_case(tmp, 'shots', shots(tmp, o.shots), f'{tmp}/app', f'local.playatmos.queuetest{os.getpid()}.shots', o.v)
+            print(*bad, *sorted(f for f in os.listdir(o.shots) if f.endswith('.png')), sep='\n')
+            return 1 if bad else 0
         todo = [(n, c, f'{tmp}/app') for n, c in cases(tmp).items() if o.only in n]
         if not o.no_tsan:
             n = 'album, list, queue'
             todo.append((n + ' (Thread Sanitizer)', cases(tmp)[n], f'{tmp}/app_tsan'))
+        # ⌘A goes to the active app's key window, which the other copies would take away: this case runs last, by itself.
+        alone = {n: (c, exe, f'local.playatmos.queuetest{os.getpid()}.alone') for n, c, exe in todo if n == 'search'}
+        todo.sort(key=lambda x: x[0] in alone)
         with ThreadPoolExecutor(5) as ex:
-            res = [(n, ex.submit(run_case, tmp, n, c, exe, f'local.playatmos.queuetest{os.getpid()}.{i}', o.v)) for i, (n, c, exe) in enumerate(todo)]
+            res = [(n, None if n in alone else ex.submit(run_case, tmp, n, c, exe, f'local.playatmos.queuetest{os.getpid()}.{i}', o.v)) for i, (n, c, exe) in enumerate(todo)]
             for n, r in res:
-                bad = r.result()
+                bad = r.result() if n not in alone else run_case(tmp, n, *alone[n], o.v)
                 failed += bool(bad)
                 print(f'{"FAIL" if bad else "ok":5} {n}', *bad, sep='\n        ' if bad else '')
     print(f'{len(todo) - failed} of {len(todo)} cases passed')

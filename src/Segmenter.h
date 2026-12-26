@@ -32,7 +32,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) double preferredForwardBuffer;
 /// YES when a video track is played (attached cover pictures don't count).
 @property (readonly) BOOL hasVideo;
-/// Short audio description for display, e.g. "Dolby Atmos · E-AC-3 JOC, 5.1.2 bed".
+/// What is heard and what it comes from, the same everywhere in the app: "7.1.4 · WavPack · 96 kHz · 24-bit",
+/// "7.1 → 5.1 · FLAC · 48 kHz · 24-bit", "Dolby Atmos · E-AC-3 · 768 kb/s".
 @property (readonly) NSString *audioBrief;
 /// Container tags (Matroska TITLE/ARTIST/ALBUM), nil when absent.
 @property (readonly, nullable) NSString *title, *artist, *album;

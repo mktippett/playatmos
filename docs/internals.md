@@ -145,6 +145,10 @@ inside an `.idx` is its own track.
   file's has no year. The picture is a poster beside the film (named after it, or `poster`, `cover`,
   `folder`, `front`) or the embedded cover, otherwise one from TMDB if that is set up, otherwise a
   still from the film. Samples, trailers and extras are left out, going by their names and sizes.
+- **Format line** (`audioBrief`), the same on the card, in the player bar, under the window's title and in
+  Info: what is heard, the codec, then sample rate and bit depth (lossless) or bitrate (lossy). `7.1 → 5.1`
+  is a source mixed down, `Atmos bed only, 5.1` TrueHD Atmos without DRP. How the audio is served is only in Info.
+- **Films while playing** have the title and year of the library; the window's title is the file name.
 - **Works:** neighboring tracks whose titles share the text before a colon ("Quartet No. 9: I.
   Allegro") are grouped under that work in the track list.
 
@@ -191,7 +195,7 @@ per-channel RMS:
 - Converted video (VC-1, XviD): every frame compared with a direct decode of the
   source (48–56 dB PSNR), even timing across segment joins.
 - The app itself opens a file and logs `Atmos recognized by AVPlayer` (AVPlayer reports
-  the `ec+3` format list). The window subtitle shows the same.
+  the `ec+3` format list). If it doesn't, the window subtitle and the player bar say so.
 - Subtitles: SubRip cue times match `ffmpeg`'s extraction to the millisecond, including
   after large forward and backward jumps. A video frame stamped at 10.010 s is on screen
   at player time 10.013–10.017 s, so cues follow the picture. Sidecar `.srt` (UTF-8,

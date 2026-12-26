@@ -70,7 +70,8 @@ share, mount it first (Finder → Go → Connect to Server) and open them from `
 | ⌃⌘F | full screen |
 | ⌘L | show or hide the track list |
 | ⌘I | information about the file and how it is being played |
-| ⇧⌘L | library |
+| ⇧⌘P | show the player |
+| ⇧⌘L | show the library |
 | ⌘F | search the library |
 | ⇧⌘O | add to the queue (or hold ⌥ while dropping files) |
 
@@ -117,7 +118,8 @@ copies of the pictures are in `~/Library/Application Support/PlayAtmos`.
 Search finds albums, artists, years, track titles and films, by the beginnings of words. The menu
 beside the search field sorts; "By Date" means when the files were last changed.
 
-The bar along the bottom has the playback controls; click elsewhere on it to show or hide the player
+The bar along the bottom shows what is playing and in which format, such as `7.1.4 · WavPack · 96 kHz ·
+24-bit` (`7.1 → 5.1` means mixed down to 5.1), and has the playback controls; click elsewhere on it to show or hide the player
 window. Music goes on when that window is closed; films pause.
 
 **Film posters** come from an image beside the film or embedded in it, otherwise a still is used.

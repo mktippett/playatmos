@@ -100,6 +100,11 @@ BOOL isDiscFolder(NSString *folder) {
     return [folder.lastPathComponent rangeOfString:@"(\\b|_)(disc|disk|cd)[ _.-]*\\d+|^\\d{1,2}$" options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location != NSNotFound;
 }
 
+NSString *shownName(NSString *path) {
+    NSString *n = path.lastPathComponent ?: @"";
+    return isDiscFolder(path) ? [NSString stringWithFormat:@"%@ · %@", path.stringByDeletingLastPathComponent.lastPathComponent, n] : n;
+}
+
 @implementation CueSheet
 
 + (NSArray<CueFile *> *)parse:(NSString *)text title:(NSString **)title performer:(NSString **)performer year:(NSString **)year {

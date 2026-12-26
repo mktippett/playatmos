@@ -37,7 +37,8 @@ directly with FFmpeg's C API, which is simplest from C/Objective-C.
 - `tools/heighttest.py`: checks that every channel of 7.1.4 and 5.1.4 files goes to its own speaker (offline)
 - `tools/librarytest.py`: checks how the library finds albums and films and follows changes (offline)
 - `tools/queuetest.py`: checks the queue, the track list, "last played", the library window, its player bar and album pages in a scratch copy of the app
-  (silent, about half a minute)
+  (silent, about half a minute); `--shots <folder>` draws the windows to PNGs instead, to look at after a change of layout
+- `tools/formattest.py`: checks the format line shown in the player and the library for nine kinds of file (offline)
 - `tools/subtest.m`: list subtitle tracks, print active cues at given times, optionally
   render the overlay to a PNG
 - `tools/capture.m`: capture-only meter for testing the app itself

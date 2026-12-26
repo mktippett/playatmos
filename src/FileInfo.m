@@ -9,7 +9,7 @@
 
 // Bitrate of a stream: codec parameters, else the Matroska statistics tag
 // mkvmerge writes ("BPS", possibly with a language suffix).
-static int64_t streamBitrate(const AVStream *st) {
+int64_t streamBitrate(const AVStream *st) {
     if (st->codecpar->bit_rate > 0) return st->codecpar->bit_rate;
     const AVDictionaryEntry *e = av_dict_get(st->metadata, "BPS", NULL, AV_DICT_IGNORE_SUFFIX);
     return e ? strtoll(e->value, NULL, 10) : 0;

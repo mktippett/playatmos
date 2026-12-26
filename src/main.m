@@ -13,6 +13,7 @@
 #import "Subtitles.h"
 #import "TrackList.h"
 #import "LibraryWindow.h"
+#import "Films.h"
 #import <os/log.h>
 
 // ---------------------------------------------------------------------------
@@ -162,6 +163,10 @@ static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
     NSTextView *_infoText;
     NSButton *_mediaInfoButton;
     NSString *_mediaInfo;       // output of the mediainfo CLI for _url, once run
+    BOOL _atmosMissed;          // E-AC-3 Atmos, but AVPlayer did not report it
+    NSString *_note;            // before the format in the window's subtitle: "Resumed at 5:03"
+    int _noteGen;
+    NSString *_filmTitle, *_filmYear;   // of the open video, as in the library
     NSString *_playerStatus;    // what AVPlayer reported once the item was ready
     AudioCard *_card;           // shown instead of video for audio-only files
     NSView *_cardBackdrop;      // opaque, in the overlay: hides AVKit's own audio-only placeholder
@@ -351,6 +356,12 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     NSMenu *bar = [NSMenu new];
     NSMenuItem *appItem = [NSMenuItem new]; [bar addItem:appItem];
     NSMenu *appMenu = [NSMenu new];
+    [appMenu addItem:item(@"Hide PlayAtmos", @selector(hide:), @"h")];
+    NSMenuItem *others = item(@"Hide Others", @selector(hideOtherApplications:), @"h");
+    others.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    [appMenu addItem:others];
+    [appMenu addItem:item(@"Show All", @selector(unhideAllApplications:), @"")];
+    [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItem:item(@"Quit PlayAtmos", @selector(terminate:), @"q")];
     appItem.submenu = appMenu;
 
@@ -367,6 +378,14 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     [file addItem:item(@"Info", @selector(showInfo:), @"i")];
     [file addItem:item(@"Close Window", @selector(performClose:), @"w")];
     fileItem.submenu = file;
+
+    NSMenuItem *editItem = [NSMenuItem new]; [bar addItem:editItem];   // for the search field and the Info text
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [edit addItem:item(@"Cut", @selector(cut:), @"x")];
+    [edit addItem:item(@"Copy", @selector(copy:), @"c")];
+    [edit addItem:item(@"Paste", @selector(paste:), @"v")];
+    [edit addItem:item(@"Select All", @selector(selectAll:), @"a")];
+    editItem.submenu = edit;
 
     NSMenuItem *playItem = [NSMenuItem new]; [bar addItem:playItem];
     NSMenu *play = [[NSMenu alloc] initWithTitle:@"Playback"];
@@ -403,10 +422,15 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     fs.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
     [view addItem:fs];
     [view addItem:item(@"Show Track List", @selector(toggleList:), @"l")];
-    [view addItem:item(@"Player", @selector(showPlayer:), @"P")];     // ⇧⌘P
-    [view addItem:item(@"Library", @selector(showLibrary:), @"L")];   // ⇧⌘L
+    [view addItem:item(@"Show Player", @selector(showPlayer:), @"P")];     // ⇧⌘P
+    [view addItem:item(@"Show Library", @selector(showLibrary:), @"L")];   // ⇧⌘L
     [view addItem:item(@"Find in Library", @selector(findInLibrary:), @"f")];
     viewItem.submenu = view;
+
+    NSMenuItem *windowItem = [NSMenuItem new]; [bar addItem:windowItem];
+    NSMenu *window = [[NSMenu alloc] initWithTitle:@"Window"];
+    [window addItem:item(@"Minimize", @selector(performMiniaturize:), @"m")];
+    windowItem.submenu = window;
     NSApp.mainMenu = bar;
 }
 
@@ -417,7 +441,7 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     if (menu == _recentMenu) {   // not checked for existence: that could hang on an unreachable share
         NSArray<NSString *> *r = [_prefs stringArrayForKey:kRecentKey];
         for (NSString *p in r) {
-            NSMenuItem *it = item(p.lastPathComponent, @selector(openRecent:), @"");
+            NSMenuItem *it = item(shownName(p), @selector(openRecent:), @"");
             it.representedObject = p;
             it.toolTip = p;
             [menu addItem:it];
@@ -597,10 +621,12 @@ static NSArray<NSURL *> *askForFiles(NSString *prompt) {
     NSString *work = [self shownTrack] ? _works[_trackIndex] : nil;
     NSMutableArray *d = [NSMutableArray array];
     if (work.length) [d addObject:work];
+    if (ready && _seg.hasVideo && _filmYear) [d addObject:_filmYear];
     if (ready && [self displayArtist]) [d addObject:[self displayArtist]];
     if (ready && [self displayAlbum]) [d addObject:[self displayAlbum]];
     [_library.bar showTitle:[self shownTrack] ? [self shortTitle:_trackIndex] : [self openItem].name
-                     detail:ready ? [d componentsJoinedByString:@" · "] : [self openItem].problem ?: @"Opening…" cover:_cover film:_seg.hasVideo];
+                     detail:ready ? [d componentsJoinedByString:@" · "] : [self openItem].problem ?: @"Opening…"
+                     format:ready ? [self formatLine] : nil cover:_cover film:_seg.hasVideo];
     [_library.bar enablePrevious:!_opening && [self hasPrevious] next:[self hasNext]];
     [self updateBarTime];
 }
@@ -715,6 +741,7 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
 // (A failure during playback only stops: a share that went away would use up the whole queue.)
 - (void)openFailed:(NSString *)msg {
     _opening = NO; _activity = nil;
+    _note = nil; _noteGen++;
     _win.subtitle = @"";
     os_log(OS_LOG_DEFAULT, "PlayAtmos: cannot open %{public}s: %{public}s", _openedURL.lastPathComponent.UTF8String, msg.UTF8String ?: "");
     if (_restored) {   // gone, or on a share that isn't mounted: start blank, without a message
@@ -925,7 +952,7 @@ static const CGFloat kCardHeight = 260, kListMin = 100, kListMax = 380;
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)it {
     if (it.action == @selector(nextTrack:)) return _player && [self hasNext];
-    if (it.action == @selector(startOver:)) return _player != nil;
+    if (it.action == @selector(startOver:) || it.action == @selector(togglePlay:) || it.action == @selector(skipForward:) || it.action == @selector(skipBack:)) return _player != nil;
     if (it.action == @selector(previousTrack:)) return !_opening && [self hasPrevious];
     if (it.action == @selector(toggleList:)) { it.title = _showList ? @"Hide Track List" : @"Show Track List"; return [self hasList]; }
     return YES;
@@ -958,9 +985,28 @@ static const CGFloat kCardHeight = 260, kListMin = 100, kListMax = 380;
     _trackIndex = NSNotFound; _seekTarget = -1; _seekGen++;
     [self updateCommands];
 }
+// The format as shown on the card, in the bar and under the window's title.
+- (NSString *)formatLine {
+    return _atmosMissed ? [_seg.audioBrief stringByReplacingOccurrencesOfString:@"Dolby Atmos" withString:@"Atmos not recognized by macOS"] : _seg.audioBrief;
+}
+- (void)updateSubtitle { _win.subtitle = _note ? [NSString stringWithFormat:@"%@ — %@", _note, [self formatLine]] : [self formatLine]; }
+// A note that has been read for a while makes room again.
+- (void)showNote:(nullable NSString *)note forGood:(BOOL)stays {
+    _note = note;
+    int gen = ++_noteGen;
+    [self updateSubtitle];
+    if (!note || stays) return;
+    __weak AppDelegate *ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        AppDelegate *s = ws;
+        if (!s || s->_noteGen != gen) return;
+        s->_note = nil;
+        [s updateSubtitle];
+    });
+}
 - (void)showCard {
     MediaTrack *t = [self shownTrack];
-    NSString *fmt = t ? [NSString stringWithFormat:@"%lu of %lu · %@", (unsigned long)_trackIndex + 1, (unsigned long)_tracks.count, _seg.audioBrief] : _seg.audioBrief;
+    NSString *fmt = t ? [NSString stringWithFormat:@"%lu of %lu · %@", (unsigned long)_trackIndex + 1, (unsigned long)_tracks.count, [self formatLine]] : [self formatLine];
     NSString *year = _cue.year ?: _seg.year;
     if (year) fmt = [NSString stringWithFormat:@"%@ · %@", year, fmt];
     [_card showTitle:t ? [self shortTitle:_trackIndex] : [self displayTitle] work:t ? _works[_trackIndex] : nil artist:[self displayArtist] album:[self displayAlbum] format:fmt cover:_cover];
@@ -1104,7 +1150,10 @@ static NSString *mediaInfoPath(void) {
     _playerStatus = nil;
     _mediaInfo = nil;
     [self updateInfo];
-    _win.title = url.lastPathComponent;
+    _filmTitle = _filmYear = nil;
+    _atmosMissed = NO;
+    _note = nil; _noteGen++;
+    _win.title = shownName(url.path);
     _win.subtitle = @"Opening…";
     NSString *path = url.path;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -1136,7 +1185,15 @@ static NSString *mediaInfoPath(void) {
     if (![srv start:&err]) { [self openFailed:@"Could not start local HLS server."]; return; }
     _seg = seg; _server = srv;
     _opening = NO;
-    [self openItem].name = seg.hasVideo ? [self fileTitle] : _cue.title ?: seg.album ?: [self fileTitle];
+    if (seg.hasVideo) {
+        LibraryAlbum *film = [_library filmAt:_url.path];
+        NSString *year;
+        _filmTitle = filmTitle(_url.path, NO, &year);
+        _filmYear = year;
+        if (film) { _filmTitle = film.title; _filmYear = film.year; }
+    }
+    // The album's name stands over its tracks; a single song goes by its own.
+    [self openItem].name = (seg.hasVideo || !_tracks.count ? nil : _cue.title ?: seg.album) ?: [self fileTitle];
     if (!seg.hasVideo && isDiscFolder(_openedURL.path))   // the discs of a set have the same title
         [self openItem].name = [NSString stringWithFormat:@"%@ · %@", [self openItem].name, _openedURL.lastPathComponent];
     [self updateCommands];
@@ -1148,7 +1205,7 @@ static NSString *mediaInfoPath(void) {
     const char *vol = getenv("PLAYATMOS_VOLUME");   // test hook: quiet automated runs
     if (vol) _player.volume = (float)atof(vol);
     _pv.player = _player;
-    _win.subtitle = seg.audioSummary;
+    [self updateSubtitle];
     [self updateInfo];
     // Subtitles follow the player clock (shifted to the file's own time).
     __weak AppDelegate *wself = self;
@@ -1199,9 +1256,10 @@ static NSString *mediaInfoPath(void) {
             const AudioFormatListItem *fl = CMAudioFormatDescriptionGetFormatList((__bridge CMAudioFormatDescriptionRef)fd, &n);
             for (size_t i = 0; fl && i < n / sizeof *fl; i++) if (fl[i].mASBD.mFormatID == 'ec+3') joc = YES;
         }
-    _win.subtitle = [NSString stringWithFormat:@"%@%@", _seg.audioSummary,
-                     _seg.atmosPassthrough ? (joc ? @" — Atmos recognized by AVPlayer" : @" — WARNING: AVPlayer did not report Atmos") : @""];
-    os_log(OS_LOG_DEFAULT, "PlayAtmos: ready: %{public}s", _win.subtitle.UTF8String);
+    _atmosMissed = _seg.atmosPassthrough && !joc;
+    [self updateSubtitle];
+    os_log(OS_LOG_DEFAULT, "PlayAtmos: ready: %{public}s%{public}s", _seg.audioSummary.UTF8String,
+           !_seg.atmosPassthrough ? "" : joc ? " — Atmos recognized by AVPlayer" : " — WARNING: AVPlayer did not report Atmos");
     _playerStatus = !_seg.atmosPassthrough ? @"ready"
                   : joc ? @"ready, Atmos (E-AC-3 JOC) recognized" : @"ready, but did NOT report Atmos";
     [self updateInfo];
@@ -1254,12 +1312,14 @@ static NSString *mediaInfoPath(void) {
     //                             switches, one reopen halfway), then quit: for sanitizer runs
     const char *seek = getenv("PLAYATMOS_SEEK"), *snap = getenv("PLAYATMOS_SNAPSHOT");
     double resume = seek || _startTrack || getenv("PLAYATMOS_TRACK") ? 0 : _restored ? [self lastPosition] : [self savedPosition];
+    NSMutableArray *notes = [NSMutableArray array];
+    if (_skipped.count) [notes addObject:[@"Skipped " stringByAppendingString:[_skipped componentsJoinedByString:@"; "]]];
     if (resume > 0) {
         [self seekTo:resume];
-        _win.subtitle = [NSString stringWithFormat:@"%@ at %@ — %@", _restored ? @"Paused" : @"Resumed", trackClock(resume), _win.subtitle];
+        [notes addObject:[NSString stringWithFormat:@"%@ at %@", _restored ? @"Paused" : @"Resumed", trackClock(resume)]];
         os_log(OS_LOG_DEFAULT, "PlayAtmos: resumed at %.1f", resume);
     }
-    if (_skipped.count) _win.subtitle = [NSString stringWithFormat:@"Skipped %@ — %@", [_skipped componentsJoinedByString:@"; "], _win.subtitle];
+    [self showNote:notes.count ? [notes componentsJoinedByString:@" — "] : nil forGood:_restored];
     if (seek) [_player seekToTime:CMTimeMakeWithSeconds(atof(seek), 600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
     if (_startTrack) [self goToTrack:_startTrack];
     if (getenv("PLAYATMOS_TRACK")) [self goToTrack:(NSUInteger)MAX(1, atoi(getenv("PLAYATMOS_TRACK"))) - 1];
@@ -1328,6 +1388,7 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
 - (NSString *)displayTitle { return [self shownTrack].title ?: [self fileTitle]; }
 
 - (NSString *)fileTitle {
+    if (_filmTitle) return _filmTitle;
     if (_seg.title) return _seg.title;
     NSString *t = namesFromFilename(_url).firstObject;
     return t.length ? t : _url.lastPathComponent ?: @"PlayAtmos";
@@ -1340,7 +1401,7 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
 
 - (nullable NSString *)displayArtist {
     if ([self shownTrack] && ([self shownTrack].performer ?: _cue.performer)) return [self shownTrack].performer ?: _cue.performer;
-    if (_seg.artist || _seg.title) return _seg.artist;   // tagged files: trust the tags
+    if (_seg.artist || _seg.title || _seg.hasVideo) return _seg.artist;   // tagged files: trust the tags
     NSArray *n = namesFromFilename(_url);
     return n.count > 1 ? n[1] : nil;
 }
@@ -1394,7 +1455,7 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
 - (void)rateChanged {
     if (_player.rate != 0 && _restored) {
         _restored = NO;
-        if ([_win.subtitle hasPrefix:@"Paused at "]) _win.subtitle = [@"Resumed" stringByAppendingString:[_win.subtitle substringFromIndex:6]];
+        if (_note) [self showNote:[_note stringByReplacingOccurrencesOfString:@"Paused at " withString:@"Resumed at "] forGood:NO];
     }
     [self updateNowPlayingTime];
     [self updateBarTime];

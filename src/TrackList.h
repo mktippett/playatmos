@@ -8,7 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// Something the user opened or queued: a file, a folder or a cue sheet.
 @interface QueueItem : NSObject
 @property (readonly) NSURL *url;
-@property (copy) NSString *name;                 // the file name, until it has been opened
+@property (copy) NSString *name;                 // from the file name, until it has been opened
 @property (copy, nullable) NSString *problem;    // why it couldn't be opened
 - (instancetype)initWithURL:(NSURL *)url;
 @end

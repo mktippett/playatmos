@@ -28,6 +28,9 @@ NSString *_Nullable tagYear(const AVFormatContext *fmt);
 /// The year in an album folder's name, "Artist - Album (1984)"; of the folder above for "disc 2".
 NSString *_Nullable folderYear(NSString *folder);
 
+/// Bits per second; 0 if the file doesn't say.
+int64_t streamBitrate(const AVStream *st);
+
 /// Seconds as h:mm:ss.
 NSString *hms(double s);
 

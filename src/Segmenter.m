@@ -90,14 +90,33 @@ static BOOL isAtmosEAC3(const AVCodecParameters *p) {
     return p->codec_id == AV_CODEC_ID_EAC3 && p->profile == AV_PROFILE_EAC3_DDP_ATMOS;
 }
 
-static NSString *codecBrief(enum AVCodecID c) {
-    switch (c) {
+static BOOL isDTSMA(const AVCodecParameters *p) {
+    return p->profile == AV_PROFILE_DTS_HD_MA || p->profile == AV_PROFILE_DTS_HD_MA_X || p->profile == AV_PROFILE_DTS_HD_MA_X_IMAX;
+}
+
+static NSString *codecBrief(const AVFormatContext *fmt, const AVCodecParameters *p) {
+    if (!strncmp(avcodec_get_name(p->codec_id), "pcm_", 4))
+        return !strcmp(fmt->iformat->name, "wav") || !strcmp(fmt->iformat->name, "w64") ? @"WAV" : !strcmp(fmt->iformat->name, "aiff") ? @"AIFF" : @"PCM";
+    switch (p->codec_id) {
+        case AV_CODEC_ID_WAVPACK: return @"WavPack";
+        case AV_CODEC_ID_OPUS: return @"Opus";
+        case AV_CODEC_ID_VORBIS: return @"Vorbis";
+        case AV_CODEC_ID_DSD_LSBF: case AV_CODEC_ID_DSD_MSBF: case AV_CODEC_ID_DSD_LSBF_PLANAR: case AV_CODEC_ID_DSD_MSBF_PLANAR: return @"DSD";
         case AV_CODEC_ID_EAC3: return @"E-AC-3";
         case AV_CODEC_ID_AC3: return @"AC-3";
         case AV_CODEC_ID_TRUEHD: return @"TrueHD";
-        case AV_CODEC_ID_DTS: return @"DTS";
-        default: return [@(avcodec_get_name(c)) uppercaseString];
+        case AV_CODEC_ID_DTS: return isDTSMA(p) ? @"DTS-HD MA" : p->profile == AV_PROFILE_DTS_HD_HRA ? @"DTS-HD HRA" : @"DTS";
+        default: return [@(avcodec_get_name(p->codec_id)) uppercaseString];
     }
+}
+
+// "5.1", also for "5.1(side)": which pair the surrounds are is no news to the listener.
+static NSString *layoutBrief(const AVChannelLayout *l) {
+    if (l->nb_channels == 1) return @"Mono";
+    if (l->nb_channels == 2) return @"Stereo";
+    char lay[128] = "";
+    av_channel_layout_describe(l, lay, sizeof lay);
+    return [[@(lay) componentsSeparatedByString:@"("][0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
 }
 
 // Score audio tracks: genuine Atmos that Apple can render wins outright.
@@ -157,7 +176,8 @@ static int audioScore(const AVStream *s) {
     av_dict_set(&oo, "probesize", "100000000", 0);         // 100 MB
     int orc = avformat_open_input(&_fmt, _path.fileSystemRepresentation, NULL, &oo);
     av_dict_free(&oo);
-    if (orc < 0) return @"Could not open file.";
+    if (orc == AVERROR(ENOENT)) return @"Not found. Is its disk or share connected?";
+    if (orc < 0) return [NSString stringWithFormat:@"Could not open the file: %s.", av_err2str(orc)];
     if (avformat_find_stream_info(_fmt, NULL) < 0) return @"Could not read stream info.";
 
     _v.st = -1; _a.st = -1;
@@ -189,7 +209,7 @@ static int audioScore(const AVStream *s) {
         int sc = audioScore(st);
         if (sc > best) { best = sc; _a.st = (int)i; }
     }
-    if (_v.st < 0 && _a.st < 0) return @"No playable video or audio stream (supported: H.264/HEVC/AV1 video; E-AC-3, AC-3, AAC audio).";
+    if (_v.st < 0 && _a.st < 0) return @"It has no video or audio that PlayAtmos can play.";
 
     if (_v.st >= 0) {
         AVCodecParameters *p = _fmt->streams[_v.st]->codecpar;
@@ -286,33 +306,46 @@ static int audioScore(const AVStream *s) {
     return nil;
 }
 
-// Short audio line for the audio-only window.
+// First what is heard, then the source: sample rate and depth if it is lossless, else its bitrate.
 - (void)describeBrief {
-    if (_a.st < 0) { _audioBrief = @"No playable audio"; return; }
-    const AVCodecParameters *p = _fmt->streams[_a.st]->codecpar;
-    char lay[64] = "";
-    av_channel_layout_describe(&p->ch_layout, lay, sizeof lay);
-    _audioBrief = _atmosPassthrough ? [NSString stringWithFormat:@"Dolby Atmos · E-AC-3 JOC, %s bed", lay]
-                                    : [NSString stringWithFormat:@"%@ %s", codecBrief(p->codec_id), lay];
-    if (_drp) _audioBrief = [NSString stringWithFormat:@"Dolby Atmos · TrueHD, rendered to 7.1.4 by the Dolby Reference Player"];
-    else if (_transcode && isAtmosTrueHD(p))
-        _audioBrief = [_audioBrief stringByAppendingString:@" · Atmos bed only"];
+    if (_a.st < 0) {
+        _audioBrief = [[_audioSummary substringToIndex:1].uppercaseString stringByAppendingString:[_audioSummary substringFromIndex:1]];
+        return;
+    }
+    const AVStream *st = _fmt->streams[_a.st];
+    const AVCodecParameters *p = st->codecpar;
+    const BOOL atmos = _atmosPassthrough || _drp, bed = !atmos && isAtmosTrueHD(p);
+    NSString *heard = layoutBrief(&p->ch_layout);
+    if (atmos) heard = @"Dolby Atmos";
+    else if (bed) heard = [@"Atmos bed only, " stringByAppendingString:layoutBrief(_dec.layout)];
+    else if (_dec.is714) heard = p->ch_layout.nb_channels == 10 ? @"5.1.4" : @"7.1.4";
+    else if (_dec && _dec.layout->nb_channels < p->ch_layout.nb_channels) heard = [heard stringByAppendingFormat:@" → %@", layoutBrief(_dec.layout)];
+    NSMutableArray *f = [NSMutableArray arrayWithObjects:heard, codecBrief(_fmt, p), nil];
+    const AVCodecDescriptor *cd = avcodec_descriptor_get(p->codec_id);
+    const BOOL lossless = p->codec_id == AV_CODEC_ID_DTS ? isDTSMA(p) : cd && cd->props & AV_CODEC_PROP_LOSSLESS;
+    const int64_t br = lossless ? 0 : streamBitrate(st);
+    if (br > 0) [f addObject:[NSString stringWithFormat:@"%lld kb/s", (long long)(br + 500) / 1000]];
+    else if (p->sample_rate > 0) [f addObject:[NSString stringWithFormat:@"%.4g kHz", p->sample_rate / 1000.0]];
+    const int bits = p->bits_per_raw_sample ?: p->bits_per_coded_sample;
+    if (lossless && !atmos && !bed && bits > 0) [f addObject:[NSString stringWithFormat:@"%d-bit", bits]];
+    _audioBrief = [f componentsJoinedByString:@" · "];
 }
 
 - (NSString *)describeFile {
     if (!_folderAlbum) {
-        NSString *playing = [NSString stringWithFormat:@"  Video    %@\n  Audio    %@\n  Served   as HLS, %lu segments of about %.0f s\n",
-                             _videoSummary ?: @"none", _audioSummary, (unsigned long)_nseg, kTargetSegmentSeconds];
+        NSString *playing = [NSString stringWithFormat:@"  Video    %@\n  Format   %@\n  Audio    %@\n  Served   as HLS, %lu segments of about %.0f s\n",
+                             _videoSummary ?: @"none", _audioBrief, _audioSummary, (unsigned long)_nseg, kTargetSegmentSeconds];
         return describeMediaFile(_fmt, _path, _coverFile, _duration, _v.st, _a.st, playing);
     }
     NSMutableString *s = [NSMutableString string];
     [s appendFormat:@"Album      %@\n", _album];
+    if (_artist) [s appendFormat:@"Artist     %@\n", _artist];
     if (_year) [s appendFormat:@"Year       %@\n", _year];
     [s appendFormat:@"Folder     %@\n", _folderAlbum.folder];
     [s appendFormat:@"Duration   %@\n", hms(_duration)];
     if (_coverFile) [s appendFormat:@"Cover      %@ (from folder)\n", _coverFile];
-    [s appendFormat:@"\nPlaying\n  Audio    %@\n  Served   as one HLS stream, %lu segments of about %.0f s\n",
-                     _audioSummary, (unsigned long)_nseg, kTargetSegmentSeconds];
+    [s appendFormat:@"\nPlaying\n  Format   %@\n  Audio    %@\n  Served   as one HLS stream, %lu segments of about %.0f s\n",
+                     _audioBrief, _audioSummary, (unsigned long)_nseg, kTargetSegmentSeconds];
     [s appendFormat:@"\nTracks (%lu)\n", (unsigned long)_folderAlbum.parts.count];
     int n = 0;
     for (AlbumPart *p in _folderAlbum.parts) [s appendFormat:@"  %2d  %@  %@  (%@)\n", ++n, hms(p->first / (double)_folderAlbum.rate), p->title, p->path.lastPathComponent];

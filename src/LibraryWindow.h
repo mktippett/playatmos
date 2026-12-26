@@ -13,6 +13,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (copy, nullable) void (^onPlay)(NSArray<NSURL *> *, BOOL add, BOOL film);   // add: queue it
 /// Play these from a track of the first one on.
 @property (copy, nullable) void (^onPlayTrack)(NSArray<NSURL *> *, NSUInteger track);
+/// The film as listed under Movies, nil if it isn't.
+- (nullable LibraryAlbum *)filmAt:(NSString *)path;
 @property (readonly) PlayerBar *bar;
 @property (nonatomic) BOOL barShown;     // along the bottom
 @property (readonly) BOOL hasFolders;    // in either section

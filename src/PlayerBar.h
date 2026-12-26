@@ -5,7 +5,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @interface PlayerBar : NSView
-- (void)showTitle:(NSString *)title detail:(NSString *)detail cover:(nullable NSImage *)cover film:(BOOL)film;
+- (void)showTitle:(NSString *)title detail:(NSString *)detail format:(nullable NSString *)format cover:(nullable NSImage *)cover film:(BOOL)film;
 /// Seconds, of the track (or the file, if it has none).  length 0: not known yet.
 - (void)showTime:(double)t of:(double)length playing:(BOOL)playing volume:(float)volume;
 - (void)enablePrevious:(BOOL)previous next:(BOOL)next;
