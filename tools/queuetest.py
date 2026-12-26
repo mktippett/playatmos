@@ -44,6 +44,9 @@ HOOK = r'''
                 _library.onPlay(a, [c[@"args"][1] boolValue], [[_library valueForKey:@"_section"] selectedSegment] == 1); }
             if ([k isEqual:@"bar"]) { PlayerBar *b = _library.bar; void (^h)(void) = [@{@"play": b.onPlayPause, @"next": b.onNext, @"prev": b.onPrevious, @"open": b.onOpen} objectForKey:c[@"args"][0]]; h(); }
             if ([k isEqual:@"resize"]) [_library.window setContentSize:NSMakeSize([c[@"args"][0] doubleValue], [c[@"args"][1] doubleValue])];
+            if ([k isEqual:@"edit"])   // the Edit menu's command for ⌘ and this key; given to the window itself, since only the front app has a key window
+                for (NSMenuItem *m in [[NSApp.mainMenu.itemArray filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"submenu.title == 'Edit'"]].firstObject submenu].itemArray)
+                    if ([m.keyEquivalent isEqual:c[@"args"][0]]) [_library.window.firstResponder tryToPerform:m.action with:m];
             if ([k isEqual:@"refresh"]) [_library performSelector:@selector(refresh)];
             if ([k isEqual:@"page"]) { NSInteger n = [c[@"args"][0] integerValue];
                 if (n < 0) [_library performSelector:@selector(closePage)]; else [_library performSelector:@selector(showPage:) withObject:[NSIndexPath indexPathForItem:n inSection:0]]; }
@@ -89,7 +92,7 @@ HOOK = r'''
                 @"caret": @([fr isKindOfClass:NSTextView.class] ? (NSInteger)((NSTextView *)fr).selectedRange.location : -1), @"n": c[@"n"], @"items": names, @"bad": bad, @"cur": @(_cur), @"track": _trackIndex == NSNotFound ? @(-1) : @(_trackIndex),
                 @"pos": @([self position]), @"playing": @(_player.rate != 0), @"opening": @(_opening), @"restored": @(_restored), @"rows": rows,
                 @"list": @(!_list.hidden), @"button": @(!_listButton.hidden), @"left": _listButton.title, @"height": @(_win.contentView.frame.size.height),
-                @"hint": @(!_hint.hidden), @"alert": @(_alert != nil), @"awake": @(_activity != nil), @"sub": _win.subtitle, @"title": _win.title, @"names": [_items valueForKey:@"name"], @"window": @(_win.visible), @"library": @(_library.window.visible), @"bar": _library.barShown ? _library.bar.summary : @"", @"page": _library && ![[_library valueForKey:@"_page"] isHidden] ? [[_library valueForKey:@"_page"] summary] : @"", @"picked": @(_library ? [(NSTableView *)((AlbumPage *)[_library valueForKey:@"_page"]).keyView selectedRow] : -1),
+                @"hint": @(!_hint.hidden), @"alert": @(_alert != nil), @"awake": @(_activity != nil), @"sub": _win.subtitle, @"title": _win.title, @"cover": @(_cover != nil), @"subs": @(_subs.tracks.count), @"names": [_items valueForKey:@"name"], @"window": @(_win.visible), @"library": @(_library.window.visible), @"bar": _library.barShown ? _library.bar.summary : @"", @"page": _library && ![[_library valueForKey:@"_page"] isHidden] ? [[_library valueForKey:@"_page"] summary] : @"", @"picked": @(_library ? [(NSTableView *)((AlbumPage *)[_library valueForKey:@"_page"]).keyView selectedRow] : -1),
                 @"scrolled": @(_library ? ((AlbumPage *)[_library valueForKey:@"_page"]).keyView.enclosingScrollView.contentView.bounds.origin.y > 0 : NO), @"order": _library ? [[[[[_library valueForKey:@"_order"] itemArray] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"state == 1"]] valueForKey:@"title"] componentsJoinedByString:@", "] : @"", @"volume": @(round(_player.volume * 100)), @"libbutton": @(!_libraryButton.hidden),
                 @"albums": _library ? [[_library valueForKey:@"_shown"] valueForKey:@"title"] : @[], @"marked": _library.playingPath.lastPathComponent ?: @"",
                 @"query": _library ? [[_library valueForKey:@"_search"] stringValue] : @"", @"total": _library ? [[_library valueForKey:@"_total"] stringValue] : @"",
@@ -168,6 +171,15 @@ def media(tmp):
     make('gone.flac', 8)
     make('film.mkv', 6, video=True)
     make('films/Little.Film.2001.1080p.mkv', 6, video=True)
+    # Composed accents, as on a share; the app gets them decomposed, from a URL.
+    make('accents/Été.flac', 8)
+    with open(f'{tmp}/accents/Été.cue', 'w') as f:
+        f.write('TITLE "Saisons"\nFILE "Été.flac" WAVE\n  TRACK 01 AUDIO\n    TITLE "A"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE "B"\n    INDEX 01 00:04:00\n')
+    sh('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=300x300', '-frames:v', '1', f'{tmp}/accents/Été.jpg')
+    make('accents/films/Fête.mkv', 6, video=True)
+    make('accents/films/Autre.mkv', 1, video=True)
+    with open(f'{tmp}/accents/films/Fête.srt', 'w') as f:
+        f.write('1\n00:00:01,000 --> 00:00:02,000\nBonjour\n')
     for name in ('bad.mkv', 'cover.jpg', 'a2.cue'):
         with open(f'{tmp}/{name}', 'w') as f:
             f.write('not media\n')
@@ -226,7 +238,7 @@ def cases(t):
             (.5, 'library', [f'{t}/lib'], {}), (3, 'key', ['f', 'cmd'], {'focus': 'search', 'hits': ['', '']}),
             (3.2, 'type', ['hiv'], {'albums': ['One'], 'hits': ['♪ Hiver'], 'focus': 'search', 'caret': 3}),
             (3.3, 'key', ['\uf702'], {'caret': 2}),   # ← moves in the text, no skip
-            (3.35, 'key', ['a', 'cmd'], {'chosen': 'hiv'}),   # needs the Edit menu
+            (3.35, 'edit', ['a'], {'chosen': 'hiv'}),
             (3.4, 'key', ['\r'], {'focus': 'grid', 'selected': 0, 'items': []}),
             (3.6, 'click', [0, 1], {}), (4.2, 'state', [], {'focus': 'page', 'picked': 1, 'page': lambda p: '*Hiver' in p and '*Été' not in p, 'items': []}),
             (4.4, 'key', ['\r'], {'opening': True}), (7, 'state', [], {'playing': True, 'track': 1}),
@@ -311,6 +323,9 @@ def cases(t):
             (5.6, 'play', [f'{t}/films/Little.Film.2001.1080p.mkv'], {}),
             (8.5, 'state', [], {'title': 'Little.Film.2001.1080p.mkv', 'bar': lambda b: b.startswith('Little Film | 2001 | Mono · AC-3 · ') and 'kb/s' in b}),
             (8.6, 'play', [f'{t}/set/Box/disc1'], {'title': 'Box · disc1'}), (11, 'state', [], {'title': 'Box · disc1', 'names': lambda n: 'Box · disc1' in n})]],
+        'accents in file names': [[
+            (.5, 'play', [f'{t}/accents/Été.flac'], {}), (3, 'state', [], {'rows': 'Att', 'names': ['Saisons'], 'cover': True}),
+            (3.2, 'play', [f'{t}/accents/films/Fête.mkv'], {}), (6, 'state', [], {'playing': True, 'subs': 1})]],
         'notes go away': [[
             (.5, 'play', [bad, q], {}), (4, 'state', [], {'sub': lambda x: x.startswith('Skipped bad.mkv')}), (16, 'state', [], {'sub': lambda x: x.startswith('Mono · FLAC')})]],
         'first launch ever': [[(2, 'state', [], {'items': [], 'hint': True, 'alert': False})]],
@@ -392,13 +407,10 @@ def main():
         if not o.no_tsan:
             n = 'album, list, queue'
             todo.append((n + ' (Thread Sanitizer)', cases(tmp)[n], f'{tmp}/app_tsan'))
-        # ⌘A goes to the active app's key window, which the other copies would take away: this case runs last, by itself.
-        alone = {n: (c, exe, f'local.playatmos.queuetest{os.getpid()}.alone') for n, c, exe in todo if n == 'search'}
-        todo.sort(key=lambda x: x[0] in alone)
         with ThreadPoolExecutor(5) as ex:
-            res = [(n, None if n in alone else ex.submit(run_case, tmp, n, c, exe, f'local.playatmos.queuetest{os.getpid()}.{i}', o.v)) for i, (n, c, exe) in enumerate(todo)]
+            res = [(n, ex.submit(run_case, tmp, n, c, exe, f'local.playatmos.queuetest{os.getpid()}.{i}', o.v)) for i, (n, c, exe) in enumerate(todo)]
             for n, r in res:
-                bad = r.result() if n not in alone else run_case(tmp, n, *alone[n], o.v)
+                bad = r.result()
                 failed += bool(bad)
                 print(f'{"FAIL" if bad else "ok":5} {n}', *bad, sep='\n        ' if bad else '')
     print(f'{len(todo) - failed} of {len(todo)} cases passed')

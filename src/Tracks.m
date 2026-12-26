@@ -190,7 +190,8 @@ static NSString *findAudio(NSString *dir, NSString *name, NSString *cueStem) {
         if (![n.pathExtension.lowercaseString isEqualToString:@"cue"] ||
             [n.stringByDeletingPathExtension caseInsensitiveCompare:stem] != NSOrderedSame) continue;
         CueSheet *c = [self sheetWithPath:[dir stringByAppendingPathComponent:n] error:nil];
-        if (c && [c.audioPath.lastPathComponent isEqualToString:audioPath.lastPathComponent]) return c;
+        // compare:, not isEqualToString: a path from a URL has its accents decomposed, a name read from the folder may not.
+        if (c && [c.audioPath.lastPathComponent compare:audioPath.lastPathComponent] == NSOrderedSame) return c;
     }
     return nil;
 }

@@ -174,6 +174,7 @@ static int interruptCB(void *opaque) {
 // Lowercase, letters/digits only: "Before Sunset 2004" ~ "Before.Sunset.2004".
 static NSString *normName(NSString *s) {
     NSMutableString *o = [NSMutableString string];
+    s = s.precomposedStringWithCanonicalMapping;   // accents: decomposed in a path from a URL, maybe not in the folder
     for (NSUInteger i = 0; i < s.length; i++) {
         unichar c = [s characterAtIndex:i];
         if ([NSCharacterSet.alphanumericCharacterSet characterIsMember:c]) [o appendFormat:@"%C", c];

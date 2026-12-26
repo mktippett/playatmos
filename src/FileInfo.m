@@ -168,6 +168,9 @@ NSString *folderYear(NSString *folder) {
     return r.location == NSNotFound ? nil : [n substringWithRange:NSMakeRange(r.location + 1, 4)];
 }
 
+// A file's name for comparing. Accents are decomposed in a path from a URL, but maybe not in the folder.
+static NSString *stemOf(NSString *name) { return name.stringByDeletingPathExtension.lowercaseString.precomposedStringWithCanonicalMapping; }
+
 // Matroska tag names are matched case-insensitively.
 @implementation FileTags
 
@@ -211,7 +214,7 @@ NSString *folderYear(NSString *folder) {
     // Absolute, as the folder above is needed too.
     if (!path.absolutePath) path = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:path];
     NSString *dir = path.stringByDeletingLastPathComponent;
-    NSString *stem = path.lastPathComponent.stringByDeletingPathExtension.lowercaseString;
+    NSString *stem = stemOf(path.lastPathComponent);
     NSArray<NSString *> *subs;
     if ([self coverIn:dir prefix:@"" stem:stem folders:&subs]) return;
     NSSet *art = [NSSet setWithArray:@[@"art", @"arts", @"artwork", @"artworks", @"cover", @"covers", @"scan", @"scans", @"image", @"images", @"booklet", @"pictures"]];
@@ -223,13 +226,13 @@ NSString *folderYear(NSString *folder) {
 
 // Letters and digits only, lowercase.
 static NSString *plain(NSString *s) {
-    return [[s.lowercaseString componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet] componentsJoinedByString:@""];
+    return [[s.lowercaseString.precomposedStringWithCanonicalMapping componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet] componentsJoinedByString:@""];
 }
 
 // How likely an image is the cover, by its name; 0: not.  `guess`: also accept other names than
 // the usual ones.
 static int coverRank(NSString *name, NSString *stem, NSString *folder, BOOL guess) {
-    NSString *n = name.stringByDeletingPathExtension.lowercaseString;
+    NSString *n = stemOf(name);
     if (stem && [n isEqualToString:stem]) return 100;
     NSUInteger k = [@[@"cover", @"folder", @"front", @"albumart"] indexOfObject:n];
     if (k != NSNotFound) return 90 - (int)k;
@@ -262,7 +265,7 @@ static int coverRank(NSString *name, NSString *stem, NSString *folder, BOOL gues
         NSString *x = n.pathExtension.lowercaseString;
         if (e->d_type == DT_DIR) [subs addObject:n];
         else if ([exts containsObject:x]) [images addObject:n];
-        else if (![docs containsObject:x]) [others addObject:n.stringByDeletingPathExtension.lowercaseString];
+        else if (![docs containsObject:x]) [others addObject:stemOf(n)];
     }
     closedir(d);
     [subs sortUsingSelector:@selector(localizedStandardCompare:)];
@@ -273,7 +276,7 @@ static int coverRank(NSString *name, NSString *stem, NSString *folder, BOOL gues
     NSMutableDictionary<NSString *, NSNumber *> *rank = [NSMutableDictionary dictionary];
     for (NSString *n in images) {
         // Named after another file here: that one's picture (or its spectrogram).
-        NSString *s = n.stringByDeletingPathExtension.lowercaseString;
+        NSString *s = stemOf(n);
         int r = [others containsObject:s] && !(stem && [s isEqualToString:stem]) ? 0 : coverRank(n, stem, dir.lastPathComponent, guess);
         if (r) rank[n] = @(r);
     }
