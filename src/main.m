@@ -15,7 +15,7 @@
 
 // ---------------------------------------------------------------------------
 @interface DropView : NSView
-@property (copy) void (^onDrop)(NSURL *);
+@property (copy) void (^onDrop)(NSArray<NSURL *> *, BOOL add);   // add: ⌥ held, queue instead of playing now
 @end
 @implementation DropView
 - (instancetype)initWithFrame:(NSRect)r {
@@ -24,9 +24,9 @@
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)s { return NSDragOperationCopy; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)s {
-    NSURL *u = [NSURL URLFromPasteboard:s.draggingPasteboard];
-    if (u && self.onDrop) self.onDrop(u);
-    return u != nil;
+    NSArray<NSURL *> *u = [s.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+    if (u.count && self.onDrop) self.onDrop(u, (NSEvent.modifierFlags & NSEventModifierFlagOption) != 0);
+    return u.count > 0;
 }
 @end
 
@@ -118,7 +118,13 @@ static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
     BOOL _tracking;             // playback has started: the position may be saved
     CFTimeInterval _lastSave;
     NSMenu *_outputMenu;
-    NSURL *_pendingOpen;
+    NSArray<NSURL *> *_pendingOpen;
+    NSMutableArray<NSURL *> *_queue;      // what plays after the open item (Up Next menu)
+    NSMutableArray<NSString *> *_skipped; // queued items passed over on the way to the open one, with the reason
+    BOOL _opening;              // openURL: is working and there is no player yet
+    BOOL _ended;                // the open item has played to its end (it may have been restarted since: see isIdle)
+    id<NSObject> _activity;     // keeps the Mac awake between two items, while nothing plays
+    NSMenu *_queueMenu;
     NSURL *_url;                // file being played
     NSURL *_openedURL;          // what the user opened: _url, or its cue sheet (stress-test hook reopens it)
     CueSheet *_cue;             // nil: no cue sheet
@@ -175,7 +181,7 @@ static BOOL deviceConnected(NSString *uid) {
     if (r.count > kMaxRecent) [r removeObjectsInRange:NSMakeRange(kMaxRecent, r.count - kMaxRecent)];
     [_prefs setObject:r forKey:kRecentKey];
 }
-- (void)openRecent:(NSMenuItem *)sender { [self openURL:[NSURL fileURLWithPath:sender.representedObject]]; }
+- (void)openRecent:(NSMenuItem *)sender { [self playURLs:@[[NSURL fileURLWithPath:sender.representedObject]]]; }
 - (void)clearRecent:(id)s { [_prefs removeObjectForKey:kRecentKey]; }
 
 // Films resume where they were left. Entries: path -> { t, duration, date }.
@@ -204,6 +210,8 @@ static BOOL deviceConnected(NSString *uid) {
 - (void)applicationWillTerminate:(NSNotification *)n { [self savePosition]; }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
+    _queue = [NSMutableArray array];
+    _skipped = [NSMutableArray array];
     [self openPrefs];
     [self buildMenus];
     _win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 540)
@@ -214,7 +222,7 @@ static BOOL deviceConnected(NSString *uid) {
     _win.releasedWhenClosed = NO;
     DropView *root = [[DropView alloc] initWithFrame:_win.contentView.bounds];
     __weak AppDelegate *ws = self;
-    root.onDrop = ^(NSURL *u) { [ws openURL:u]; };
+    root.onDrop = ^(NSArray<NSURL *> *u, BOOL add) { add ? [ws queueURLs:u] : [ws playURLs:u]; };
     _pv = [[AVPlayerView alloc] initWithFrame:root.bounds];
     _pv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     _pv.controlsStyle = AVPlayerViewControlsStyleFloating;
@@ -246,12 +254,12 @@ static BOOL deviceConnected(NSString *uid) {
     [_win center];
     [_win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-    if (_pendingOpen) { [self openURL:_pendingOpen]; _pendingOpen = nil; }
+    if (_pendingOpen) { [self playURLs:_pendingOpen]; _pendingOpen = nil; }
 }
 
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
-    if (!_win) { _pendingOpen = urls.firstObject; return; }
-    [self openURL:urls.firstObject];
+    if (!_win) { _pendingOpen = urls; return; }
+    [self playURLs:urls];
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { return YES; }
@@ -269,6 +277,7 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     NSMenuItem *fileItem = [NSMenuItem new]; [bar addItem:fileItem];
     NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
     [file addItem:item(@"Open…", @selector(openDocument:), @"o")];
+    [file addItem:item(@"Add to Queue…", @selector(addToQueue:), @"O")];   // ⇧⌘O
     NSMenuItem *recent = item(@"Open Recent", NULL, @"");
     _recentMenu = [[NSMenu alloc] initWithTitle:@"Open Recent"];
     _recentMenu.delegate = self;
@@ -296,6 +305,11 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     _trackMenu = [[NSMenu alloc] initWithTitle:@"Tracks"];
     _trackMenu.delegate = self;
     trackItem.submenu = _trackMenu;
+
+    NSMenuItem *queueItem = [NSMenuItem new]; [bar addItem:queueItem];
+    _queueMenu = [[NSMenu alloc] initWithTitle:@"Up Next"];
+    _queueMenu.delegate = self;
+    queueItem.submenu = _queueMenu;
 
     NSMenuItem *audioItem = [NSMenuItem new]; [bar addItem:audioItem];
     _outputMenu = [[NSMenu alloc] initWithTitle:@"Audio Output"];
@@ -335,6 +349,34 @@ static NSString *trackClock(double s) {
         }
         if (r.count) [menu addItem:[NSMenuItem separatorItem]];
         [menu addItem:item(@"Clear Menu", r.count ? @selector(clearRecent:) : NULL, @"")];
+        return;
+    }
+    if (menu == _queueMenu) {   // the rest of this album, then the queued items
+        if ([self shownTrack] && _trackIndex + 1 < _tracks.count) {
+            [menu addItem:item([self displayAlbum], NULL, @"")];
+            for (NSUInteger k = _trackIndex + 1; k < _tracks.count; k++) {
+                NSMenuItem *it = item([NSString stringWithFormat:@"%d   %@", _tracks[k].number, _tracks[k].title], @selector(chooseTrack:), @"");
+                it.tag = (NSInteger)k;
+                it.indentationLevel = 1;
+                [menu addItem:it];
+            }
+        }
+        if (_queue.count) {
+            if (menu.numberOfItems) [menu addItem:[NSMenuItem separatorItem]];
+            [menu addItem:item(@"Queue", NULL, @"")];
+            for (NSURL *u in _queue) {
+                NSMenuItem *it = item(u.lastPathComponent, @selector(chooseQueued:), @"");
+                it.representedObject = u;
+                it.toolTip = u.path;
+                it.indentationLevel = 1;
+                [menu addItem:it];
+            }
+        }
+        if (!menu.numberOfItems) [menu addItem:item(@"Nothing Up Next", NULL, @"")];
+        if (_skipped.count) [menu addItem:[NSMenuItem separatorItem]];
+        for (NSString *m in _skipped) [menu addItem:item([@"Skipped " stringByAppendingString:m], NULL, @"")];
+        [menu addItem:[NSMenuItem separatorItem]];
+        [menu addItem:item(@"Clear Queue", _queue.count ? @selector(clearQueue:) : NULL, @"")];
         return;
     }
     if (menu == _trackMenu) {
@@ -411,12 +453,102 @@ static NSString *trackClock(double s) {
 }
 
 // --- Actions ---------------------------------------------------------------
-- (void)openDocument:(id)sender {
+static NSArray<NSURL *> *askForFiles(NSString *prompt) {
     NSOpenPanel *p = [NSOpenPanel openPanel];
-    p.allowsMultipleSelection = NO;
+    p.allowsMultipleSelection = YES;
     p.canChooseDirectories = YES;   // a folder of tracks plays as an album
-    if ([p runModal] == NSModalResponseOK) [self openURL:p.URL];
+    p.prompt = prompt;
+    return [p runModal] == NSModalResponseOK ? p.URLs : @[];
 }
+- (void)openDocument:(id)sender { [self playURLs:askForFiles(@"Open")]; }
+- (void)addToQueue:(id)sender { [self queueURLs:askForFiles(@"Add to Queue")]; }
+
+// --- Up Next: items opened one after the other, each as if the user had opened it ---
+// Several items at once: by name (Finder's order is arbitrary), without what lies beside the
+// media, and without a cue sheet whose audio file is there too (the audio opens with its sheet).
+static NSArray<NSURL *> *playable(NSArray<NSURL *> *urls) {
+    if (urls.count < 2) return urls;
+    NSSet *beside = [NSSet setWithArray:@[@"jpg", @"jpeg", @"png", @"gif", @"webp", @"bmp", @"tif", @"tiff", @"heic", @"pdf", @"txt", @"log",
+                                          @"nfo", @"xml", @"md5", @"m3u", @"m3u8", @"srt", @"ass", @"ssa", @"sup", @"idx", @"sub", @"vtt"]];
+    NSMutableArray<NSURL *> *r = [NSMutableArray array];
+    NSMutableSet *media = [NSMutableSet set];
+    for (NSURL *u in urls) {
+        NSString *ext = u.pathExtension.lowercaseString;
+        if ([beside containsObject:ext]) continue;
+        [r addObject:u];
+        if (![ext isEqualToString:@"cue"]) [media addObject:u.path.stringByDeletingPathExtension];
+    }
+    [r filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSURL *u, NSDictionary *b) {
+        return ![u.pathExtension.lowercaseString isEqualToString:@"cue"] || ![media containsObject:u.path.stringByDeletingPathExtension];
+    }]];
+    [r sortUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) { return [a.path localizedStandardCompare:b.path]; }];
+    return r.count ? r : @[urls[0]];   // nothing playable: let the first one say why
+}
+// Play the first now and the others right after it; what was queued before stays, behind them.
+- (void)playURLs:(NSArray<NSURL *> *)urls {
+    urls = playable(urls);
+    if (!urls.count) return;
+    NSRange rest = NSMakeRange(1, urls.count - 1);
+    [_queue insertObjects:[urls subarrayWithRange:rest] atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, rest.length)]];
+    [_skipped removeAllObjects];
+    [_win makeKeyAndOrderFront:nil];
+    [self openURL:urls[0]];
+}
+- (void)queueURLs:(NSArray<NSURL *> *)urls {
+    urls = playable(urls);
+    if (!urls.count) return;
+    [_queue addObjectsFromArray:urls];
+    os_log(OS_LOG_DEFAULT, "PlayAtmos: queued %lu, now %lu waiting", (unsigned long)urls.count, (unsigned long)_queue.count);
+    if ([self isIdle]) [self playNext]; else [self updateCommands];
+}
+// Nothing is playing or paused: no item, one that failed, or one that stopped at its end.
+- (BOOL)isIdle {
+    if (_opening) return NO;
+    AVPlayerItem *it = _player.currentItem;
+    if (!it || it.status == AVPlayerItemStatusFailed) return YES;
+    return _ended && _player.rate == 0 && [self position] > CMTimeGetSeconds(it.duration) - 1;
+}
+- (void)playNext { [_skipped removeAllObjects]; [self openNext]; }
+- (void)openNext {
+    if (!_queue.count) return;
+    NSURL *u = _queue[0];
+    [_queue removeObjectAtIndex:0];
+    os_log(OS_LOG_DEFAULT, "PlayAtmos: next in queue, %lu left: %{public}s", (unsigned long)_queue.count, u.lastPathComponent.UTF8String);
+    [self openURL:u];
+}
+- (void)itemEnded {
+    os_log(OS_LOG_DEFAULT, "PlayAtmos: played to the end");
+    _ended = YES;
+    [self playNext];
+}
+// The open item can't be played at all: go on with the queue, or say so if nothing is left.
+// (A failure during playback only stops: a share that went away would use up the whole queue.)
+- (void)openFailed:(NSString *)msg {
+    _opening = NO; _activity = nil;
+    _win.subtitle = @"";
+    os_log(OS_LOG_DEFAULT, "PlayAtmos: cannot open %{public}s: %{public}s", _openedURL.lastPathComponent.UTF8String, msg.UTF8String ?: "");
+    if (!_queue.count) { [self fail:msg]; return; }
+    [_skipped addObject:[NSString stringWithFormat:@"%@: %@", _openedURL.lastPathComponent, msg ?: @"cannot be played"]];
+    [self openNext];
+}
+// The items before the chosen one are dropped, like tracks one skips.
+- (void)chooseQueued:(NSMenuItem *)sender {
+    NSUInteger k = [_queue indexOfObjectIdenticalTo:sender.representedObject];
+    if (k == NSNotFound) return;   // its turn came while the menu was open
+    [_queue removeObjectsInRange:NSMakeRange(0, k)];
+    [self playNext];
+}
+- (void)clearQueue:(id)s { [_queue removeAllObjects]; [self updateCommands]; }
+- (BOOL)hasNext { return _queue.count || (_tracks.count && _trackIndex + 1 < _tracks.count); }
+// Media keys and Control Center, which shows either the 10 s skips or the track buttons.
+- (void)updateCommands {
+    MPRemoteCommandCenter *cc = MPRemoteCommandCenter.sharedCommandCenter;
+    BOOL music = _seg && !_seg.hasVideo && (_tracks.count || _queue.count);
+    cc.nextTrackCommand.enabled = [self hasNext];
+    cc.previousTrackCommand.enabled = _tracks.count > 0;
+    cc.skipForwardCommand.enabled = cc.skipBackwardCommand.enabled = !music;
+}
+
 - (void)togglePlay:(id)s { if (!_player) return; _player.rate == 0 ? [_player play] : [_player pause]; }
 - (void)skipBy:(double)d {
     if (!_player) return;
@@ -452,7 +584,11 @@ static NSString *trackClock(double s) {
     }];
     [self updateTrack];
 }
-- (void)nextTrack:(id)s { if (_tracks.count) [self goToTrack:trackIndexAt(_tracks, [self position]) + 1]; }
+// After the last track: the next item in the queue.
+- (void)nextTrack:(id)s {
+    NSUInteger k = _tracks.count ? trackIndexAt(_tracks, [self position]) + 1 : 0;
+    if (k < _tracks.count) [self goToTrack:k]; else [self playNext];
+}
 // Like other players: back to the start of this track, or to the previous one within its first 3 s.
 - (void)previousTrack:(id)s {
     if (!_tracks.count) return;
@@ -462,7 +598,7 @@ static NSString *trackClock(double s) {
 }
 - (void)chooseTrack:(NSMenuItem *)sender { [self goToTrack:(NSUInteger)sender.tag]; }
 - (BOOL)validateMenuItem:(NSMenuItem *)it {
-    if (it.action == @selector(nextTrack:)) return _player && _tracks.count && _trackIndex + 1 < _tracks.count;
+    if (it.action == @selector(nextTrack:)) return _player && [self hasNext];
     if (it.action == @selector(startOver:)) return _player != nil;
     if (it.action == @selector(previousTrack:)) return _player && _tracks.count;
     return YES;
@@ -479,7 +615,7 @@ static NSString *trackClock(double s) {
     _trackIndex = k;
     MediaTrack *t = _tracks[k];
     os_log(OS_LOG_DEFAULT, "PlayAtmos: track %lu/%lu at %.3f: %{public}s", (unsigned long)k + 1, (unsigned long)_tracks.count, [self position], t.title.UTF8String);
-    MPRemoteCommandCenter.sharedCommandCenter.nextTrackCommand.enabled = k + 1 < _tracks.count;
+    [self updateCommands];
     if (![self shownTrack] || _card.hidden) return;   // not ready yet: waitForReady shows it
     [self showCard];
     [self showNowPlaying];
@@ -492,11 +628,7 @@ static NSString *trackClock(double s) {
         _tracks = [_tracks filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(MediaTrack *t, NSDictionary *b) { return t.start < end; }]];
     }
     _trackIndex = NSNotFound; _seekTarget = -1; _seekGen++;
-    // Control Center shows either the 10 s skips or the track buttons.
-    MPRemoteCommandCenter *cc = MPRemoteCommandCenter.sharedCommandCenter;
-    BOOL music = _tracks.count && !seg.hasVideo;
-    cc.nextTrackCommand.enabled = cc.previousTrackCommand.enabled = _tracks.count > 0;
-    cc.skipForwardCommand.enabled = cc.skipBackwardCommand.enabled = !music;
+    [self updateCommands];
 }
 - (void)showCard {
     MediaTrack *t = [self shownTrack];
@@ -607,8 +739,8 @@ static NSString *mediaInfoPath(void) {
 
 - (void)fail:(NSString *)msg {
     NSAlert *a = [NSAlert new];
-    a.messageText = @"Cannot play this file";
-    a.informativeText = msg;
+    a.messageText = _openedURL ? [NSString stringWithFormat:@"Cannot play “%@”", _openedURL.lastPathComponent] : @"Cannot play this file";
+    a.informativeText = _skipped.count ? [NSString stringWithFormat:@"%@\n\nAlso skipped:\n%@", msg, [_skipped componentsJoinedByString:@"\n"]] : msg ?: @"";
     [a beginSheetModalForWindow:_win completionHandler:nil];
 }
 
@@ -616,7 +748,8 @@ static NSString *mediaInfoPath(void) {
     if (!url) return;
     [self savePosition];   // of the file being replaced
     _tracking = NO;
-    [_win makeKeyAndOrderFront:nil];
+    _opening = YES; _ended = NO;
+    _activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated reason:@"Opening the next item"];
     [_player pause];
     if (_timeObs) { [_player removeTimeObserver:_timeObs]; _timeObs = nil; }
     for (id o in _playerObs) [NSNotificationCenter.defaultCenter removeObserver:o];
@@ -653,7 +786,7 @@ static NSString *mediaInfoPath(void) {
             if (self->_openedURL != url) { [subs stop]; return; }   // another file was opened meanwhile
             if (seg && !seg.isAlbum) self->_url = [NSURL fileURLWithPath:media];
             [self setTracksFrom:cue segmenter:seg];
-            if (!seg) { self->_win.subtitle = @""; [self fail:err.localizedDescription]; return; }
+            if (!seg) { [self openFailed:err.localizedDescription]; return; }
             self->_subs = subs;
             [subs selectTrack:[subs autoTrackForAudioLanguage:seg.audioLanguage]];
             [self noteRecent:url];
@@ -665,8 +798,10 @@ static NSString *mediaInfoPath(void) {
 - (void)startWithSegmenter:(Segmenter *)seg {
     NSError *err;
     HLSServer *srv = [[HLSServer alloc] initWithSegmenter:seg];
-    if (![srv start:&err]) { [self fail:@"Could not start local HLS server."]; return; }
+    if (![srv start:&err]) { [self openFailed:@"Could not start local HLS server."]; return; }
     _seg = seg; _server = srv;
+    _opening = NO;
+    [self updateCommands];
     _hint.hidden = YES;
     _player = [AVPlayer playerWithURL:srv.playlistURL];
     if (_seg.preferredForwardBuffer > 0) _player.currentItem.preferredForwardBufferDuration = _seg.preferredForwardBuffer;
@@ -682,6 +817,7 @@ static NSString *mediaInfoPath(void) {
         AppDelegate *s = wself;
         if (!s) return;
         [s updateTrack];
+        if (s->_tracking && s->_player.rate != 0 && CMTimeGetSeconds(t) > 0.5) s->_activity = nil;   // playing keeps the Mac awake
         if (s->_player.rate != 0 && NSProcessInfo.processInfo.systemUptime - s->_lastSave > 10) [s savePosition];
         if (!s->_subs) return;
         NSArray *cues = [s->_subs cuesAt:CMTimeGetSeconds(t) + s->_seg.timeOrigin];
@@ -697,6 +833,8 @@ static NSString *mediaInfoPath(void) {
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [_playerObs addObject:[nc addObserverForName:AVPlayerItemFailedToPlayToEndTimeNotification object:it queue:NSOperationQueue.mainQueue
                                       usingBlock:^(NSNotification *n) { [ws fail:[n.userInfo[AVPlayerItemFailedToPlayToEndTimeErrorKey] localizedDescription] ?: @"Playback failed."]; }]];
+    [_playerObs addObject:[nc addObserverForName:AVPlayerItemDidPlayToEndTimeNotification object:it queue:NSOperationQueue.mainQueue
+                                      usingBlock:^(NSNotification *n) { [ws itemEnded]; }]];
     // Keep Now Playing's clock in step: play/pause and seeks.
     [_playerObs addObject:[nc addObserverForName:AVPlayerRateDidChangeNotification object:_player queue:NSOperationQueue.mainQueue
                                       usingBlock:^(NSNotification *n) { [ws updateNowPlayingTime]; }]];
@@ -713,7 +851,7 @@ static NSString *mediaInfoPath(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self waitForReady:it]; });
         return;
     }
-    if (it.status == AVPlayerItemStatusFailed) { [self fail:it.error.localizedDescription ?: @"AVPlayer could not open the stream."]; return; }
+    if (it.status == AVPlayerItemStatusFailed) { [self openFailed:it.error.localizedDescription ?: @"AVPlayer could not open the stream."]; return; }
     BOOL joc = NO;
     for (AVPlayerItemTrack *t in it.tracks)
         for (id fd in t.assetTrack.formatDescriptions) {
@@ -767,6 +905,7 @@ static NSString *mediaInfoPath(void) {
         _win.subtitle = [NSString stringWithFormat:@"Resumed at %@ — %@", trackClock(resume), _win.subtitle];
         os_log(OS_LOG_DEFAULT, "PlayAtmos: resumed at %.1f", resume);
     }
+    if (_skipped.count) _win.subtitle = [NSString stringWithFormat:@"Skipped %@ — %@", [_skipped componentsJoinedByString:@"; "], _win.subtitle];
     if (seek) [_player seekToTime:CMTimeMakeWithSeconds(atof(seek), 600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
     if (getenv("PLAYATMOS_TRACK")) [self goToTrack:(NSUInteger)MAX(1, atoi(getenv("PLAYATMOS_TRACK"))) - 1];
     if (snap) {
@@ -787,6 +926,8 @@ static NSString *mediaInfoPath(void) {
             for (SubtitleCue *c in v.cues) [texts addObject:c.text ?: @"<image>"];
             os_log(OS_LOG_DEFAULT, "PlayAtmos: snapshot window=%{public}s card=%{public}s",
                    NSStringFromRect(self->_win.frame).UTF8String, self->_card.hidden ? "hidden" : "shown");
+            [self menuNeedsUpdate:self->_queueMenu];
+            os_log(OS_LOG_DEFAULT, "PlayAtmos: snapshot up next: %{public}s", [[self->_queueMenu.itemArray valueForKey:@"title"] componentsJoinedByString:@" | "].UTF8String);
             os_log(OS_LOG_DEFAULT, "PlayAtmos: snapshot t=%.3f track=%{public}s videoRect=%{public}s overlay=%{public}s cues=%{public}s",
                    CMTimeGetSeconds(self->_player.currentTime), self->_subs.selectedTrack.label.UTF8String ?: "off",
                    NSStringFromRect(self->_subView.videoRect).UTF8String, NSStringFromRect(v.bounds).UTF8String,

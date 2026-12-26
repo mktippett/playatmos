@@ -62,6 +62,13 @@ tracks in the same menu. All tracks must have the same sample rate and channel l
 Subfolders aren't searched. If the folder holds several file types, the one with the most files
 is played; a folder with a single such file plays that file.
 
+Queue: open or drop several files, folders or cue sheets to play them one after the other, in
+name order (images, PDFs, text and subtitle files among them are ignored). **File ▸ Add to
+Queue…** (⇧⌘O), or holding ⌥ while dropping, adds to the queue without interrupting what is
+playing. The **Up Next** menu lists the rest of the album's tracks, then the queued items;
+choosing an item drops the ones before it. ⌘→ on the last track goes to the next item. An item
+that can't be opened is skipped, with the reason in the window's subtitle and in the menu.
+
 ## Why it is built this way
 
 Findings from probing macOS 26.7 (`probe/` has the throwaway programs):
@@ -307,6 +314,9 @@ per-channel RMS:
   italics stripped) and a PGS sample from FFmpeg's test suite decode and draw correctly.
   In the app, a forced track is auto-selected and its line appears at the right time.
 
+- Queue: an E-AC-3 JOC file played as the second item steps through all 12 channels discretely, and
+  a TrueHD Atmos file in second place is served as Atmos from its first segment.
+
 ## Testing on your own system
 
 1. **Speaker placement by ear.** Play a 7.1.4 channel-check clip and confirm each physical
@@ -341,6 +351,8 @@ per-channel RMS:
   through bit-exact; 7.1 side + rear surrounds (and a 6.1 back centre) fold into the 5.1
   surrounds at −3 dB each.
 - DTS:X objects are not rendered (DTS core / MA decoded as a bed).
+- Queue: there is a short gap between items (each is opened afresh; use a folder or cue sheet for
+  gapless albums), it is forgotten on quitting, and Previous Track stays within the open item.
 - No audio track menu (the best audio track is chosen automatically).
 - Subtitles: ASS styling isn't rendered (plain text only; libass would be needed), and
   sidecar subtitle files must be UTF-8.
@@ -365,7 +377,7 @@ per-channel RMS:
 - `src/Tracks.[hm]`: cue sheet reader and the track list (cue sheet or chapters)
 - `src/HLSServer.[hm]`: minimal keep-alive HTTP server on 127.0.0.1
 - `src/Subtitles.[hm]`: subtitle reader/decoder and the overlay view
-- `src/main.m`: AppKit app (AVPlayerView, menus, drag and drop, output device and subtitle menus).
+- `src/main.m`: AppKit app (AVPlayerView, menus, drag and drop, queue, output device and subtitle menus).
   Test hooks: `PLAYATMOS_VOLUME`, `PLAYATMOS_SEEK=<sec>`, `PLAYATMOS_TRACK=<n>`, `PLAYATMOS_QUIT=<sec>`,
   `PLAYATMOS_PREFS=<suite>` (separate settings; runs with `PLAYATMOS_VOLUME` or `PLAYATMOS_STRESS` otherwise keep none), `PLAYATMOS_SNAPSHOT=<png>`
   (renders the subtitle overlay 3 s after start, plus the whole window as
