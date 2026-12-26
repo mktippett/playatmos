@@ -130,10 +130,16 @@ void freePCM(int32_t **pcm, int nch) {
     free(pcm);
 }
 
+static int cmpDouble(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
 @implementation AudioDecoder {
     const AVStream *_st;
     AVCodecContext *_dec;
     AVChannelLayout _out;
+    int _phase[16], _nPhase;    // see placeFrames
 }
 
 + (instancetype)decoderForStream:(const AVStream *)st as714:(BOOL)as714 message:(NSString **)message {
@@ -208,80 +214,145 @@ void freePCM(int32_t **pcm, int nch) {
     return pos;
 }
 
+// One decoded frame in the output layout, planar (channel c at pcm + c * n).
+typedef struct { int32_t *pcm; int n; int64_t t, pos; } Decoded;   // t: stream time base; pos: samples
+
+// Positions of decoded frames whose times come from the container.  Frames follow each other
+// without a break, and timestamps are often rounded to 1 ms, so one position is fitted to all
+// timestamps of a run.  A timestamp far off the fit, confirmed by the next one, is a gap (or a
+// jump back) and starts a new run.  Frames before the first timestamp get none.
+- (void)placeFrames:(Decoded *)f count:(int)n {
+    const int64_t st0 = _st->start_time != AV_NOPTS_VALUE ? _st->start_time : 0;
+    const AVRational str = (AVRational){1, _rate};
+    const double tick = av_q2d(_st->time_base) * _rate;
+    // Sample-exact timestamps (WAV, WavPack, FLAC files) are used as they are:
+    // a seek in a WAV lands between multiples of its packet size.
+    const BOOL exact = av_cmp_q(_st->time_base, str) == 0;
+    // What counts as a gap.  Some DTS films have timestamps that wander by up to 60 ms and come back,
+    // over sound without a break: following those would cut pieces out and put silence in.
+    const double off = exact ? 0.008 * _rate : MAX(0.1 * _rate, 2 * tick);
+    double *dev = malloc(sizeof(double) * MAX(n, 1));   // where each timestamp puts the run's start
+    const int64_t base = av_rescale_q(st0, _st->time_base, str);
+#define AT(j) ((f[j].t - st0) * tick)
+    int i = 0;
+    while (i < n && f[i].t == AV_NOPTS_VALUE) i++;
+    while (i < n) {
+        double sum = 0, first = AT(i); int nts = 0, end = i; int64_t c = 0;
+        BOOL even = YES;   // all frames but the last have the same size
+        for (int j = i; j < n; j++) {
+            if (f[j].t != AV_NOPTS_VALUE) {
+                double q = AT(j) - c;
+                if (nts && fabs(q - sum / nts) > off) {
+                    int k = j + 1; int64_t c2 = c + f[j].n;
+                    while (k < n && f[k].t == AV_NOPTS_VALUE) c2 += f[k++].n;
+                    if (k < n && fabs(AT(k) - c2 - q) <= off) break;   // else a single bad timestamp
+                } else { sum += q; dev[nts++] = q; }
+            }
+            if (j > i && f[j - 1].n != f[i].n) even = NO;
+            c += f[j].n;
+            end = j + 1;
+        }
+        qsort(dev, nts, sizeof(double), cmpDouble);
+        const double mid = (dev[(nts - 1) / 2] + dev[nts / 2]) / 2, spread = dev[nts - 1] - dev[0];
+        int64_t rel = llround(exact ? first : mid);
+        if (!exact && even && f[i].n > 0) {
+            // Frames of one size: on the frame grid that starts with the stream, so that every segment
+            // gets the same positions.  After a gap the grid is shifted; the shift found first is
+            // used from then on.
+            const int size = f[i].n; const double tol = MAX(MAX(0.0015 * _rate, tick), spread / 2);
+            int k = 0; int64_t g = 0; double x = mid;
+            for (; k <= _nPhase; k++) {   // shift 0 first
+                int ph = k ? _phase[k - 1] : 0;
+                g = llround((x - ph) / size) * size + ph;
+                if (fabs(x - g) <= tol) break;
+            }
+            if (k <= _nPhase) rel = g;
+            else if (_nPhase < 16) _phase[_nPhase++] = (int)(((rel % size) + size) % size);
+        }
+        for (int64_t at = base + rel; i < end; i++) { f[i].pos = at; at += f[i].n; }
+    }
+#undef AT
+    free(dev);
+}
+
 // Decode `raw` to 32-bit planar samples in the output layout, exactly [n0, n1) of the
 // source's own timeline (fewer at its end; gaps are padded with silence). NULL on failure.
 - (int32_t **)decode:(PktList *)raw eof:(BOOL)eof from:(int64_t)n0 to:(int64_t)n1 count:(size_t *)count {
-    const int64_t sr = _rate;
     const int nch = _out.nb_channels;
     // Channels go to the ALAC encoder in FFmpeg's native 5.1 order (FL FR FC LFE BL BR);
     // the encoder and Apple's decoder handle ALAC's own ordering.  (Verified against
     // FFmpeg's decode of the source; an earlier reorder here compensated for a test
     // file whose front channels had been rotated by FFmpeg's encoder.)
     SwrContext *swr = NULL;
-    swr_alloc_set_opts2(&swr, &_out, AV_SAMPLE_FMT_S32P, (int)sr, &_dec->ch_layout, _dec->sample_fmt, _dec->sample_rate, 0, NULL);
-    if (swr && _dec->ch_layout.nb_channels > 2 && _dec->ch_layout.order != AV_CHANNEL_ORDER_UNSPEC) {
-        double *mx = calloc((size_t)_out.nb_channels * _dec->ch_layout.nb_channels, sizeof(double));
-        buildMatrix(&_dec->ch_layout, &_out, mx);
-        swr_set_matrix(swr, mx, _dec->ch_layout.nb_channels);
-        free(mx);
-    }
-    if (!swr || swr_init(swr) < 0) { swr_free(&swr); return NULL; }
-
-    size_t cap = 0, have = 0;
-    int32_t **pcm = calloc(nch, sizeof(int32_t *));
-    int64_t pos = AV_NOPTS_VALUE;   // sample index of the next decoded sample
-    BOOL done = NO;
+    // What swr was set up for.  A stream can change it midway (DTS-HD with a damaged extension
+    // decodes its core only, in another sample format), and swr reads frames blindly.
+    int inFmt = -1, inRate = 0; AVChannelLayout inLay = {0};
+    Decoded *f = NULL; int nf = 0, cap = 0;
     avcodec_flush_buffers(_dec);
     AVFrame *fr = av_frame_alloc();
-    int32_t *tmp[16] = {0}; int tmpCap = 0;
-    // TrueHD/MLP: one frame per packet once the decoder has synced, so the first
-    // frame's position is that of the packet just sent (the decoder's own timestamp
-    // is a guess when that packet is inside a lace).
-    int64_t *auPos = [self accessUnitPositions:raw rate:sr];
-    for (int i = 0; i <= raw->n && !done; i++) {
+    // TrueHD/MLP: one frame per packet once the decoder has synced, so a frame's position is that
+    // of the packet just sent (the decoder's own timestamp is a guess when that packet is inside a lace).
+    int64_t *auPos = [self accessUnitPositions:raw rate:_rate];
+    for (int i = 0; i <= raw->n; i++) {
         if (i < raw->n) { if (avcodec_send_packet(_dec, raw->p[i]) < 0) continue; }
         else if (eof) avcodec_send_packet(_dec, NULL);
         else break;
-        while (!done && avcodec_receive_frame(_dec, fr) >= 0) {
-            if (pos == AV_NOPTS_VALUE && auPos && i < raw->n && auPos[i] != AV_NOPTS_VALUE) pos = auPos[i];
-            if (pos == AV_NOPTS_VALUE) {
-                int64_t t = fr->best_effort_timestamp;
-                if (t == AV_NOPTS_VALUE) { av_frame_unref(fr); continue; }
-                // Container timestamps are often ms-rounded: snap to the codec's frame
-                // grid, anchored at the stream's first timestamp, so every segment
-                // derives the same sample positions (exact for constant frame sizes).
-                int64_t st0 = _st->start_time;
-                if (st0 == AV_NOPTS_VALUE) st0 = 0;
-                AVRational str = (AVRational){1, (int)sr};
-                int64_t base = av_rescale_q(st0, _st->time_base, str), rel = av_rescale_q(t - st0, _st->time_base, str);
-                // Sample-exact timestamps (WAV, WavPack, FLAC files) are used as they are:
-                // a seek in a WAV lands between multiples of its packet size.
-                BOOL exact = av_cmp_q(_st->time_base, str) == 0;
-                if (!exact && fr->nb_samples > 0) rel = (rel + fr->nb_samples / 2) / fr->nb_samples * fr->nb_samples;
-                pos = base + rel;
-            }
-            if (fr->nb_samples > tmpCap) { tmpCap = fr->nb_samples; for (int c = 0; c < nch; c++) tmp[c] = realloc(tmp[c], tmpCap * 4); }
-            int got = swr_convert(swr, (uint8_t **)tmp, tmpCap, (const uint8_t **)fr->extended_data, fr->nb_samples);
-            for (int j = 0; j < got; j++, pos++) {
-                if (pos < n0) continue;
-                if (pos >= n1) { done = YES; break; }
-                while (n0 + (int64_t)have < pos) {   // gap in the source audio: pad with silence
-                    if (have == cap) { cap = cap ? cap * 2 : 1 << 16; for (int c = 0; c < nch; c++) pcm[c] = realloc(pcm[c], cap * 4); }
-                    for (int c = 0; c < nch; c++) pcm[c][have] = 0;
-                    have++;
+        while (avcodec_receive_frame(_dec, fr) >= 0) {
+            const AVChannelLayout *lay = &fr->ch_layout;
+            if (lay->order == AV_CHANNEL_ORDER_UNSPEC && lay->nb_channels == _dec->ch_layout.nb_channels) lay = &_dec->ch_layout;
+            if (!swr || fr->format != inFmt || fr->sample_rate != inRate || av_channel_layout_compare(lay, &inLay)) {
+                swr_free(&swr);
+                swr_alloc_set_opts2(&swr, &_out, AV_SAMPLE_FMT_S32P, _rate, lay, fr->format, fr->sample_rate, 0, NULL);
+                if (swr && lay->nb_channels > 2 && lay->order != AV_CHANNEL_ORDER_UNSPEC) {
+                    double *mx = calloc((size_t)nch * lay->nb_channels, sizeof(double));
+                    buildMatrix(lay, &_out, mx);
+                    swr_set_matrix(swr, mx, lay->nb_channels);
+                    free(mx);
                 }
-                if (have == cap) { cap = cap ? cap * 2 : 1 << 16; for (int c = 0; c < nch; c++) pcm[c] = realloc(pcm[c], cap * 4); }
-                for (int c = 0; c < nch; c++) pcm[c][have] = tmp[c][j];
-                have++;
+                if (!swr || swr_init(swr) < 0) { swr_free(&swr); av_frame_unref(fr); continue; }
+                inFmt = fr->format; inRate = fr->sample_rate; av_channel_layout_copy(&inLay, lay);
             }
+            int room = swr_get_out_samples(swr, fr->nb_samples);
+            int32_t *x = malloc(sizeof(int32_t) * (size_t)MAX(1, room) * nch), *pl[16] = {0};
+            for (int c = 0; c < nch; c++) pl[c] = x + (size_t)c * MAX(1, room);
+            int got = swr_convert(swr, (uint8_t **)pl, room, (const uint8_t **)fr->extended_data, fr->nb_samples);
+            if (got <= 0) { free(x); av_frame_unref(fr); continue; }
+            for (int c = 1; c < nch; c++) memmove(x + (size_t)c * got, pl[c], sizeof(int32_t) * got);
+            if (nf == cap) { cap = cap ? cap * 2 : 1024; f = realloc(f, sizeof(Decoded) * cap); }
+            f[nf++] = (Decoded){ x, got, fr->best_effort_timestamp, auPos && i < raw->n ? auPos[i] : AV_NOPTS_VALUE };
             av_frame_unref(fr);
         }
     }
-    for (int c = 0; c < 16; c++) free(tmp[c]);
+    const BOOL counted = auPos != NULL;
     free(auPos);
     swr_free(&swr);
-
+    av_channel_layout_uninit(&inLay);
     av_frame_free(&fr);
+    if (!counted) [self placeFrames:f count:nf];
+    else for (int i = 1; i < nf; i++) if (f[i].pos == AV_NOPTS_VALUE && f[i - 1].pos != AV_NOPTS_VALUE) f[i].pos = f[i - 1].pos + f[i - 1].n;
+
+    size_t have = 0, room = 0;
+    int64_t skew = 0;   // damaged timestamps, up to hours ahead: such a jump is left out
+    int32_t **pcm = calloc(nch, sizeof(int32_t *));
+    for (int i = 0; i < nf; i++) {
+        if (f[i].pos != AV_NOPTS_VALUE) {
+            // Samples [a, b) of the frame are wanted: not before n0, not twice, not past n1.
+            if (n1 == INT64_MAX && f[i].pos - skew - n0 - (int64_t)have > 60LL * _rate) skew = f[i].pos - n0 - (int64_t)have;
+            f[i].pos -= skew;
+            int64_t at = n0 + (int64_t)have, a = MAX(0, at - f[i].pos), b = n1 == INT64_MAX ? f[i].n : MIN(f[i].n, n1 - f[i].pos);
+            if (a < b) {
+                size_t gap = (size_t)(f[i].pos + a - at), need = have + gap + (size_t)(b - a);   // gap: silence
+                if (need > room) { room = MAX(need, room * 2); for (int c = 0; c < nch; c++) pcm[c] = realloc(pcm[c], room * 4); }
+                for (int c = 0; c < nch; c++) {
+                    memset(pcm[c] + have, 0, gap * 4);
+                    memcpy(pcm[c] + have + gap, f[i].pcm + (size_t)c * f[i].n + a, (size_t)(b - a) * 4);
+                }
+                have = need;
+            }
+        }
+        free(f[i].pcm);
+    }
+    free(f);
     *count = have;
     return pcm;
 }

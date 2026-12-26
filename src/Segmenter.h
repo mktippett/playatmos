@@ -40,6 +40,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly, nullable) NSData *coverArt;
 @property (readonly) NSUInteger segmentCount;
 @property (readonly) double duration;
+/// Player time 0 in the file's own time (s): AVPlayer counts from the first picture.  Subtitles need it;
+/// `chapters` are already in player time.
+@property (readonly) double timeOrigin;
 /// YES for a folder played as an album.
 @property (readonly) BOOL isAlbum;
 /// The media file; for a folder, its only track or the album's first one.

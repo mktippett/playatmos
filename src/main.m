@@ -676,7 +676,7 @@ static NSString *mediaInfoPath(void) {
     _pv.player = _player;
     _win.subtitle = seg.audioSummary;
     [self updateInfo];
-    // Subtitles follow the player clock (item time == source time; see Segmenter).
+    // Subtitles follow the player clock (shifted to the file's own time).
     __weak AppDelegate *wself = self;
     _timeObs = [_player addPeriodicTimeObserverForInterval:CMTimeMake(1, 30) queue:dispatch_get_main_queue() usingBlock:^(CMTime t) {
         AppDelegate *s = wself;
@@ -684,7 +684,7 @@ static NSString *mediaInfoPath(void) {
         [s updateTrack];
         if (s->_player.rate != 0 && NSProcessInfo.processInfo.systemUptime - s->_lastSave > 10) [s savePosition];
         if (!s->_subs) return;
-        NSArray *cues = [s->_subs cuesAt:CMTimeGetSeconds(t)];
+        NSArray *cues = [s->_subs cuesAt:CMTimeGetSeconds(t) + s->_seg.timeOrigin];
         NSRect vr = [s->_subView convertRect:s->_pv.videoBounds fromView:s->_pv];
         if (![cues isEqualToArray:s->_subView.cues] || !NSEqualRects(vr, s->_subView.videoRect)) {
             s->_subView.cues = cues; s->_subView.videoRect = vr; [s->_subView setNeedsDisplay:YES];

@@ -62,11 +62,11 @@ typedef struct {
     AVPacket *_lastKey;     // last video keyframe, shown after the video's end; NULL if the video lasts
     int64_t _videoEnd;      // (us) only valid with _lastKey
     BOOL _initializing;   // building the init segment
-    // Leading-gap filler for passthrough E-AC-3/AC-3 whose audio starts after the
-    // video: AVPlayer will not start until every track has data, so it would skip
-    // the opening.  Silent frames (one encoded frame, repeated) cover the gap.
-    AVPacket *_silence;
-    int64_t _firstAudioPts, _silenceDur;   // audio time base
+    AVPacket *_silence;     // one silent frame for passed-through audio (see fillAudio), or NULL
+    int64_t _silenceUs, _firstAudioUs;   // its length; first real audio (or AV_NOPTS_VALUE)
+    int64_t _origin;        // where the file really starts (see findOrigin)
+    int64_t _end;           // the file's end according to its header
+    int64_t _audioTo;       // the last collect: audio must reach this time (INT64_MIN: no matter)
     // Fallback for video AVFoundation can't decode (VC-1, MPEG-4 Part 2/XviD, MPEG-2...):
     // decode with libavcodec and re-encode each segment to H.264 with VideoToolbox.
     BOOL _vtranscode;
@@ -252,8 +252,9 @@ static int audioScore(const AVStream *s) {
     }
     if (_duration <= 0) return @"File has unknown duration.";
     [self buildSegments];
-
-    [self prepareLeadingSilence];
+    [self findOrigin];
+    [self writePlaylist];
+    [self prepareSilence];
     _cache = [NSCache new];
     _cache.countLimit = 6;
     if (![self buildInit]) return @"Could not generate MP4 initialization segment.";
@@ -262,7 +263,7 @@ static int audioScore(const AVStream *s) {
     for (unsigned i = 0; i < _fmt->nb_chapters; i++) {
         const AVChapter *c = _fmt->chapters[i];
         const AVDictionaryEntry *e = av_dict_get(c->metadata, "title", NULL, 0);
-        double t = c->start * av_q2d(c->time_base);
+        double t = MAX(0, c->start * av_q2d(c->time_base) - _timeOrigin);
         // Skip out-of-order entries and the end marker some discs have.
         if (t >= _duration - 0.5 || (ch.count && t <= ((MediaTrack *)ch.lastObject).start)) continue;
         int n = (int)ch.count + 1;
@@ -314,6 +315,8 @@ static int audioScore(const AVStream *s) {
 
 // A part after the last indexed keyframe longer than this gets segments of its own.
 static const int64_t kMaxTailUs = 30000000;
+static const int64_t kGapUs = 100000;         // audio further off than this is missing (AudioDecoder uses the same)
+static const int64_t kMaxFillUs = 60000000;   // more than this isn't a gap but a damaged timestamp
 // A track without packets for this long, while the other one goes on, has ended.
 static const int64_t kTrackGapUs = 15000000;
 
@@ -387,6 +390,7 @@ static const int64_t kTrackGapUs = 15000000;
 - (void)buildSegments {
     int64_t start = _folderAlbum || _fmt->start_time == AV_NOPTS_VALUE ? 0 : _fmt->start_time;
     int64_t end = start + (_folderAlbum ? av_rescale(_folderAlbum.samples, AV_TIME_BASE, _folderAlbum.rate) : _fmt->duration);
+    _end = end;
     int64_t target = (int64_t)(kTargetSegmentSeconds * AV_TIME_BASE);
     NSMutableArray<NSNumber *> *b = [NSMutableArray array];
 
@@ -429,12 +433,25 @@ static const int64_t kTrackGapUs = 15000000;
     _starts = malloc(sizeof(int64_t) * (_nseg + 1));
     for (NSUInteger i = 0; i < _nseg; i++) _starts[i] = b[i].longLongValue;
     _starts[_nseg] = INT64_MAX;
+}
 
+// The index of an MP4 or MPEG-TS has decode times, which are before the first picture in any file
+// with B-frames (before 0 in an MP4); only the display times tell where the file itself starts.
+- (void)findOrigin {
+    _origin = _starts[0];
+    if (_origin >= 0 && _fmt->start_time != AV_NOPTS_VALUE && !_folderAlbum) _origin = MAX(_origin, _fmt->start_time);
+    if (_origin >= 0 || _v.st < 0) return;
+    int64_t t = [self firstTimeOfStream:_v.st];
+    int64_t us = t != AV_NOPTS_VALUE ? av_rescale_q(t, _v.tb, AV_TIME_BASE_Q) : INT64_MAX;
+    if (us < _starts[1] && us < _end) _origin = us;
+}
+
+- (void)writePlaylist {
     NSMutableString *m = [NSMutableString string];
     double maxDur = 0;
     for (NSUInteger i = 0; i < _nseg; i++) {
-        int64_t s0 = i == 0 ? start : _starts[i];
-        int64_t s1 = i + 1 < _nseg ? _starts[i + 1] : end;
+        int64_t s0 = i == 0 ? _origin : _starts[i];
+        int64_t s1 = i + 1 < _nseg ? _starts[i + 1] : _end;
         double d = (s1 - s0) / (double)AV_TIME_BASE;
         maxDur = MAX(maxDur, d);
         [m appendFormat:@"#EXTINF:%.6f,\nseg%lu.m4s\n", d, (unsigned long)i];
@@ -449,7 +466,10 @@ static const int64_t kTrackGapUs = 15000000;
 // B-frame reordering), reading that stream alone.
 - (int64_t)firstTimeOfStream:(int)si {
     for (unsigned i = 0; i < _fmt->nb_streams; i++) _fmt->streams[i]->discard = (int)i == si ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
-    avformat_seek_file(_fmt, -1, INT64_MIN, INT64_MIN, INT64_MIN, 0);
+    // In an MP4, FFmpeg's seek to INT64_MIN can end up anywhere, even near the end of the file.
+    const AVIndexEntry *e = !strncmp(_fmt->iformat->name, "mov", 3) ? avformat_index_get_entry(_fmt->streams[si], 0) : NULL;
+    if (!e || av_seek_frame(_fmt, si, e->timestamp, AVSEEK_FLAG_BACKWARD) < 0)
+        avformat_seek_file(_fmt, -1, INT64_MIN, INT64_MIN, INT64_MIN, 0);
     int64_t first = AV_NOPTS_VALUE;
     AVPacket *pk = av_packet_alloc();
     for (int n = 0; n < 32 && av_read_frame(_fmt, pk) >= 0; ) {
@@ -465,29 +485,29 @@ static const int64_t kTrackGapUs = 15000000;
     return first;
 }
 
-- (void)prepareLeadingSilence {
+// One silent frame in the format of passed-through audio (AC-3, E-AC-3, AAC), to fill in where
+// there is none; and the time of the first real one.
+- (void)prepareSilence {
+    _firstAudioUs = AV_NOPTS_VALUE;
     if (_a.st < 0 || _transcode) return;
     AVCodecParameters *p = _fmt->streams[_a.st]->codecpar;
-    if (p->codec_id != AV_CODEC_ID_EAC3 && p->codec_id != AV_CODEC_ID_AC3) return;
-    // First audio and first video timestamps.  Each stream is read on its own:
-    // files that aren't interleaved by time (many MP4s store long runs of one
-    // track) would otherwise report a far-too-late first audio packet.
-    int64_t firstA = [self firstTimeOfStream:_a.st];
-    int64_t firstV = _v.st >= 0 ? [self firstTimeOfStream:_v.st] : AV_NOPTS_VALUE;
-    int64_t firstVus = firstV != AV_NOPTS_VALUE ? av_rescale_q(firstV, _v.tb, AV_TIME_BASE_Q) : INT64_MAX;
-    if (firstA == AV_NOPTS_VALUE) return;
-    int64_t startUs = firstVus != INT64_MAX ? firstVus : (_fmt->start_time != AV_NOPTS_VALUE ? _fmt->start_time : 0);
-    if (av_rescale_q(firstA, _a.tb, AV_TIME_BASE_Q) - startUs < 50000) return;   // no meaningful gap
-
-    // Encode one silent frame with FFmpeg's (E-)AC-3 encoder.
     const AVCodec *ec = avcodec_find_encoder(p->codec_id);
     AVCodecContext *e = ec ? avcodec_alloc_context3(ec) : NULL;
     if (!e) return;
     e->sample_rate = p->sample_rate;
     e->sample_fmt = AV_SAMPLE_FMT_FLTP;
     e->bit_rate = 192000;
-    e->ch_layout = (AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1;
-    e->time_base = (AVRational){1, p->sample_rate};
+    if (p->codec_id == AV_CODEC_ID_AAC) {
+        // The decoder is set up for the source's channels and rate.  HE-AAC is AAC-LC at half the
+        // rate (v2: and mono) plus extensions, which a frame may lack.
+        int ch = p->profile == AV_PROFILE_AAC_HE_V2 ? 1 : p->ch_layout.nb_channels;
+        if (ch < 1 || ch > 6) { avcodec_free_context(&e); return; }
+        av_channel_layout_default(&e->ch_layout, ch);
+        if (p->frame_size == 2048) e->sample_rate /= 2;
+        e->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    } else if (p->ch_layout.nb_channels == 1 || p->ch_layout.nb_channels == 2) av_channel_layout_default(&e->ch_layout, p->ch_layout.nb_channels);
+    else e->ch_layout = (AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1;
+    e->time_base = (AVRational){1, e->sample_rate};
     if (avcodec_open2(e, ec, NULL) >= 0) {
         AVFrame *fr = av_frame_alloc();
         AVPacket *out = av_packet_alloc();
@@ -506,13 +526,18 @@ static const int64_t kTrackGapUs = 15000000;
             }
         }
         av_packet_free(&out); av_frame_free(&fr);
-        _silenceDur = av_rescale_q(e->frame_size, (AVRational){1, p->sample_rate}, _a.tb);
+        _silenceUs = av_rescale(e->frame_size, AV_TIME_BASE, e->sample_rate);
     }
     avcodec_free_context(&e);
-    if (!_silence || _silenceDur <= 0) { if (_silence) av_packet_free(&_silence); return; }
-    _firstAudioPts = firstA;
-    // Filler frames run back from the first real frame, so they join it seamlessly.
-    _audioSummary = [_audioSummary stringByAppendingFormat:@" (silence added before audio starts at %.2f s)", firstA * av_q2d(_a.tb)];
+    if (!_silence) return;
+    // First audio and first video timestamps.  Each stream is read on its own:
+    // files that aren't interleaved by time (many MP4s store long runs of one
+    // track) would otherwise report a far-too-late first audio packet.
+    int64_t firstA = [self firstTimeOfStream:_a.st];
+    if (firstA == AV_NOPTS_VALUE) return;
+    _firstAudioUs = av_rescale_q(firstA, _a.tb, AV_TIME_BASE_Q);
+    if (_firstAudioUs - _origin >= 50000)
+        _audioSummary = [_audioSummary stringByAppendingFormat:@" (silence added before audio starts at %.2f s)", _firstAudioUs / 1e6];
 }
 
 - (NSUInteger)segmentCount { return _nseg; }
@@ -582,8 +607,15 @@ static const int64_t kTrackGapUs = 15000000;
     for (int i = 0; i < a.n; i++) pl_push(al, a.p[i]);
     free(v.p); free(a.p);
     *aNext = aw.next;
-    [self addSilence:al window:&aw];
-    if (_lastKey && !_readFailed) [self holdPicture:k video:vl vNext:vNext];
+    _audioTo = INT64_MIN;
+    if (_readFailed) return;
+    if (_lastKey) [self holdPicture:k video:vl vNext:vNext];
+    // The sound must last as long as the segment; in the last one, as long as the picture.
+    _audioTo = s1 != INT64_MAX ? s1 : INT64_MIN;
+    if (s1 == INT64_MAX) for (int i = 0; i < vl->n; i++)
+        _audioTo = MAX(_audioTo, av_rescale_q(pktTime(vl->p[i]) + vl->p[i]->duration, _v.tb, AV_TIME_BASE_Q));
+    if (s1 == INT64_MAX) _audioTo = MIN(_audioTo, _end);   // a damaged timestamp can be hours ahead
+    [self fillAudio:al from:k ? s0 : MAX(s0, _origin) to:_audioTo next:aNext];
 }
 
 // One pass over the file for `collect`: seek to before s0, then read until both tracks have passed s1.
@@ -666,25 +698,45 @@ static const int64_t kTrackGapUs = 15000000;
     *vNext = av_rescale_q(MAX(s1, _videoEnd), AV_TIME_BASE_Q, _v.tb);
 }
 
-// Prepend filler frames that fall in this segment's audio window.
-- (void)addSilence:(PktList *)al window:(const AudioWindow *)aw {
-    if (!_silence) return;
-    PktList syn = {0};
-    int64_t startTb = av_rescale_q(_starts[0], AV_TIME_BASE_Q, _a.tb);
-    int64_t n = (_firstAudioPts - startTb + _silenceDur - 1) / _silenceDur;
-    for (int64_t j = n; j >= 1; j--) {
-        int64_t pts = _firstAudioPts - j * _silenceDur;
-        int64_t us = av_rescale_q(pts, _a.tb, AV_TIME_BASE_Q);
-        if (us < aw->from || us >= aw->to) continue;
-        AVPacket *q = av_packet_clone(_silence);
-        q->pts = q->dts = pts; q->duration = _silenceDur; q->stream_index = _a.st; q->opaque = kSynthetic;
-        pl_push(&syn, q);
+// AVPlayer needs sound for the whole film: it skips an opening without any, and stops where the
+// sound ends.  So put silent frames wherever passed-through audio is missing in [s0, s1): before its
+// start, in gaps, after its end.  A short remainder (under a frame) goes to the last silent frame,
+// whose `duration` is set for that (see timingFor).  Between real frames only being off by
+// kGapUs counts, since timestamps can wander; time is counted in frames, so that single lost
+// ones add up.
+- (void)fillAudio:(PktList *)al from:(int64_t)s0 to:(int64_t)s1 next:(int64_t *)next {
+    if (!_silence || s1 <= s0) return;
+    const int64_t edge = _silenceUs * 3 / 2;
+    const AVRational ftb = {1, _fmt->streams[_a.st]->codecpar->sample_rate};
+    PktList l = {0};
+    int64_t from = s0, n = 0, at = s0;   // audio is complete up to `at`: n samples after `from`
+    BOOL added = NO, real = NO;
+    for (int i = 0; i <= al->n; i++) {
+        AVPacket *p = i < al->n ? al->p[i] : NULL;
+        int64_t t = p ? av_rescale_q(pktTime(p), _a.tb, AV_TIME_BASE_Q) : s1;
+        BOOL gap;
+        if (p) gap = t - at >= (real || s0 > _origin ? kGapUs : edge);
+        else if (*next != AV_NOPTS_VALUE) gap = t - at >= edge && av_rescale_q(*next, _a.tb, AV_TIME_BASE_Q) - at >= kGapUs;
+        else gap = t - at >= edge;
+        if (gap && t - at <= kMaxFillUs) {
+            added = YES;
+            for (int64_t c = (t - at) / _silenceUs, j = 0; j < c; j++) {
+                AVPacket *q = av_packet_clone(_silence);
+                q->pts = q->dts = av_rescale_q(at + j * _silenceUs, AV_TIME_BASE_Q, _a.tb);
+                q->duration = j == c - 1 ? MAX(1, av_rescale_q(t, AV_TIME_BASE_Q, _a.tb) - q->pts) : 0;
+                q->stream_index = _a.st; q->opaque = kSynthetic;
+                pl_push(&l, q);
+            }
+            if (!p) *next = av_rescale_q(s1, AV_TIME_BASE_Q, _a.tb);
+        }
+        if (!p) break;
+        if (gap || !real) { from = t; n = 0; }
+        real = YES;
+        pl_push(&l, p);
+        if (_a.frameSize > 0) at = from + av_rescale_q(n += _a.frameSize, ftb, AV_TIME_BASE_Q);
+        else at = MAX(at, t + MAX(_silenceUs, av_rescale_q(p->duration, _a.tb, AV_TIME_BASE_Q)));
     }
-    if (syn.n) {
-        for (int i = 0; i < al->n; i++) pl_push(&syn, al->p[i]);
-        free(al->p);
-        *al = syn;
-    }
+    if (added) { free(al->p); *al = l; } else free(l.p);
 }
 
 - (BOOL)isAlbum { return _folderAlbum != nil; }
@@ -732,12 +784,19 @@ static const int64_t kTrackGapUs = 15000000;
     int64_t n1 = k + 1 < _nseg ? av_rescale_rnd(_starts[k + 1], sr, AV_TIME_BASE, AV_ROUND_UP) : INT64_MAX;
     *firstSample = n0;
     _standIn = NO;
+    // Silence where the source has no sound, as fillAudio does for passed-through audio.
+    const int64_t padTo = _folderAlbum || _audioTo == INT64_MIN ? n0 : av_rescale_rnd(_audioTo, sr, AV_TIME_BASE, AV_ROUND_UP);
     if (_drp) {
         // Atmos from the continuous DRP decode when it has (or soon will have) these
         // frames; otherwise the lossless bed below, in the same 12-channel format.
         // The first request (init segment) may wait for DRP's one-time plugin scan.
         NSData *f = [_drpStream framesFrom:n0 to:n1 wait:_initializing ? 40 : 8];
-        if (f) { pushPCM24(out, f.bytes, (int64_t)f.length / kFrameBytes, n0); return; }
+        if (f) {
+            int64_t have = (int64_t)f.length / kFrameBytes;
+            if (padTo - n0 > have) { NSMutableData *m = [f mutableCopy]; m.length = (NSUInteger)((padTo - n0) * kFrameBytes); f = m; have = padTo - n0; }
+            pushPCM24(out, f.bytes, have, n0);
+            return;
+        }
         _standIn = YES;
     }
     const int nch = _dec.layout->nb_channels;
@@ -749,6 +808,11 @@ static const int64_t kTrackGapUs = 15000000;
         have = pcm ? (size_t)(n1 - n0) : 0;
     } else pcm = [_dec decode:raw eof:eof from:n0 to:n1 count:&have];
     if (!pcm) return;
+    if (padTo - n0 > (int64_t)have) {
+        size_t all = (size_t)(padTo - n0);
+        for (int c = 0; c < nch; c++) { pcm[c] = realloc(pcm[c], all * 4); memset(pcm[c] + have, 0, (all - have) * 4); }
+        have = all;
+    }
 
     if (_dec.is714) {   // interleave as 24-bit (with DRP this is the bed stand-in, heights silent)
         NSMutableData *fb = [NSMutableData dataWithLength:have * kFrameBytes];
@@ -845,7 +909,9 @@ static BOOL bitstreamRandomAccess(enum AVCodecID c, const uint8_t *d, int n) {
 
 // VideoToolbox (via libavcodec) emits Annex-B (start codes); MP4 samples need
 // 4-byte length prefixes.  SPS/PPS/AUD are dropped: they live in avcC.
-static AVPacket *annexBToAVCC(const AVPacket *in) {
+// Our own H.264 (`own`) loses its parameter sets, which the init segment has.  In a source they can
+// change midway, so there they stay.
+static AVPacket *annexBToAVCC(const AVPacket *in, BOOL own) {
     const uint8_t *b = in->data; int n = in->size;
     NSMutableData *o = [NSMutableData data];
     int i = 0;
@@ -859,7 +925,7 @@ static AVPacket *annexBToAVCC(const AVPacket *in) {
         while (len > 0 && b[start + len - 1] == 0) len--;   // trailing zero bytes before next start code
         if (len > 0) {
             int type = b[start] & 0x1f;
-            if (type != 7 && type != 8 && type != 9) {
+            if (!own || (type != 7 && type != 8 && type != 9)) {
                 uint32_t be = CFSwapInt32HostToBig((uint32_t)len);
                 [o appendBytes:&be length:4];
                 [o appendBytes:b + start length:len];
@@ -951,15 +1017,17 @@ static AVPacket *annexBToAVCC(const AVPacket *in) {
     cv->format = enc->pix_fmt; cv->width = enc->width; cv->height = enc->height;
     av_frame_get_buffer(cv, 0);
     AVPacket *ep = av_packet_alloc();
-    __block int64_t lastPts = INT64_MIN, endPts = AV_NOPTS_VALUE, base = AV_NOPTS_VALUE, nOut = 0;
+    __block int64_t lastPts = INT64_MIN, endPts = AV_NOPTS_VALUE, base = AV_NOPTS_VALUE, nOut = 0, before = 0;
     __block BOOL first = YES, started = NO, ended = NO;
     AVStream *vst = _fmt->streams[_v.st];
     AVRational rate = vst->avg_frame_rate.num > 0 ? vst->avg_frame_rate : vst->r_frame_rate;
     AVRational frameDur = (AVRational){ rate.den, rate.num };   // seconds per frame
     BOOL cadence = _vCadence;
+    const BOOL timed = !cadence && raw->p[0]->pts != AV_NOPTS_VALUE;   // the container has display times
+    const int64_t firstKey = pktTime(raw->p[0]);
     void (^drainEncoder)(void) = ^{
         while (avcodec_receive_packet(enc, ep) >= 0) {
-            AVPacket *q = annexBToAVCC(ep);
+            AVPacket *q = annexBToAVCC(ep, YES);
             q->dts = q->pts;
             pl_push(out, q);
             av_packet_unref(ep);
@@ -971,6 +1039,10 @@ static AVPacket *annexBToAVCC(const AVPacket *in) {
         // to (not including) the next segment's keyframe.  Open-GOP frames that display
         // before a keyframe but decode after it therefore stay with the earlier segment.
         if (f->opaque == kSegStart) started = YES;
+        // If a boundary keyframe can't be decoded its tag never comes out: go by the times then.
+        // (Without display times: a few frames can come before the keyframe, but not many.)
+        if (!started && t != AV_NOPTS_VALUE && (timed ? t > firstKey : ++before > 8)) started = YES;
+        if (timed && started && !ended && vNext != AV_NOPTS_VALUE && t != AV_NOPTS_VALUE && t > vNext && f->opaque != kSegEnd) { ended = YES; endPts = vNext; }
         // Without container display times, libavcodec's timestamp guess can jump by
         // many frames; frames arrive in display order, so count them at the frame rate
         // from the segment's first frame (whose guessed time is reliable).
@@ -1022,6 +1094,9 @@ typedef struct { uint64_t baseDts; uint32_t *dur; int32_t *cto; } Timing;
     if (l->n == 0) return T;
     AVRational ots = (AVRational){1, (int)tr->timescale};
     int64_t off = av_rescale_q(kPresentationOffsetUs, AV_TIME_BASE_Q, tr->tb);
+    // MP4 decode times can't be negative: a file that starts before 0 (cut without re-encoding) is
+    // moved to start there.
+    const int64_t lead = _origin < 0 ? av_rescale_q(-_origin, AV_TIME_BASE_Q, ots) : 0;
 #define R(x) av_rescale_q((x), tr->tb, ots)
     if (isVideo) {
         // Decode times = presentation times sorted ascending (tiles exactly across segments).
@@ -1038,7 +1113,7 @@ typedef struct { uint64_t baseDts; uint32_t *dur; int32_t *cto; } Timing;
             endT = sorted[l->n - 1] + d;
         }
         sorted[l->n] = endT;
-        T.baseDts = (uint64_t)R(sorted[0]);
+        T.baseDts = (uint64_t)MAX(0, R(sorted[0]) + lead);
         for (int i = 0; i < l->n; i++) {
             int64_t dts = R(sorted[i]);
             T.dur[i] = (uint32_t)MAX(1, R(sorted[i + 1]) - dts);
@@ -1048,20 +1123,36 @@ typedef struct { uint64_t baseDts; uint32_t *dur; int32_t *cto; } Timing;
         free(sorted);
     } else if (_transcode) {
         AVRational str = (AVRational){1, _dec.rate};
-        T.baseDts = (uint64_t)(av_rescale_q(l->p[0]->pts, str, ots) + av_rescale_q(kPresentationOffsetUs, AV_TIME_BASE_Q, ots));
+        T.baseDts = (uint64_t)MAX(0, av_rescale_q(l->p[0]->pts, str, ots) + av_rescale_q(kPresentationOffsetUs, AV_TIME_BASE_Q, ots) + lead);
         for (int i = 0; i < l->n; i++) T.dur[i] = (uint32_t)MAX(1, av_rescale_q(l->p[i]->duration, str, ots));
     } else {
-        T.baseDts = (uint64_t)MAX(0, R(pktTime(l->p[0]) + off));
+        T.baseDts = (uint64_t)MAX(0, R(pktTime(l->p[0]) + off) + lead);
         BOOL constFrames = tr->frameSize > 0 && (int)tr->timescale == _fmt->streams[tr->st]->codecpar->sample_rate;
+        int64_t at = (int64_t)T.baseDts;   // where frame i starts when counting durations
         for (int i = 0; i < l->n; i++) {
-            if (constFrames) { T.dur[i] = (uint32_t)tr->frameSize; continue; }
+            BOOL joint = l->p[i]->opaque == kSynthetic && l->p[i]->duration > 0;   // last silent frame before real ones
             int64_t t0 = pktTime(l->p[i]);
             int64_t t1 = i + 1 < l->n ? pktTime(l->p[i + 1]) : (next != AV_NOPTS_VALUE ? next : t0 + l->p[i]->duration);
+            if (constFrames) { T.dur[i] = joint ? (uint32_t)MAX(1, R(t1 + off) + lead - at) : (uint32_t)tr->frameSize; at += T.dur[i]; continue; }
             T.dur[i] = (uint32_t)MAX(1, R(t1) - R(t0));
         }
     }
 #undef R
     return T;
+}
+
+// AAC in MPEG-TS has an ADTS header on every frame, MP4 none.  Returns the first header's
+// settings as MP4 wants them (AudioSpecificConfig), 0 if there was no header.
+static int stripADTS(PktList *l) {
+    int asc = 0;
+    for (int i = 0; i < l->n; i++) {
+        AVPacket *p = l->p[i];
+        if (p->size < 9 || p->data[0] != 0xFF || (p->data[1] & 0xF6) != 0xF0) continue;
+        if (!asc) asc = ((p->data[2] >> 6) + 1) << 11 | (p->data[2] >> 2 & 15) << 7 | ((p->data[2] & 1) << 2 | p->data[3] >> 6) << 3;
+        int h = p->data[1] & 1 ? 7 : 9;
+        p->data += h; p->size -= h;
+    }
+    return asc;
 }
 
 // --- Init segment: let libavformat's mp4 muxer build the moov (it writes
@@ -1082,9 +1173,15 @@ static int memWrite(void *opaque, const uint8_t *buf, int size) {
 - (BOOL)buildInitSegment {
     PktList vl = {0}, al = {0}; int64_t vn, an; BOOL eof;
     [self collect:0 video:&vl audio:&al vNext:&vn aNext:&an eof:&eof];
+    _timeOrigin = _origin / 1e6;
+    int64_t firstV = INT64_MAX;
+    for (int i = 0; i < vl.n; i++) firstV = MIN(firstV, av_rescale_q(pktTime(vl.p[i]), _v.tb, AV_TIME_BASE_Q));
+    if (_nseg == 1 ? vl.n > 0 : firstV < _starts[1]) _timeOrigin = firstV / 1e6;
     // The muxer must see audio packets to build dec3/esds.  If the audio starts
     // later than the first segment, take it from the first segment that has some.
-    for (NSUInteger k = 1; _a.st >= 0 && realCount(&al) == 0 && k < MIN(_nseg, 20); k++) {
+    NSUInteger k0 = 1;
+    while (_firstAudioUs != AV_NOPTS_VALUE && k0 + 1 < _nseg && _starts[k0 + 1] <= _firstAudioUs) k0++;
+    for (NSUInteger k = k0; _a.st >= 0 && !_transcode && realCount(&al) == 0 && k < MIN(_nseg, k0 + 20); k++) {
         PktList v2 = {0};
         [self collect:k video:&v2 audio:&al vNext:&vn aNext:&an eof:&eof];
         pl_free(&v2);
@@ -1136,6 +1233,14 @@ static int memWrite(void *opaque, const uint8_t *buf, int size) {
         else if (t == 0 && vpar) { avcodec_parameters_copy(os->codecpar, vpar); os->time_base = in->time_base; }
         else { avcodec_parameters_copy(os->codecpar, in->codecpar); os->time_base = in->time_base; }
         os->codecpar->codec_tag = 0;
+        if (t == 1 && in->codecpar->codec_id == AV_CODEC_ID_AAC) {
+            int asc = stripADTS(&al);
+            if (asc && !os->codecpar->extradata_size) {
+                os->codecpar->extradata = av_mallocz(2 + AV_INPUT_BUFFER_PADDING_SIZE);
+                os->codecpar->extradata_size = 2;
+                AV_WB16(os->codecpar->extradata, asc);
+            }
+        }
         if (in->codecpar->codec_id == AV_CODEC_ID_HEVC) {
             os->codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
             if (vl.n > 0) fillHEVCParameterSets(os->codecpar, vl.p[0]);
@@ -1210,6 +1315,21 @@ static int memWrite(void *opaque, const uint8_t *buf, int size) {
     return (_v.st < 0 || _v.timescale) && (_a.st < 0 || _a.timescale);
 }
 
+// MPEG-TS (and H.264 in AVI) has start codes between NAL units, where MP4 wants lengths.  The muxer
+// that writes the init segment converts the parameter sets itself.
+- (void)toMP4Video:(PktList *)l {
+    const AVCodecParameters *p = _fmt->streams[_v.st]->codecpar;
+    const uint8_t *x = p->extradata;
+    if (p->codec_id != AV_CODEC_ID_H264 && p->codec_id != AV_CODEC_ID_HEVC) return;
+    if (p->extradata_size < 4 || x[0] || x[1] || (x[2] != 1 && (x[2] || x[3] != 1))) return;
+    for (int i = 0; i < l->n; i++) {
+        AVPacket *q = annexBToAVCC(l->p[i], NO);
+        q->opaque = l->p[i]->opaque;
+        av_packet_free(&l->p[i]);
+        l->p[i] = q;
+    }
+}
+
 // --- Media segment: moof (one traf per track) + mdat, written directly.
 - (NSData *)mediaSegment:(NSUInteger)k {
     if (k >= _nseg) return nil;
@@ -1233,6 +1353,8 @@ static int memWrite(void *opaque, const uint8_t *buf, int size) {
             pl_free(&al); al = enc;
             standIn = _standIn;
         }
+        if (!_vtranscode && _v.st >= 0) [self toMP4Video:&vl];
+        if (!_transcode && _a.st >= 0 && _fmt->streams[_a.st]->codecpar->codec_id == AV_CODEC_ID_AAC) stripADTS(&al);
         Timing vt = [self timingFor:&_v packets:&vl next:vn video:YES];
         Timing at = [self timingFor:&_a packets:&al next:an video:NO];
 
