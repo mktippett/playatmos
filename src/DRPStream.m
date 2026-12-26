@@ -31,6 +31,24 @@ static const int64_t kDrpAheadFrames = 40 * 48000;  // decode at most this far p
 static const int64_t kDrpBehindFrames = 120 * 48000;
 static const int64_t kDrpCatchupFrames = 60 * 48000;// wait for the decoder (~2 s) when it is at most this far behind
 
+// Holes in the stream (lost access units, AUs): DRP outputs 40 frames per AU fed, wherever the AU
+// belongs, so the feeder finds holes by the timestamps and the reader fills them with silence.
+// Measured (about 100 holes): after a jump DRP fades out within one AU, repeats that until the next
+// major sync, goes on with Atmos there, and has output exactly one AU less than it was fed.  But if
+// the first AU after the jump is itself a major sync, it stops for good.  So after a hole it gets
+// one ordinary AU, then a major sync.
+enum { kAU = 40,                // frames per AU at 48 kHz
+       kFadeEnd = 32,           // DRP's output runs 8 frames early: its fade-out ends here in the AU after the jump
+       kConfirm = 60,           // a jump is confirmed by the timestamps of this many AUs, at least three,
+       kLookahead = 1024,       // within this many (they can be 120 AUs apart)
+       kMaxOverlap = 12000 };   // AUs (10 s); if the timestamps jump back further, Atmos ends
+static const double kJitter = 1.5;   // AUs; timestamps rounded to 1 ms differ by up to 1.2
+// Being off by less than 40 ms (in AUs) is left alone: every cut costs up to 0.1 s of sound.  It is
+// measured from the start of the film, so small holes are made good once they add up to this.
+static const double kWorthCutting = 48;
+enum { kRefCount = 1000 };           // timestamps averaged for that reference
+typedef struct { int64_t at, frames; } Hole;   // silence to insert before DRP's output frame `at`
+
 @implementation DRPStream {
     NSString *_app, *_path;
     int _st;
@@ -43,6 +61,7 @@ static const int64_t kDrpCatchupFrames = 60 * 48000;// wait for the decoder (~2 
     int64_t _want;          // start of the most recent request
     BOOL _ended, _complete, _fedAll, _everOutput, _stopping;
     BOOL _stalled;          // the feeder can't read the file at the moment
+    NSMutableData *_holes;  // Hole records not yet reached by the reader
 }
 
 - (instancetype)initWithApp:(NSString *)app path:(NSString *)path stream:(int)st firstFrame:(int64_t)p0 {
@@ -50,6 +69,7 @@ static const int64_t kDrpCatchupFrames = 60 * 48000;// wait for the decoder (~2 
         _app = app; _path = path; _st = st; _p0 = p0;
         _cv = [NSCondition new];
         _buf = [NSMutableData data];
+        _holes = [NSMutableData data];
         [_cv lock]; [self launchLocked]; [_cv unlock];
     }
     return self;
@@ -70,7 +90,7 @@ static const int64_t kDrpCatchupFrames = 60 * 48000;// wait for the decoder (~2 
 - (void)launchLocked {
     if (_task.isRunning) [_task terminate];
     unsigned gen = ++_gen;
-    _buf.length = 0; _bufStart = _decoded = _p0;
+    _buf.length = _holes.length = 0; _bufStart = _decoded = _p0;
     _ended = _complete = _fedAll = _stalled = NO;
     NSString *res = drpResources(_app);
     NSString *cache = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"PlayAtmos"];
@@ -145,7 +165,42 @@ static int64_t feedSeek(void *opaque, int64_t off, int whence) {
     return to < 0 ? AVERROR(EINVAL) : (ff->pos = to);
 }
 
-// Feeder: every packet of the TrueHD stream, in file order, from its first one.
+static BOOL writeAll(int fd, const AVPacket *pk) {
+    const uint8_t *b = pk->data; size_t left = (size_t)pk->size;
+    while (left) {
+        ssize_t w = write(fd, b, left);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return NO;
+        b += w; left -= (size_t)w;
+    }
+    return YES;
+}
+
+static BOOL isMajorSync(const AVPacket *pk) { return pk->size >= 8 && !memcmp(pk->data + 4, "\xf8\x72\x6f\xba", 4); }
+
+// Drops the first packet of the queue (the caller owns it from then on).
+static AVPacket *popFirst(PktList *q) {
+    AVPacket *pk = q->p[0];
+    memmove(q->p, q->p + 1, sizeof(AVPacket *) * (size_t)--q->n);
+    return pk;
+}
+
+// How far (in AUs) a packet's timestamp is from where counting puts it; NAN without a timestamp.
+- (double)offsetOf:(const AVPacket *)pk timeBase:(AVRational)tb index:(int64_t)idx {
+    int64_t t = pktTime(pk);
+    return t == AV_NOPTS_VALUE ? NAN : (av_rescale_q(t, tb, (AVRational){1, 48000}) - _p0) / (double)kAU - idx;
+}
+
+- (void)addHole:(int64_t)frames at:(int64_t)at gen:(unsigned)gen {
+    NSLog(@"PlayAtmos: DRP feeder: %.1f ms missing at %.3f s of its output", frames / 48.0, at / 48000.0);
+    Hole h = { at, frames };
+    [_cv lock];
+    if (gen == _gen) [_holes appendBytes:&h length:sizeof h];
+    [_cv unlock];
+}
+
+// Feeder: every packet of the TrueHD stream, in file order, from its first one; at a hole
+// (see kAU) also not those up to the AU before the next major sync.
 - (void)feed:(unsigned)gen to:(NSFileHandle *)wh {
     BOOL all = NO;
     const char *path = _path.fileSystemRepresentation; struct stat st;
@@ -156,24 +211,62 @@ static int64_t feedSeek(void *opaque, int64_t off, int whence) {
     AVIOContext *pb = f->pb;   // ours to free, also when opening fails
     if (avformat_open_input(&f, path, NULL, NULL) >= 0 && avformat_find_stream_info(f, NULL) >= 0 && _st < (int)f->nb_streams) {
         for (unsigned i = 0; i < f->nb_streams; i++) f->streams[i]->discard = (int)i == _st ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
-        AVPacket *pk = av_packet_alloc();
+        AVRational tb = f->streams[_st]->time_base;
+        PktList q = {0};           // read, not yet fed; normally one packet
+        AVPacket *prev = NULL;     // while cutting: the last AU, if it isn't a major sync
         int fd = wh.fileDescriptor, n = 0;
-        for (;;) {
-            if (av_read_frame(f, pk) < 0) { all = [self current:gen]; break; }
-            BOOL ok = YES;
-            if (pk->stream_index == _st) {
-                const uint8_t *b = pk->data; size_t left = (size_t)pk->size;
-                while (left) {
-                    ssize_t w = write(fd, b, left);
-                    if (w < 0 && errno == EINTR) continue;
-                    if (w <= 0) { ok = NO; break; }
-                    b += w; left -= (size_t)w;
+        int64_t idx = 0;           // timeline position of q's first packet, in AUs from _p0
+        int64_t next = 0, fed = 0; // position after the last AU fed; how many AUs DRP outputs for those fed
+        double sum = 0; int nts = 0;   // offsets of the first timestamps: their mean is the rounding of _p0
+        BOOL eof = NO, cut = NO, ok = YES;
+        while (ok) {
+            // One packet.  If its timestamp is off, read on: a hole if the next ones agree with it, not
+            // just one bad timestamp.  Their mean, over some length, gives the size to the AU.
+            double first = NAN, total = 0; int nt = 0; BOOL off = NO, agree = YES;
+            for (int i = 0; agree && i < kLookahead && (nt < 3 || i < kConfirm); i++) {
+                while (i >= q.n && !eof) {
+                    AVPacket *pk = av_packet_alloc();
+                    if (av_read_frame(f, pk) < 0) eof = YES;
+                    if (!eof && pk->stream_index == _st) pl_push(&q, pk); else av_packet_free(&pk);
+                    if ((++n & 255) == 0 && ![self current:gen]) { eof = YES; ok = NO; }
                 }
+                if (i >= q.n) break;
+                double o = [self offsetOf:q.p[i] timeBase:tb index:idx + i];
+                if (i == 0) {
+                    off = !isnan(o) && nts && fabs(o - sum / nts) > kWorthCutting;
+                    if (!off && !isnan(o) && nts < kRefCount) { sum += o; nts++; }
+                    if (!off) break;
+                    first = o;
+                }
+                if (!isnan(o)) { total += o; nt++; agree = fabs(o - first) <= kJitter; }
             }
-            av_packet_unref(pk);
-            if (!ok || ((++n & 255) == 0 && ![self current:gen])) break;
+            if (!ok || !q.n) { all = ok && [self current:gen]; break; }
+            int64_t d = off && agree && nt >= 3 ? llround(total / nt - sum / nts) : 0;
+            if (d) {
+                idx += d;
+                if (idx < next - kMaxOverlap) break;   // no way to stay in sync: the bed takes over
+                // At least this packet is left out, so that DRP sees a jump in any case.
+                cut = YES; av_packet_free(&prev);
+                AVPacket *pk = popFirst(&q); av_packet_free(&pk); idx++;
+                continue;
+            }
+            AVPacket *pk = popFirst(&q);
+            if (cut && !(prev && idx >= next && isMajorSync(pk))) {
+                av_packet_free(&prev);
+                if (isMajorSync(pk)) av_packet_free(&pk); else prev = pk;
+                idx++;
+                continue;
+            }
+            if (cut) {   // recorded first, so that the reader knows before DRP gets there
+                [self addHole:(idx - next) * kAU at:fed * kAU + kFadeEnd gen:gen];
+                ok = writeAll(fd, prev);   // not counted in `fed`: DRP outputs one AU less
+                av_packet_free(&prev); cut = NO;
+            }
+            ok = ok && writeAll(fd, pk);
+            av_packet_free(&pk);
+            fed++; next = ++idx;
         }
-        av_packet_free(&pk);
+        av_packet_free(&prev); pl_free(&q);
     }
     if (f) avformat_close_input(&f);
     av_freep(&pb->buffer); avio_context_free(&pb);
@@ -191,6 +284,7 @@ static int64_t feedSeek(void *opaque, int64_t off, int whence) {
     enum { kChunk = 2048 };
     uint8_t *in = malloc(48 * kChunk), *conv = malloc(kFrameBytes * kChunk);
     size_t have = 0;
+    int64_t out = 0;   // frames DRP has output, not counting what is inserted
     int fd = rh.fileDescriptor;
     for (;;) {
         ssize_t n = read(fd, in + have, 48 * kChunk - have);
@@ -209,7 +303,8 @@ static int64_t feedSeek(void *opaque, int64_t off, int whence) {
                     uint32_t v = (uint32_t)s[src[c]];
                     *d++ = (uint8_t)(v >> 8); *d++ = (uint8_t)(v >> 16); *d++ = (uint8_t)(v >> 24);
                 }
-        if (![self deliver:skip ? NULL : conv frames:(int64_t)frames gen:gen]) break;
+        if (![self deliver:skip ? NULL : conv frames:(int64_t)frames from:out gen:gen]) break;
+        out += (int64_t)frames;
         memmove(in, in + frames * 48, have - frames * 48);
         have -= frames * 48;
     }
@@ -224,6 +319,27 @@ static int64_t feedSeek(void *opaque, int64_t off, int whence) {
         [_cv broadcast];
     }
     [_cv unlock];
+}
+
+// deliver:frames:gen: with the holes that lie in these frames (from DRP's output frame `out`) filled.
+- (BOOL)deliver:(const uint8_t *)conv frames:(int64_t)n from:(int64_t)out gen:(unsigned)gen {
+    for (;;) {
+        Hole h = { INT64_MAX, 0 };
+        [_cv lock];
+        if (gen == _gen && _holes.length) {
+            [_holes getBytes:&h length:sizeof h];
+            if (h.at < out + n) [_holes replaceBytesInRange:NSMakeRange(0, sizeof h) withBytes:NULL length:0];
+        }
+        [_cv unlock];
+        if (h.at >= out + n) return [self deliver:conv frames:n gen:gen];
+        int64_t m = MAX(h.at - out, 0);
+        if (m && ![self deliver:conv frames:m gen:gen]) return NO;
+        static const uint8_t silence[kFrameBytes * 4800];
+        for (int64_t left = h.frames; left > 0; left -= 4800)
+            if (![self deliver:silence frames:MIN(left, 4800) gen:gen]) return NO;
+        if (conv) conv += m * kFrameBytes;
+        out += m; n -= m;
+    }
 }
 
 - (BOOL)deliver:(const uint8_t *)conv frames:(int64_t)n gen:(unsigned)gen {
