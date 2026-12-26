@@ -5,7 +5,10 @@
 #import "DRPStream.h"
 #import "FileInfo.h"
 #import "MP4Boxes.h"
+#include <fcntl.h>
+#include <libavutil/intreadwrite.h>
 #include <libswscale/swscale.h>
+#include <unistd.h>
 
 // ---------------------------------------------------------------------------
 // Tunables
@@ -56,6 +59,8 @@ typedef struct {
     // for album samples that could not be read.  Not cached, so a later request tries again.
     BOOL _standIn;
     BOOL _readFailed;   // the last collect: hit a read error twice, so its packets may be incomplete
+    AVPacket *_lastKey;     // last video keyframe, shown after the video's end; NULL if the video lasts
+    int64_t _videoEnd;      // (us) only valid with _lastKey
     BOOL _initializing;   // building the init segment
     // Leading-gap filler for passthrough E-AC-3/AC-3 whose audio starts after the
     // video: AVPlayer will not start until every track has data, so it would skip
@@ -130,6 +135,7 @@ static int audioScore(const AVStream *s) {
     if (_vdec) avcodec_free_context(&_vdec);
     if (_sws) sws_freeContext(_sws);
     if (_silence) av_packet_free(&_silence);
+    av_packet_free(&_lastKey);
     _dec = nil;   // before the stream it refers to
     if (_fmt) avformat_close_input(&_fmt);
     free(_starts);
@@ -306,10 +312,78 @@ static int audioScore(const AVStream *s) {
     return s;
 }
 
+// A part after the last indexed keyframe longer than this gets segments of its own.
+static const int64_t kMaxTailUs = 30000000;
+// A track without packets for this long, while the other one goes on, has ended.
+static const int64_t kTrackGapUs = 15000000;
+
+// Where the data really ends, at most `end`: some files claim a much longer duration than they
+// have (or were cut off), and empty segments must not be made for the rest.  Matroska only: the
+// time of the last cluster in the file.  Other containers' durations come from their packets.
+- (int64_t)dataEnd:(int64_t)end {
+    if (strncmp(_fmt->iformat->name, "matroska", 8)) return end;
+    int fd = open(_path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return end;
+    int64_t size = lseek(fd, 0, SEEK_END), found = -1;
+    const size_t cap = 8 << 20;
+    uint8_t *b = malloc(cap);
+    for (int64_t to = size; to > 0 && found < 0 && size - to < 64 << 20; to -= (int64_t)cap - 64) {
+        int64_t from = MAX(0, to - (int64_t)cap);
+        ssize_t n = pread(fd, b, (size_t)(to - from), from);
+        for (ssize_t i = n - 32; i >= 0 && found < 0; i--) {
+            if (AV_RB32(b + i) != 0x1F43B675 || !b[i + 4]) continue;
+            const uint8_t *q = b + i + 4;
+            q += __builtin_clz(q[0]) - 24 + 1;          // the cluster's size field
+            if (q[0] == 0xBF && q[1] == 0x84) q += 6;   // checksum
+            if (q[0] != 0xE7 || q[1] < 0x81 || q[1] > 0x88) continue;
+            uint64_t t = 0;
+            for (int k = 0; k < (q[1] & 15); k++) t = t << 8 | q[2 + k];
+            if (t < INT64_MAX / 1000000) found = av_rescale_q((int64_t)t, _fmt->streams[0]->time_base, AV_TIME_BASE_Q);
+        }
+    }
+    free(b); close(fd);
+    return found >= 0 && found < end - kMaxTailUs / 5 ? found : end;
+}
+
+// When the video ends long before the audio (or is a still picture), keep its last keyframe and
+// its end time: AVPlayer stops where a track ends, and won't start in a segment without video, so
+// the segments after it show that picture.  `lastKey` = the last indexed keyframe.  Returns the end
+// of the audio and video, INT64_MAX if not read that far.
+- (int64_t)findVideoEnd:(int64_t)lastKey {
+    if (_v.st < 0) return INT64_MAX;
+    const BOOL mkv = !strncmp(_fmt->iformat->name, "matroska", 8);
+    int64_t end = lastKey;
+    AVPacket *pk = av_packet_alloc();
+    int64_t vEnd = INT64_MIN, bytes = 0; int n = 0, rc = 0;
+    av_seek_frame(_fmt, _v.st, av_rescale_q(lastKey, AV_TIME_BASE_Q, _v.tb), AVSEEK_FLAG_BACKWARD);
+    while (bytes < 256 << 20 && (rc = av_read_frame(_fmt, pk)) >= 0) {
+        int64_t t = pktTime(pk);
+        bytes += pk->size;
+        if (t != AV_NOPTS_VALUE && (pk->stream_index == _v.st || pk->stream_index == _a.st))
+            end = MAX(end, av_rescale_q(t, _fmt->streams[pk->stream_index]->time_base, AV_TIME_BASE_Q));
+        if (t != AV_NOPTS_VALUE && pk->stream_index == _v.st) {
+            int64_t us = av_rescale_q(t, _v.tb, AV_TIME_BASE_Q);
+            if ([self isRandomAccess:pk]) {
+                if (mkv && us > lastKey + 1000) { n = 0; break; }   // Cues are incomplete: the video goes on
+                av_packet_free(&_lastKey);
+                _lastKey = av_packet_clone(pk);
+            }
+            if (_lastKey) { n++; vEnd = MAX(vEnd, av_rescale_q(t + MAX(1, pk->duration), _v.tb, AV_TIME_BASE_Q)); }
+        } else if (t != AV_NOPTS_VALUE && pk->stream_index == _a.st && n == 1 && av_rescale_q(t, _a.tb, AV_TIME_BASE_Q) > vEnd + kTrackGapUs) break;
+        av_packet_unref(pk);
+    }
+    av_packet_free(&pk);
+    if (!n) av_packet_free(&_lastKey);
+    _videoEnd = vEnd;
+    return rc == AVERROR_EOF && !(_fmt->pb && _fmt->pb->error) ? end : INT64_MAX;
+}
+
 // Segment boundaries: group the container's keyframe index (Matroska Cues)
 // into ~6 s segments.  Without an index, use a fixed grid; each segment then
 // starts at the first keyframe at/after its grid time (same rule on both
-// sides of every boundary, so segments always tile exactly).
+// sides of every boundary, so segments always tile exactly).  The grid also covers what lies
+// after the index, when it stops well before the end (video shorter than the audio, or
+// incomplete Cues): it would otherwise all be one segment, read into memory at once.
 - (void)buildSegments {
     int64_t start = _folderAlbum || _fmt->start_time == AV_NOPTS_VALUE ? 0 : _fmt->start_time;
     int64_t end = start + (_folderAlbum ? av_rescale(_folderAlbum.samples, AV_TIME_BASE, _folderAlbum.rate) : _fmt->duration);
@@ -318,8 +392,10 @@ static int audioScore(const AVStream *s) {
 
     if (_idxSt >= 0 && !_folderAlbum) {
         AVStream *st = _fmt->streams[_idxSt];
-        // Matroska loads Cues lazily, on the first seek.
-        av_seek_frame(_fmt, _idxSt, av_rescale_q(start + _fmt->duration / 2, AV_TIME_BASE_Q, st->time_base), AVSEEK_FLAG_BACKWARD);
+        // Matroska loads Cues lazily, on the first seek.  Seek to the start: without Cues, a seek
+        // further in reads all the way there and leaves an index of just that part.
+        BOOL mkv = !strncmp(_fmt->iformat->name, "matroska", 8);
+        av_seek_frame(_fmt, _idxSt, av_rescale_q(mkv ? start : start + _fmt->duration / 2, AV_TIME_BASE_Q, st->time_base), AVSEEK_FLAG_BACKWARD);
         int n = avformat_index_get_entries_count(st);
         int64_t *kf = malloc(sizeof(int64_t) * (n + 1)); int nk = 0;
         for (int i = 0; i < n; i++) {
@@ -327,16 +403,25 @@ static int audioScore(const AVStream *s) {
             if (e->flags & AVINDEX_KEYFRAME) kf[nk++] = av_rescale_q(e->timestamp, st->time_base, AV_TIME_BASE_Q);
         }
         qsort(kf, nk, sizeof(int64_t), cmp_i64);
+        int64_t avEnd = nk && end - kf[nk - 1] > kMaxTailUs ? [self findVideoEnd:kf[nk - 1]] : INT64_MAX;
         if (nk > 1 && (double)(end - start) / nk < 30.0 * AV_TIME_BASE) {   // a usable index
             int64_t last = INT64_MIN;
             for (int i = 0; i < nk; i++) {
                 if (kf[i] >= end) break;
                 if (last == INT64_MIN || kf[i] - last >= target) { [b addObject:@(kf[i])]; last = kf[i]; }
             }
+            // Every indexed keyframe is less than `target` after `last`, so the grid starts past them.
+            if (last != INT64_MIN && end - last > kMaxTailUs) {
+                int64_t dataEnd = MIN(avEnd, [self dataEnd:end]);
+                for (int64_t t = last + target; t < dataEnd; t += target) [b addObject:@(t)];
+            }
         }
         free(kf);
     }
-    if (b.count == 0) for (int64_t t = start; t < end; t += target) [b addObject:@(t)];
+    if (b.count == 0) {
+        int64_t dataEnd = _folderAlbum ? end : [self dataEnd:end];
+        for (int64_t t = start; t < dataEnd || t == start; t += target) [b addObject:@(t)];
+    }
     // Avoid a tiny trailing segment.
     if (b.count > 1 && end - b.lastObject.longLongValue < target / 3) [b removeLastObject];
 
@@ -448,6 +533,14 @@ static int audioScore(const AVStream *s) {
     return n == 1 || (n > 0 && us >= av_rescale_q(avformat_index_get_entry(st, n - 1)->timestamp, st->time_base, AV_TIME_BASE_Q));
 }
 
+// YES when the index has a video keyframe at or after a time (so the video has not ended there).
+- (BOOL)videoIsIndexedAfter:(int64_t)us {
+    if (_v.st < 0 || us == INT64_MAX) return NO;
+    AVStream *st = _fmt->streams[_v.st];
+    int n = avformat_index_get_entries_count(st);
+    return n > 0 && av_rescale_q(avformat_index_get_entry(st, n - 1)->timestamp, st->time_base, AV_TIME_BASE_Q) >= us;
+}
+
 // Read the packets belonging to segment k.  Video: from the first keyframe
 // with pts >= start(k) up to (excluding) the first keyframe with
 // pts >= start(k+1).  Audio: packets with pts in [start(k), start(k+1)).
@@ -490,6 +583,7 @@ static int audioScore(const AVStream *s) {
     free(v.p); free(a.p);
     *aNext = aw.next;
     [self addSilence:al window:&aw];
+    if (_lastKey && !_readFailed) [self holdPicture:k video:vl vNext:vNext];
 }
 
 // One pass over the file for `collect`: seek to before s0, then read until both tracks have passed s1.
@@ -503,17 +597,39 @@ static int audioScore(const AVStream *s) {
 
     int vState = _v.st >= 0 ? 0 : 2;   // 0 waiting for keyframe, 1 collecting, 2 done
     int vExtra = 0;
+    int64_t lastVideo = s0, lastAudio = s0;
+    const BOOL videoAfterS0 = [self videoIsIndexedAfter:s0], videoAfterS1 = [self videoIsIndexedAfter:s1];
     BOOL tagNext = NO;   // the next pushed video packet starts the following segment
     AVPacket *pk = av_packet_alloc();
     for (;;) {
         if (vState == 2 && aw->done) break;
         if (av_read_frame(_fmt, pk) < 0) { *eof = YES; break; }
         int64_t t = pktTime(pk);
+        // A track that has ended must not make every segment read the rest of the file.  Only the
+        // segment with the end of the video reads on (FFmpeg writes a video's last frames after
+        // all the audio when the audio is longer), unless it is a still picture.
+        if (t != AV_NOPTS_VALUE && s1 != INT64_MAX) {
+            if (pk->stream_index == _a.st) {
+                int64_t us = av_rescale_q(t, _a.tb, AV_TIME_BASE_Q);
+                lastAudio = us;
+                BOOL ended = vState == 0 ? !videoAfterS0 : vl->n == 1 && !videoAfterS1;
+                if (vState != 2 && aw->done && ended && us > MAX(s1, lastVideo) + kTrackGapUs) vState = 2;
+            } else if (pk->stream_index == _v.st && vState == 2 && !aw->done) {
+                int64_t us = av_rescale_q(t, _v.tb, AV_TIME_BASE_Q);
+                if (us > MAX(s1, lastAudio) + kTrackGapUs) { *eof = YES; av_packet_unref(pk); break; }
+            }
+        }
         if (pk->stream_index == _a.st) takeAudio(aw, pk, _a.tb, al);
         else if (pk->stream_index == _v.st && vState != 2 && t != AV_NOPTS_VALUE) {
             int64_t us = av_rescale_q(t, _v.tb, AV_TIME_BASE_Q);
             BOOL key = [self isRandomAccess:pk];
-            if (vState == 0 && key && us >= s0) vState = 1;
+            lastVideo = us;
+            if (vState == 0 && key && us >= s0) {
+                // Keyframes further apart than the grid: this one belongs to a later segment, and
+                // this segment has no video (the init segment needs some, from wherever).
+                if (us >= s1 && !_initializing) { *vNext = t; vState = 2; }
+                else vState = 1;
+            }
             if (vState == 1 && key && us >= s1 && vl->n > 0 && *vNext == AV_NOPTS_VALUE) {
                 *vNext = t;
                 tagNext = YES;
@@ -531,6 +647,23 @@ static int audioScore(const AVStream *s) {
         av_packet_unref(pk);
     }
     av_packet_free(&pk);
+}
+
+// After the video's end (see findVideoEnd): its last frame lasts until the end of its segment, and
+// later segments get the last keyframe.
+- (void)holdPicture:(NSUInteger)k video:(PktList *)vl vNext:(int64_t *)vNext {
+    int64_t s1 = k + 1 < _nseg ? _starts[k + 1] : MAX(_starts[k], _videoEnd) + (int64_t)(kTargetSegmentSeconds * AV_TIME_BASE);
+    if (*vNext != AV_NOPTS_VALUE || (vl->n && k + 1 == _nseg)) return;   // video goes on, or the file ends here
+    int64_t from = MAX(_starts[k], _videoEnd);
+    if (!vl->n) {
+        if (from >= s1) return;   // the previous segments' last frames reach past this one
+        AVPacket *q = av_packet_clone(_lastKey);
+        q->pts = q->dts = av_rescale_q(from, AV_TIME_BASE_Q, _v.tb);
+        q->duration = av_rescale_q(s1 - from, AV_TIME_BASE_Q, _v.tb);
+        q->flags |= AV_PKT_FLAG_KEY; q->opaque = kSegStart;
+        pl_push(vl, q);
+    }
+    *vNext = av_rescale_q(MAX(s1, _videoEnd), AV_TIME_BASE_Q, _v.tb);
 }
 
 // Prepend filler frames that fall in this segment's audio window.
