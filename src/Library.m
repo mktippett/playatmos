@@ -79,12 +79,15 @@ static NSString *sortName(NSString *s) {
     return s.length > 4 && [s.lowercaseString hasPrefix:@"the "] ? [s substringFromIndex:4] : s ?: @"";
 }
 
-static NSArray<LibraryAlbum *> *sorted(NSArray<LibraryAlbum *> *a, LibraryOrder order) {
+// descending: only what is sorted by; an artist's albums stay in order of their years.
+static NSArray<LibraryAlbum *> *sorted(NSArray<LibraryAlbum *> *a, LibraryOrder order, BOOL descending) {
     return [a sortedArrayUsingComparator:^NSComparisonResult(LibraryAlbum *x, LibraryAlbum *y) {
         NSComparisonResult r = NSOrderedSame;
         if (order == LibraryByTitle) r = [sortName(x.title) localizedStandardCompare:sortName(y.title)];
         if (order == LibraryByYear) r = [x.year ?: @"9999" compare:y.year ?: @"9999"];   // unknown: last
-        if (order == LibraryNewestFirst) r = [y.date compare:x.date];
+        if (order == LibraryByDate) r = [x.date compare:y.date];
+        if (order == LibraryByArtist) r = [sortName(x.artist) localizedStandardCompare:sortName(y.artist)];
+        if (descending && !(order == LibraryByYear && !x.year != !y.year)) r = -r;   // unknown years stay last
         if (!r) r = [sortName(x.artist) localizedStandardCompare:sortName(y.artist)];
         if (!r) r = [x.year ?: @"" compare:y.year ?: @""];
         if (!r) r = [x.title localizedStandardCompare:y.title];
@@ -491,7 +494,7 @@ static NSString *formatOf(AlbumPart *p) {
     }
     return self;
 }
-- (void)setEntries:(NSArray<LibraryAlbum *> *)e { _entries = e; _albums = sorted(_kind == LibraryMovies ? e : joinDiscs(e), LibraryByArtist); }
+- (void)setEntries:(NSArray<LibraryAlbum *> *)e { _entries = e; _albums = sorted(_kind == LibraryMovies ? e : joinDiscs(e), LibraryByArtist, NO); }
 - (NSString *)indexPath { return [_dir stringByAppendingPathComponent:@"index.plist"]; }
 - (NSString *)thumbDir { return [_dir stringByAppendingPathComponent:@"covers"]; }
 
@@ -591,7 +594,7 @@ static NSString *formatOf(AlbumPart *p) {
         if ([n.pathExtension isEqualToString:@"jpg"] && ![used containsObject:n]) [fm removeItemAtPath:[[self thumbDir] stringByAppendingPathComponent:n] error:nil];
 }
 
-- (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text order:(LibraryOrder)order {
+- (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text order:(LibraryOrder)order descending:(BOOL)descending {
     NSMutableArray *r = [NSMutableArray array];
     NSArray *words = [text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     for (LibraryAlbum *a in _albums) {
@@ -600,6 +603,6 @@ static NSString *formatOf(AlbumPart *p) {
             if (w.length && [a.searchText rangeOfString:w options:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch].location == NSNotFound) { all = NO; break; }
         if (all) [r addObject:a];
     }
-    return sorted(r, order);
+    return sorted(r, order, descending);
 }
 @end

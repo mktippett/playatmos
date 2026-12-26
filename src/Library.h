@@ -24,7 +24,7 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 @property (readonly, nullable) NSString *poster; // likewise, a film's poster from TMDB
 @end
 
-typedef NS_ENUM(NSInteger, LibraryOrder) { LibraryByArtist, LibraryByTitle, LibraryByYear, LibraryNewestFirst };
+typedef NS_ENUM(NSInteger, LibraryOrder) { LibraryByArtist, LibraryByTitle, LibraryByYear, LibraryByDate };
 
 typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
 
@@ -52,7 +52,7 @@ typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
 - (BOOL)isOffline:(LibraryAlbum *)album;
 - (BOOL)isRootOffline:(NSString *)root;
 /// Every word of `text` occurs in the title, artist, year or a track title; accents and case don't matter.
-- (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text order:(LibraryOrder)order;
+- (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text order:(LibraryOrder)order descending:(BOOL)descending;
 @end
 
 NS_ASSUME_NONNULL_END

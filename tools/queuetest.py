@@ -54,6 +54,7 @@ HOOK = r'''
                         windowNumber:_library.window.windowNumber context:nil eventNumber:0 clickCount:i pressure:up ? 0 : 1];
                     if (up) [NSApp postEvent:ev atStart:YES]; else [NSApp sendEvent:ev];
                 } }
+            if ([k isEqual:@"order"]) { NSPopUpButton *o = [_library valueForKey:@"_order"]; [o.menu performActionForItemAtIndex:[o indexOfItemWithTitle:c[@"args"][0]]]; }
             if ([k isEqual:@"seek"]) _library.bar.onSeek([c[@"args"][0] doubleValue]);
             if ([k isEqual:@"volume"]) _library.bar.onVolume([c[@"args"][0] floatValue]);
             if ([k isEqual:@"closelibrary"]) [_library.window performClose:nil];
@@ -78,7 +79,7 @@ HOOK = r'''
                 @"pos": @([self position]), @"playing": @(_player.rate != 0), @"opening": @(_opening), @"restored": @(_restored), @"rows": rows,
                 @"list": @(!_list.hidden), @"button": @(!_listButton.hidden), @"left": _listButton.title, @"height": @(_win.contentView.frame.size.height),
                 @"hint": @(!_hint.hidden), @"alert": @(_alert != nil), @"awake": @(_activity != nil), @"sub": _win.subtitle, @"window": @(_win.visible), @"library": @(_library.window.visible), @"bar": _library.barShown ? _library.bar.summary : @"", @"page": _library && ![[_library valueForKey:@"_page"] isHidden] ? [[_library valueForKey:@"_page"] summary] : @"", @"picked": @(_library ? [(NSTableView *)((AlbumPage *)[_library valueForKey:@"_page"]).keyView selectedRow] : -1),
-                @"scrolled": @(_library ? ((AlbumPage *)[_library valueForKey:@"_page"]).keyView.enclosingScrollView.contentView.bounds.origin.y > 0 : NO), @"volume": @(round(_player.volume * 100)), @"libbutton": @(!_libraryButton.hidden),
+                @"scrolled": @(_library ? ((AlbumPage *)[_library valueForKey:@"_page"]).keyView.enclosingScrollView.contentView.bounds.origin.y > 0 : NO), @"order": _library ? [[[[[_library valueForKey:@"_order"] itemArray] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"state == 1"]] valueForKey:@"title"] componentsJoinedByString:@", "] : @"", @"volume": @(round(_player.volume * 100)), @"libbutton": @(!_libraryButton.hidden),
                 @"albums": _library ? [[_library valueForKey:@"_shown"] valueForKey:@"title"] : @[], @"marked": _library.playingPath.lastPathComponent ?: @"",
                 @"query": _library ? [[_library valueForKey:@"_search"] stringValue] : @"", @"total": _library ? [[_library valueForKey:@"_total"] stringValue] : @"",
                 @"selected": @(_library ? [[[_library valueForKey:@"_grid"] selectionIndexPaths].anyObject item] : -1),
@@ -210,6 +211,13 @@ def cases(t):
             (14.4, 'open', [0, False], {}), (16.5, 'state', [], {'playing': True, 'window': False}),
             (16.7, 'closelibrary', [], {'library': False, 'window': True, 'playing': True})], [   # else the music would stop
             (3, 'state', [], {'library': False, 'window': True, 'restored': True})]],
+        'sorting': [[
+            (.5, 'library', [f'{t}/lib'], {}), (3, 'state', [], {'albums': ['Two', 'One'], 'order': 'By Artist, Ascending'}),
+            (3.2, 'order', ['Descending'], {'albums': ['One', 'Two'], 'order': 'By Artist, Descending'}),
+            (3.4, 'order', ['By Year'], {'albums': ['Two', 'One'], 'order': 'By Year, Ascending'}),   # each has its own direction
+            (3.6, 'order', ['By Date'], {'order': 'By Date, Descending'}), (3.8, 'section', [1], {'order': 'By Title, Ascending'}),
+            (4, 'section', [0], {'order': 'By Date, Descending'}), (4.2, 'order', ['By Artist'], {'albums': ['One', 'Two'], 'order': 'By Artist, Descending'})], [
+            (3, 'state', [], {'albums': ['One', 'Two'], 'order': 'By Artist, Descending'})]],
         'album page': [[
             (.5, 'library', [f'{t}/lib'], {}), (1, 'closeplayer', [], {}), (3, 'click', [1, 1], {}),
             (3.3, 'state', [], {'page': 'One | 1990 · 2 tracks · 0:08 · 7.1.4 · 48 kHz | Été 0:04, Hiver 0:04', 'items': []}),

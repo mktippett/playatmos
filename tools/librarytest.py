@@ -32,8 +32,8 @@ def film(path, secs=20, src='testsrc2=s=640x360:r=24', *more):
     ff('-f', 'lavfi', '-i', f'{src}:d={secs}', '-f', 'lavfi', '-i', f'sine=300:r=48000:d={secs}', *more, '-c:v', 'libx264', '-g', '24', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', path)
 
 
-def scan(idx, arg='', search='', order=0, kind='library'):
-    r = subprocess.run([exe, kind, idx, arg, search, str(order)], capture_output=True, text=True, timeout=60)
+def scan(idx, arg='', search='', order=0, kind='library', down=0):
+    r = subprocess.run([exe, kind, idx, arg, search, str(order), str(down)], capture_output=True, text=True, timeout=60)
     if r.returncode:
         sys.exit(f'atmostest failed ({r.returncode}): {r.stderr[-500:]}')
     d = dict(known=0, albums=[], roots=[], problems=[], starts={}, raw=r.stdout)
@@ -95,7 +95,14 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     check('unreadable file reported', [p.split(':')[0] for p in s['problems']], ['bad.wv'])
     check('order: album', scan(idx, order=1)['titles'], ['One', 'Pair A', 'Pair B', 'Plain', 'Two'])
     check('order: year, unknown last', scan(idx, order=2)['titles'][:2], ['Two', 'One'])
-    check('order: newest first', scan(idx, order=3)['titles'][-2:], ['One', 'Two'])
+    check('order: newest first', scan(idx, order=3, down=1)['titles'][-2:], ['One', 'Two'])
+    check('order: oldest first', scan(idx, order=3)['titles'][:2], ['Two', 'One'])
+    check('order: album, descending', scan(idx, order=1, down=1)['titles'], ['Two', 'Plain', 'Pair B', 'Pair A', 'One'])
+    years = [a[2] for a in scan(idx, order=2, down=1)['albums']]
+    check('order: year, descending, unknown still last', years, sorted((y for y in years if y != '-'), reverse=True) + ['-'] * years.count('-'))
+    up, dn = ([(a[0], a[1]) for a in scan(idx, order=0, down=d)['albums']] for d in (0, 1))
+    check('order: artist, descending, their albums as before', [x for x in dn if x[0] == 'M'], [x for x in up if x[0] == 'M'])
+    check('order: artist, descending', [a for a, _ in dn], [a for a, _ in up][::-1])
     check('search: track and artist, no accents', scan(idx, search='ete zoe')['titles'], ['One'])
     check('index remembered', scan(idx)['known'], 5)
     check('folder within a folder', 'already there' in scan(idx, f'{lib}/a')['raw'], True)

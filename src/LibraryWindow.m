@@ -2,7 +2,7 @@
 #import "AlbumPage.h"
 
 static const CGFloat kMargin = 24, kGap = 22, kMinCover = 160, kMinStill = 230, kMinPoster = 150, kTextHeight = 62;
-static NSString *const kOrderKey = @"libraryOrder", *const kMovieOrderKey = @"moviesOrder", *const kSectionKey = @"librarySection";
+static NSString *const kOrderKey = @"libraryOrder", *const kMovieOrderKey = @"moviesOrder", *const kDescendingKey = @"libraryDescending", *const kSectionKey = @"librarySection";
 static NSUserInterfaceItemIdentifier const kItemID = @"album";
 
 static NSString *plural(NSUInteger n, NSString *what) { return [NSString stringWithFormat:@"%lu %@%@", (unsigned long)n, what, n == 1 ? @"" : @"s"]; }
@@ -230,6 +230,8 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     NSScrollView *_scroll;
     NSSearchField *_search;
     NSPopUpButton *_order, *_folders;
+    LibraryOrder _by;
+    NSMutableDictionary<NSString *, NSNumber *> *_descending;   // for each section and order the user changed
     NSTextField *_total, *_empty;
     NSButton *_emptyButton;
     NSCache<NSString *, NSImage *> *_images;
@@ -271,6 +273,8 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _order = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     _order.target = self;
     _order.action = @selector(orderChanged:);
+    ((NSPopUpButtonCell *)_order.cell).altersStateOfSelectedItem = NO;   // two check marks: what by, and which way
+    _descending = [([prefs dictionaryForKey:kDescendingKey] ?: @{}) mutableCopy];
     _folders = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
     [_folders addItemWithTitle:@"Folders"];
     _folders.menu.delegate = self;
@@ -390,13 +394,28 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
 - (BOOL)films { return _lib == _movies; }
 /// Height / width of the pictures: posters are upright, stills wide.
 - (CGFloat)shape { return ![self films] ? 1 : _lib.findsPosters ? 1.5 : 9.0 / 16; }
+static const NSInteger kAscending = 100;   // tags of the last two entries: this and the next
+- (NSString *)directionKey { return [NSString stringWithFormat:@"%@%ld", [self films] ? @"movies" : @"music", (long)_by]; }
+- (BOOL)isDescending { return (_descending[[self directionKey]] ?: @(_by == LibraryByDate)).boolValue; }   // the newest first, unless changed
+- (void)checkOrder {
+    [_order selectItemWithTag:_by];   // the button's title
+    for (NSMenuItem *it in _order.itemArray) it.state = !it.separatorItem && (it.tag == _by || it.tag == kAscending + [self isDescending]);
+}
 - (void)fillOrder {
-    NSArray *names = [self films] ? @[@"By Title", @"By Year", @"Newest First"] : @[@"By Artist", @"By Album", @"By Year", @"Newest First"];
-    NSArray *orders = [self films] ? @[@(LibraryByTitle), @(LibraryByYear), @(LibraryNewestFirst)] : @[@(LibraryByArtist), @(LibraryByTitle), @(LibraryByYear), @(LibraryNewestFirst)];
+    NSArray *names = [self films] ? @[@"By Title", @"By Year", @"By Date"] : @[@"By Artist", @"By Album", @"By Year", @"By Date"];
+    NSArray *orders = [self films] ? @[@(LibraryByTitle), @(LibraryByYear), @(LibraryByDate)] : @[@(LibraryByArtist), @(LibraryByTitle), @(LibraryByYear), @(LibraryByDate)];
     [_order removeAllItems];
     [_order addItemsWithTitles:names];
     for (NSUInteger i = 0; i < names.count; i++) [_order itemAtIndex:(NSInteger)i].tag = [orders[i] integerValue];
-    if (![_order selectItemWithTag:[_prefs integerForKey:[self films] ? kMovieOrderKey : kOrderKey]]) [_order selectItemAtIndex:0];
+    [_order.menu itemWithTag:LibraryByDate].toolTip = @"When the files were last changed";
+    [_order.menu addItem:[NSMenuItem separatorItem]];
+    for (int d = 0; d < 2; d++) {
+        [_order addItemWithTitle:d ? @"Descending" : @"Ascending"];
+        _order.lastItem.tag = kAscending + d;
+    }
+    _by = [_prefs integerForKey:[self films] ? kMovieOrderKey : kOrderKey];
+    if (![orders containsObject:@(_by)]) _by = [orders[0] integerValue];
+    [self checkOrder];
     _search.placeholderString = [self films] ? @"Title, year or Atmos" : @"Album, artist, track or year";
 }
 - (void)sectionChanged:(id)s {
@@ -414,7 +433,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
 }
 - (void)refresh {
     NSString *sel = [self albumAt:_grid.selectionIndexPaths.anyObject].paths[0];
-    _shown = [_lib albumsMatching:_search.stringValue order:_order.selectedTag];
+    _shown = [_lib albumsMatching:_search.stringValue order:_by descending:[self isDescending]];
     [_grid reloadData];
     for (NSUInteger i = 0; sel && i < _shown.count; i++)
         if ([_shown[i].paths[0] isEqualToString:sel]) _grid.selectionIndexPaths = [NSSet setWithObject:[NSIndexPath indexPathForItem:(NSInteger)i inSection:0]];
@@ -486,7 +505,15 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
 - (void)controlTextDidChange:(NSNotification *)n { [self closePage]; [self refresh]; [_grid scrollPoint:NSZeroPoint]; }
 - (void)orderChanged:(id)s {
     [self closePage];
-    [_prefs setInteger:_order.selectedTag forKey:[self films] ? kMovieOrderKey : kOrderKey];
+    NSInteger tag = _order.selectedTag;
+    if (tag >= kAscending) {
+        _descending[[self directionKey]] = @(tag > kAscending);
+        [_prefs setObject:_descending forKey:kDescendingKey];
+    } else {
+        _by = tag;
+        [_prefs setInteger:tag forKey:[self films] ? kMovieOrderKey : kOrderKey];
+    }
+    [self checkOrder];
     [self refresh];
     [_grid scrollPoint:NSZeroPoint];
 }

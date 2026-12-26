@@ -33,7 +33,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         [l scan];
         while (l.scanning) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
         for (NSString *r in l.roots) printf("root %s%s\n", r.UTF8String, [l isRootOffline:r] ? " offline" : "");
-        for (LibraryAlbum *a in [l albumsMatching:argc > 4 ? @(argv[4]) : @"" order:argc > 5 ? atoi(argv[5]) : 0]) {
+        for (LibraryAlbum *a in [l albumsMatching:argc > 4 ? @(argv[4]) : @"" order:argc > 5 ? atoi(argv[5]) : 0 descending:argc > 6 && atoi(argv[6])]) {
             printf("album %s | %s | %s | %lu | %.1f | %s | %s | %lu | %s%s\n", a.artist.UTF8String ?: "-", a.title.UTF8String, a.year.UTF8String ?: "-", (unsigned long)a.tracks.count,
                    a.duration, a.poster ? "poster" : a.thumb ? "cover" : "-", a.format.UTF8String ?: "-", (unsigned long)a.paths.count, a.paths[0].UTF8String, [l isOffline:a] ? " offline" : "");
             for (LibraryAlbum *x in a.discs) printf("starts %s | %s\n", x.paths[0].UTF8String, [[x.starts valueForKey:@"stringValue"] componentsJoinedByString:@" "].UTF8String);
