@@ -119,8 +119,9 @@ if [ -n "$meta" ] && [ -n "$folder" ]; then
 fi
 
 # --- pick the audio stream ---------------------------------------------------------------
-# One line per audio stream: codec|profile|sample_rate|start_time
-streams=$(ffprobe -v error -select_streams a \
+# One line per audio stream: codec|profile|sample_rate|start_time.  Read far enough into the file:
+# audio that starts a second or two after the video otherwise shows no Atmos and a start of 0.
+streams=$(ffprobe -v error -probesize 200M -analyzeduration 60M -select_streams a \
           -show_entries stream=codec_name,profile,sample_rate,start_time -of compact=p=0:nk=1 "$in")
 if [ -z "$astream" ]; then
     astream=$(printf '%s\n' "$streams" | grep -n '^truehd|.*Atmos' | head -1 | cut -d: -f1 || true)

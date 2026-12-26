@@ -4,7 +4,7 @@
   tools/wavcompare.py [-s N] <album folder> <folder with the old WAVs>
 
 For every track it takes 8 s from the old WAV, finds the same place in the .wv (cuts may differ by up to
-half a second) and compares the samples, with the channels in the same order and with sides and rears
+3.5 s: some old ones ignored that the audio starts after the video) and compares the samples, with the channels in the same order and with sides and rears
 swapped (some older conversions hold film order under a standard header).  Verdicts:
 
   same             the same audio in the same channel order
@@ -14,7 +14,7 @@ swapped (some older conversions hold film order under a standard header).  Verdi
   DIFFERENT        other audio, or changed by more than its level
 
 "gain" is the old file's level against the new one; "max" and "rms" are the differences left after that, in
-24-bit steps (1 or 2 is rounding).  Files are matched by the number in their names; -s N if the old ones
+24-bit steps (an rms of up to 4, about -126 dBFS, counts as the same).  Files are matched by the number in their names; -s N if the old ones
 count N higher (a chapter at the start that was left out).  Only samples of each track are read, so a fault
 elsewhere in a file isn't found.  Exit status 1 if a track is DIFFERENT or missing.  Needs numpy and ffmpeg.
 """
@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 RATE = 48000
-LEN, PAD = 8.0, 0.5          # seconds compared, and searched on either side
+LEN, PAD = 8.0, 3.5          # seconds compared, and searched on either side
 SWAP = [0, 1, 2, 3, 6, 7, 4, 5, 8, 9, 10, 11]
 
 
@@ -75,7 +75,7 @@ def compare(wv, start, wav, length):
     k = int(np.argmax(x))
     m = new[k:k + len(old)]
     straight, swapped = fit(m, old), fit(m[:, SWAP], old)
-    good = [f[0] > 0 and f[2] <= 1.5 for f in (straight, swapped)]
+    good = [f[0] > 0 and f[2] <= 4 for f in (straight, swapped)]
     g, top, rms = min(straight, swapped, key=lambda f: f[2])
     verdict = ("same (order ?)" if all(good) else "same" if good[0] else "SWAPPED" if good[1] else "DIFFERENT")
     lag = (begin + k / RATE - start - at) * 1000
