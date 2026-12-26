@@ -1,37 +1,52 @@
 #!/bin/bash
 # mbalbum.sh — draft an atmos2wav album.txt (and Cover.jpg) from a MusicBrainz release.
 #
-#   tools/mbalbum.sh [-f] <release id or URL> <dir> [file.mkv]
+#   tools/mbalbum.sh [-f] [-d disc] [-t A-B] [-o release] <release id or URL> <dir> [file.mkv]
 #
-# Writes <dir>/album.txt for `atmos2wav.sh -m`: ARTIST, ALBUM, YEAR (the release's date),
-# MUSICBRAINZ_ALBUMID and one "NN Title" line per track (all discs numbered in one sequence,
-# typographic quotes straightened), and <dir>/Cover.jpg (the Cover Art Archive's front image)
-# if the release has one and <dir> has no Cover.jpg yet.  The file is a draft: check the year,
-# spelling and capitalization (MusicBrainz often lacks the Blu-ray itself; a CD or digital
-# release of the same album gives the titles, not necessarily the disc's year).
+# Writes <dir>/album.txt for `atmos2wav.sh -m`: ARTIST, ALBUM, YEAR (the album's first release),
+# MUSICBRAINZ_ALBUMID, DISCOGS_RELEASE_ID if MusicBrainz links one, COMMENT (the source disc) and
+# one "NN Title" line per track (typographic quotes straightened), and <dir>/Cover.jpg (the Cover
+# Art Archive's front image) if there is one and <dir> has no Cover.jpg yet.  The file is a draft:
+# check the comment, spelling and capitalization (MusicBrainz often lacks the Blu-ray itself; a CD
+# or digital release of the same album gives the titles, but not the source disc).
+#
+# Tracks: all discs in one sequence.  If some are marked as Atmos mixes, only those are taken and
+# the mark is removed from their titles.
 #
 # With file.mkv it prints each track's MusicBrainz length next to the MKV chapter's and flags
 # differences over 2 s or a different count: a wrong release, or chapters that aren't tracks.
+# Surplus chapters under 15 s at the start or end get the title "-", which atmos2wav leaves out.
 #
 #   -f   overwrite an existing album.txt
+#   -d   take only this disc of the release (box sets)
+#   -t   take only tracks A to B, counted over the discs taken (e.g. 1-12; replaces the Atmos choice)
+#   -o   original release (id or URL): album title, year and cover come from it, for box sets and
+#        reissues; the tracks, ids and comment still from the first release
 #
 # Needs curl and jq.  Contacts musicbrainz.org and coverartarchive.org only, no account.
 set -euo pipefail
 
 die() { echo "mbalbum: $*" >&2; exit 1; }
 
-usage="usage: $0 [-f] <release id or URL> <dir> [file.mkv]"
-force=""
-while getopts "f" opt; do
+usage="usage: $0 [-f] [-d disc] [-t A-B] [-o release] <release id or URL> <dir> [file.mkv]"
+force=""; disc=0; from=0; to=0; orig=""
+while getopts "fd:t:o:" opt; do
     case $opt in
         f) force=1 ;;
+        d) [[ $OPTARG =~ ^[1-9][0-9]*$ ]] || die "-d needs a disc number: $OPTARG"; disc=$OPTARG ;;
+        t) [[ $OPTARG =~ ^([1-9][0-9]*)-([1-9][0-9]*)$ ]] || die "-t needs a range such as 1-12: $OPTARG"
+           from=${BASH_REMATCH[1]}; to=${BASH_REMATCH[2]} ;;
+        o) orig=$OPTARG ;;
         *) die "$usage" ;;
     esac
 done
 shift $((OPTIND - 1))
 [ $# -eq 2 ] || [ $# -eq 3 ] || die "$usage"
-id=$(printf %s "$1" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -1 || true)
+mbid() { printf %s "$1" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -1 || true; }
+id=$(mbid "$1")
 [ -n "$id" ] || die "no MusicBrainz release id in: $1"
+oid=$id
+if [ -n "$orig" ]; then oid=$(mbid "$orig"); [ -n "$oid" ] || die "no MusicBrainz release id in: $orig"; fi
 dir=$2; mkv=${3:-}
 [ -z "$mkv" ] || [ -f "$mkv" ] || die "no such file: $mkv"
 command -v curl >/dev/null && command -v jq >/dev/null || die "curl/jq not found"
@@ -39,12 +54,47 @@ out="$dir/album.txt"
 if [ -e "$out" ] && [ -z "$force" ]; then die "$out exists (-f overwrites it)"; fi
 
 ua="playatmos-mbalbum/1.0"
-json=$(curl -fsS --retry 3 --retry-delay 2 -A "$ua" "https://musicbrainz.org/ws/2/release/$id?inc=recordings+artist-credits+release-groups+labels&fmt=json") ||
-    die "MusicBrainz lookup failed for release $id"
+lookup() {      # MusicBrainz answers 503 when busy, often several times in a row
+    local i
+    for i in 1 2 3 4 5 6 7 8; do
+        curl -fsS -m 20 -A "$ua" "https://musicbrainz.org/ws/2/release/$1?inc=recordings+artist-credits+release-groups+labels+url-rels&fmt=json" 2>/dev/null && return 0
+        sleep 3
+    done
+    return 1
+}
+json=$(lookup "$id") || die "MusicBrainz lookup failed for release $id"
+ojson=$json
+if [ "$oid" != "$id" ]; then sleep 1; ojson=$(lookup "$oid") || die "MusicBrainz lookup failed for release $oid"; fi
+
+# The tracks taken, as [{title, length}].
+tracks=$(jq -c --argjson disc $disc --argjson from "$from" --argjson to "$to" '
+    def atmos: ((.title // "") + " " + (.recording.disambiguation // "")) | test("\\batmos\\b"; "i");
+    [.media[] | select($disc == 0 or .position == $disc) | .tracks[]?] |
+    if $from > 0 then .[$from - 1:$to] elif any(.[]; atmos) then map(select(atmos)) else . end |
+    map({title: (.title | gsub(" *[(\\[][^()\\[\\]]*\\batmos\\b[^()\\[\\]]*[)\\]]$"; ""; "i")), length: (.length // 0)})' <<<"$json")
+n=$(jq length <<<"$tracks")
+[ "$n" -gt 0 ] || die "no tracks taken from release $id"
+isatmos=$(jq -r --argjson disc $disc '[.media[] | select($disc == 0 or .position == $disc) | .tracks[]? |
+          (.title + " " + (.recording.disambiguation // "")) | test("\\batmos\\b"; "i")] | any' <<<"$json")
+
+# Surplus short chapters at the ends: how many to leave out before and after the tracks.
+lead=0; tail=0; ch=""
+if [ -n "$mkv" ]; then
+    command -v ffprobe >/dev/null || die "ffprobe not found"
+    ch=$(ffprobe -v error -show_entries chapter=start_time,end_time -of csv=p=0 "$mkv" |
+         awk -F, '{ printf "%.1f ", $2 - $1 }')
+    read -r lead tail <<<"$(awk -v ch="$ch" -v n="$n" 'BEGIN {
+        k = split(ch, c, " "); a = 1; b = k
+        while (b - a + 1 > n && c[a] < 15) a++
+        while (b - a + 1 > n && c[b] < 15) b--
+        if (b - a + 1 == n) print a - 1, k - b; else print 0, 0 }')"
+fi
 
 mkdir -p "$dir"
-jq -r --arg q "'" '
-    def straight: gsub("[\u2018\u2019]"; $q) | gsub("[\u201c\u201d]"; "\"");
+jq -r --arg q "'" --argjson o "$ojson" --argjson tracks "$tracks" --argjson lead "$lead" --argjson tail "$tail" --arg atmos "$isatmos" '
+    def straight: gsub("[\u2018\u2019]"; $q) | gsub("[\u201c\u201d]"; "\"") | gsub("\u2010"; "-");
+    def blank: if . == null or . == "" then null else . end;
+    ($o."release-group"."first-release-date" | blank // $o.date | blank // "") as $first |
     def two: tostring | if length < 2 then "0" + . else . end;
     "# Draft from MusicBrainz release \(.id): check before use",
     "# \(.title) | \(.date // "no date") \(.country // "") | " +
@@ -52,10 +102,22 @@ jq -r --arg q "'" '
       ([."label-info"[]? | .label.name? // empty] | join(", ")) +
       " | first released \(."release-group"."first-release-date" // "?")",
     "ARTIST=" + ([."artist-credit"[] | .name + (.joinphrase // "")] | join("") | straight),
-    "ALBUM=" + (.title | straight),
-    "YEAR=" + ((.date // "")[0:4]),
+    "ALBUM=" + ($o.title | straight),
+    "YEAR=" + $first[0:4],
     "MUSICBRAINZ_ALBUMID=\(.id)",
-    ([.media[].tracks[]] | to_entries[] | "\(.key + 1 | two) \(.value.title | straight)")
+    ([.relations[]?.url.resource? // empty | capture("discogs\\.com/release/(?<i>[0-9]+)").i][0] // empty | "DISCOGS_RELEASE_ID=\(.)"),
+    (if $atmos == "true" or (.date // "")[0:4] != $first[0:4] then
+        "COMMENT=" + (if $atmos == "true" then "Dolby Atmos mix from" else "From" end) + " the " +
+        (((.date // "")[0:4] | blank | if . then . + " " else "" end)) +
+        (if any(.media[]; .format == "Blu-ray") then "Blu-ray" else "release" end) +
+        (if .id != $o.id then " " + (.title | straight) else "" end) +
+        ([."label-info"[]? | [.label.name?, ."catalog-number"?] | map(blank // empty) | join(" ")] | map(select(. != "")) |
+          if length > 0 then " (" + .[0] + ")" else "" end) +
+        (if (.date // "")[0:4] != $first[0:4] then "; originally released " + $first else "" end)
+     else empty end),
+    (range(1; $lead + 1) | "\(. | two) -"),
+    ($tracks | to_entries[] | "\(.key + 1 + $lead | two) \(.value.title | straight)"),
+    (($lead + ($tracks | length)) as $k | range($k + 1; $k + $tail + 1) | "\(. | two) -")
 ' <<<"$json" >"$out.part"
 mv "$out.part" "$out"
 echo "mbalbum: wrote $out"
@@ -64,8 +126,8 @@ echo "mbalbum: wrote $out"
 cover="$dir/Cover.jpg"
 if [ -e "$cover" ]; then
     echo "mbalbum: keeping existing $cover"
-elif [ "$(jq -r '."cover-art-archive".front' <<<"$json")" = true ]; then
-    if curl -fsSL --retry 3 --retry-delay 2 -A "$ua" -o "$cover.part" "https://coverartarchive.org/release/$id/front"; then
+elif [ "$(jq -r '."cover-art-archive".front' <<<"$ojson")" = true ]; then
+    if curl -fsSL --retry 3 --retry-delay 2 -A "$ua" -o "$cover.part" "https://coverartarchive.org/release/$oid/front"; then
         mv "$cover.part" "$cover"
         size=$(sips -g pixelWidth -g pixelHeight "$cover" 2>/dev/null | awk '/pixel/ { printf "%s%s", s, $2; s = "x" }' || true)
         echo "mbalbum: wrote $cover${size:+ ($size)}"
@@ -78,13 +140,13 @@ fi
 
 # --- compare with the MKV's chapters ---------------------------------------------------------
 if [ -n "$mkv" ]; then
-    command -v ffprobe >/dev/null || die "ffprobe not found"
-    mb=$(jq -r --arg q "'" '[.media[].tracks[]] | .[] |
-             ((.length // 0) / 1000 | tostring) + " " + (.title | gsub("[\u2018\u2019]"; $q))' <<<"$json")
-    ch=$(ffprobe -v error -show_entries chapter=start_time,end_time -of csv=p=0 "$mkv" |
-         awk -F, '{ printf "%.1f ", $2 - $1 }')
-    awk -v chapters="$ch" '
-        BEGIN { nc = split(chapters, c, " "); bad = 0
+    if [ $((lead + tail)) -gt 0 ]; then
+        echo "mbalbum: left out as stubs (title \"-\"): $lead chapter(s) at the start, $tail at the end; check that they hold no music"
+    fi
+    mb=$(jq -r --arg q "'" '.[] | (.length / 1000 | tostring) + " " + (.title | gsub("[\u2018\u2019]"; $q))' <<<"$tracks")
+    awk -v chapters="$ch" -v lead="$lead" -v tail="$tail" '
+        BEGIN { nc = split(chapters, all, " ") - lead - tail; bad = 0
+                for (i = 1; i <= nc; i++) c[i] = all[i + lead]
                 printf "%3s  %8s  %8s  %s\n", "#", "MB (s)", "MKV (s)", "title" }
         { n++; t = $1; sub(/^[^ ]* /, ""); d = (n <= nc) ? c[n] - t : 0
           flag = (t == 0) ? "  <- no length" : (n > nc || d > 2 || d < -2) ? "  <- differs" : ""

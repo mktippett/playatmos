@@ -36,7 +36,16 @@ is a library root: the files go into `<outdir>/<Artist - Album (Year)>/`, named
 a `Cover.jpg` from next to it copied along. `tools/mbalbum.sh <release> <dir> [file.mkv]`
 drafts that `album.txt` and `Cover.jpg` from a MusicBrainz release (curl + jq; the cover
 from the Cover Art Archive) and, given the MKV, lists track lengths against chapter lengths
-to catch a wrong release. The recipe below shows both commands in use.
+to catch a wrong release. From a disc with several mixes it takes the tracks marked as Atmos;
+`-d` picks one disc of a box, `-t A-B` a range of tracks, and `-o <release>` takes album title,
+year and cover from the original release. The recipe below shows both commands in use.
+
+Some discs have a short, near-silent chapter before the first or after the last track. Such a
+chapter gets the title `-` in `album.txt` (`mbalbum.sh` does this for surplus chapters under
+15 s) and is trimmed off; the tracks are numbered without it.
+
+`tools/wavcompare.py <album folder> <old folder>` compares a finished album with an older set of
+7.1.4 WAVs, 8 s of every track: same audio, same audio with sides and rears swapped, or different.
 
 ## Recipe: from disc to album folder
 
@@ -50,12 +59,13 @@ to catch a wrong release. The recipe below shows both commands in use.
        ffprobe -v error -show_entries stream=index,codec_name,profile,channels -of compact <file.mkv>
 
 3. **Draft the metadata.** Find the album on [MusicBrainz](https://musicbrainz.org/) and pick a
-   release whose track count matches the MKV's chapters (for a reissue, often the original LP):
+   release whose Atmos tracks match the MKV's chapters. If only the original LP does, use that and
+   put the source disc in by hand; if the disc is there but in a box, add `-d` and `-o`:
 
        tools/mbalbum.sh <release-id-or-url> drafts/<album> <file.mkv>
 
-4. **Check the draft by hand**: in `album.txt` the year, the spelling and, for a reissue, a
-   `COMMENT=` naming the source disc; replace `Cover.jpg` if it is small or worn.
+4. **Check the draft by hand**: in `album.txt` the year, the spelling and the `COMMENT=` naming
+   the source disc; replace `Cover.jpg` if it is small or worn.
 5. **Convert** (about three minutes per hour of music):
 
        tools/atmos2wav.sh -m drafts/<album>/album.txt <file.mkv> <library-root>

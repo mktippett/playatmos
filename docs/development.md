@@ -60,6 +60,7 @@ directly with FFmpeg's C API, which is simplest from C/Objective-C.
   checks that segments and the DRP decode recover (offline, silent)
 - `tools/atmos2wav.sh`: TrueHD Atmos MKV → 7.1.4 WavPack + cue sheet (+ per-chapter WAVs) via DRP
 - `tools/mbalbum.sh`: drafts atmos2wav's album metadata and cover from MusicBrainz
+- `tools/wavcompare.py`: compares an album from atmos2wav with an older set of 7.1.4 WAVs (needs numpy)
 - `tools/adm2wv.py`: ADM BWF albums that are a plain 7.1.4 mix → tagged 7.1.4 WavPack per track
 - `tools/auditealbum.py`: drafts the same album metadata and cover from an audite.de album XML
 - `tools/makeicon.m`: draws the app icon; `build.sh` turns it into `AppIcon.icns`

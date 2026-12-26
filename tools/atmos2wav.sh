@@ -9,6 +9,8 @@
 #          01 First title.  Blank lines and lines starting with # are skipped.  ARTIST/ALBUM/
 #          YEAR go into the cue sheet and tags, other keys into the .wv tags (APEv2) and the cue
 #          as REM lines; the titles replace the chapter names (their count must match).
+#          The title "-" leaves a chapter out: only for the first or last ones (the near-silent
+#          stubs of some discs), whose audio is trimmed off; the tracks are numbered without them.
 #          With ARTIST and ALBUM, <outdir> is a library root: the files go into the album folder
 #          <outdir>/<Artist - Album (Year)> (FOLDER=… overrides that name) and are named
 #          "Artist - Album"; F is copied there as album.txt, and a Cover.jpg next to F too.
@@ -85,6 +87,14 @@ if [ ${#titles[@]} -gt 0 ]; then
         [ -n "${titles[$i]:-}" ] || die "$meta: no title for track $i"
     done
 fi
+# Chapters titled "-" at either end are left out; first..last are the ones kept.
+first=1; last=$nchap
+while [ $first -le "$nchap" ] && [ "${titles[$first]:-}" = - ]; do first=$((first + 1)); done
+[ $first -le "$nchap" ] || die "$meta: every chapter is left out"
+while [ "${titles[$last]:-}" = - ]; do last=$((last - 1)); done
+for i in $(seq $first $last); do
+    [ "${titles[$i]:-}" != - ] || die "$meta: chapter $i can't be left out: only the first or last ones"
+done
 if [ -n "$artist" ] && [ -n "$album" ]; then
     name=$(printf %s "$artist - $album" | tr '/:' '--')
     [ -n "$folder" ] || folder="$artist - $album${year:+ ($year)}"
@@ -126,6 +136,19 @@ case $astart in ''|N/A) astart=0 ;; esac
 
 wv="$outdir/$name.7.1.4.wv"
 
+# Chapter starts (seconds, container time) -> sample positions relative to the audio start.
+chapsample() {
+    printf '%s\n' "$chapters" | awk -F, -v n="$1" -v a="$astart" -v r="$rate" \
+        'NR == n { p = ($1 - a) * r; printf "%d", (p > 0 ? p + 0.5 : 0) }'
+}
+trim0=0; trim1=""; trim=""
+if [ $first -gt 1 ]; then trim0=$(chapsample $first); fi
+if [ $last -lt "$nchap" ]; then trim1=$(chapsample $((last + 1))); fi
+if [ "$trim0" -gt 0 ] || [ -n "$trim1" ]; then
+    trim="atrim=start_sample=$trim0${trim1:+:end_sample=$trim1},asetpts=PTS-STARTPTS,"
+    echo "atmos2wav: keeping chapters $first-$last of $nchap"
+fi
+
 # --- step 1: DRP decode to WavPack -------------------------------------------------------
 if [ -s "$wv" ]; then
     echo "atmos2wav: reusing $wv"
@@ -158,9 +181,10 @@ else
         "$res/bin/gst-launch-1.0" -q fdsrc fd=0 ! dlbtruehdparse align-major-sync=false ! \
         dlbaudiodecbin truehddec-presentation=16 out-ch-config=7.1.4 truehddec-drc-mode=disabled ! \
         audio/x-raw,format=S32LE,channels=12 ! fdsink fd=1 |
-    ffmpeg -v error -nostdin -f s32le -ar "$rate" -ch_layout 12c -i - \
-        -af "channelmap=map=0|1|2|3|6|7|4|5|8|9|10|11:channel_layout=7.1.4" \
-        -c:a wavpack -sample_fmt s32p -bits_per_raw_sample 24 "${tags[@]}" -f wv -y "$wv.part"
+    { ffmpeg -v error -nostdin -f s32le -ar "$rate" -ch_layout 12c -i - \
+        -af "${trim}channelmap=map=0|1|2|3|6|7|4|5|8|9|10|11:channel_layout=7.1.4" \
+        -c:a wavpack -sample_fmt s32p -bits_per_raw_sample 24 "${tags[@]}" -f wv -y "$wv.part" &&
+      cat >/dev/null; }    # with an end trim ffmpeg stops early: let DRP finish its output
     mv "$wv.part" "$wv"
     echo "atmos2wav: decoded in $(( $(date +%s) - t0 )) s"
 fi
@@ -175,6 +199,9 @@ aend=$(ffprobe -v error -select_streams "a:$astream" -show_entries packet=pts_ti
        -read_intervals "$(awk -v d="$dur" 'BEGIN { print (d > 60 ? d - 60 : 0) }')%" "$in" |
        awk -F, '$1 + 0 > m { m = $1 + 0 } END { if (m) printf "%.3f", m }')
 dur=${aend:-$dur}
+# Without the chapters left out: the kept audio's end, minus what was trimmed before it.
+dur=$(awk -v d="$dur" -v s="$astart" -v r="$rate" -v a="$trim0" -v b="$trim1" \
+      'BEGIN { e = d - s; if (b != "" && b / r < e) e = b / r; printf "%.3f", s + e - a / r }')
 wdur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$wv")
 awk -v a="$dur" -v s="$astart" -v w="$wdur" 'BEGIN { exit !((a - s) - w > 1 || w - (a - s) > 1) }' &&
     die "$wv lasts $wdur s, the MKV's audio $(awk -v a="$dur" -v s="$astart" 'BEGIN { print a - s }') s: incomplete decode? (delete it to decode again)"
@@ -186,7 +213,6 @@ if printf '%s\n' $tops | awk '$1 > -80 { loud = 1 } END { exit loud }'; then
 fi
 
 # --- step 2: cue sheet and split at chapters ---------------------------------------------
-# Chapter starts (seconds, container time) -> sample positions relative to the audio start.
 cue="$outdir/$name.7.1.4.cue"
 {
     if [ -n "$year" ]; then echo "REM DATE $year"; fi
@@ -195,15 +221,17 @@ cue="$outdir/$name.7.1.4.cue"
     if [ -n "$album" ]; then echo "TITLE \"$(q "$album")\""; fi
     echo "FILE \"$(basename "$wv")\" WAVE"
 } >"$cue"
-cuts=""; n=0; ttl=()
+cuts=""; n=0; ttl=(); c=0
 while IFS=, read -r s title; do
+    c=$((c + 1))
+    if [ $c -lt $first ] || [ $c -gt $last ]; then continue; fi
     n=$((n + 1))
     pos=0
-    [ $n -gt 1 ] && pos=$(awk -v s="$s" -v a="$astart" -v r="$rate" 'BEGIN { p = (s - a) * r; printf "%d", (p > 0 ? p + 0.5 : 0) }')
+    [ $n -gt 1 ] && pos=$(($(chapsample $c) - trim0))
     [ $n -gt 1 ] && cuts="$cuts${cuts:+|}$pos"    # track 1 starts at the first sample
     # Cue times are mm:ss:ff with 75 frames per second (to the nearest frame, <= 6.7 ms off).
     idx=$(awk -v p="$pos" -v r="$rate" 'BEGIN { f = int(p * 75 / r + 0.5); printf "%02d:%02d:%02d", int(f / 4500), int(f / 75) % 60, f % 75 }')
-    title=${titles[$n]:-${title:-Track $n}}; ttl[$n]=$title
+    title=${titles[$c]:-${title:-Track $n}}; ttl[$n]=$title
     printf '  TRACK %02d AUDIO\n    TITLE "%s"\n    INDEX 01 %s\n' "$n" "$(q "$title")" "$idx" >>"$cue"
 done <<<"$chapters"
 echo "atmos2wav: wrote $cue"
