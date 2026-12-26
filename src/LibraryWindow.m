@@ -217,6 +217,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     NSButton *_emptyButton;
     NSCache<NSString *, NSImage *> *_images;
     CGFloat _laidOutWidth;
+    NSLayoutConstraint *_barHeight;
 }
 
 - (instancetype)initWithMusic:(Library *)music movies:(Library *)movies prefs:(NSUserDefaults *)prefs tokenFile:(NSString *)tokenFile {
@@ -293,7 +294,10 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     empty.orientation = NSUserInterfaceLayoutOrientationVertical;
     empty.spacing = 14;
 
-    for (NSView *v in @[_scroll, _section, _search, _order, _total, _folders, empty]) { v.translatesAutoresizingMaskIntoConstraints = NO; [root addSubview:v]; }
+    _bar = [PlayerBar new];
+    _bar.hidden = YES;
+    _barHeight = [_bar.heightAnchor constraintEqualToConstant:0];
+    for (NSView *v in @[_bar, _scroll, _section, _search, _order, _total, _folders, empty]) { v.translatesAutoresizingMaskIntoConstraints = NO; [root addSubview:v]; }
     [NSLayoutConstraint activateConstraints:@[
         [_search.topAnchor constraintEqualToAnchor:root.topAnchor constant:10],
         [_section.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:kMargin],
@@ -310,7 +314,11 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
         [_scroll.topAnchor constraintEqualToAnchor:_search.bottomAnchor constant:12],
         [_scroll.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
         [_scroll.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
-        [_scroll.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
+        [_scroll.bottomAnchor constraintEqualToAnchor:_bar.topAnchor],
+        [_bar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [_bar.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [_bar.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
+        _barHeight,
         [empty.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
         [empty.centerYAnchor constraintEqualToAnchor:root.centerYAnchor],
         [_empty.widthAnchor constraintLessThanOrEqualToConstant:440],
@@ -338,6 +346,8 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     [_lib scan];
 }
 
+- (BOOL)hasFolders { return _music.roots.count || _movies.roots.count; }
+- (void)setBarShown:(BOOL)b { _barShown = b; _bar.hidden = !b; _barHeight.constant = b ? 76 : 0; }
 - (BOOL)films { return _lib == _movies; }
 /// Height / width of the pictures: posters are upright, stills wide.
 - (CGFloat)shape { return ![self films] ? 1 : _lib.findsPosters ? 1.5 : 9.0 / 16; }
@@ -426,7 +436,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
 - (void)openAlbum:(nullable LibraryAlbum *)a add:(BOOL)add {
     NSMutableArray *u = [NSMutableArray array];
     for (NSString *p in a.paths) [u addObject:[NSURL fileURLWithPath:p]];
-    if (u.count && self.onPlay) self.onPlay(u, add);
+    if (u.count && self.onPlay) self.onPlay(u, add, [self films]);
 }
 - (void)playItem:(NSMenuItem *)s { [self openAlbum:s.representedObject add:NO]; }
 - (void)queueItem:(NSMenuItem *)s { [self openAlbum:s.representedObject add:YES]; }

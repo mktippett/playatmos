@@ -44,7 +44,10 @@ the current track's title and number. Untagged files take
 The app also registers with macOS Now Playing, so the keyboard's play/pause key and
 Control Center work while it is in the background.
 
-**View ▸ Library** (⇧⌘L) has two sections, Music and Movies.
+**View ▸ Library** (⇧⌘L) has two sections, Music and Movies. It opens at launch
+until you close it. The bar along its bottom shows what is playing, with the controls; a click on the bar shows or
+hides the player window. Music from the library plays without that window, and goes on when it is closed; a film
+opens it, and pauses when it is closed.
 
 Music shows the albums with height channels (7.1.4 or 5.1.4, WavPack or WAV) in folders
 you choose (**Folders ▸ Add Folder…**, or drop a folder on the window; folders inside are searched too) as a
@@ -419,6 +422,7 @@ per-channel RMS:
 - `src/Films.[hm]`: title, year, format and picture of a film for the library
 - `src/Posters.[hm]`: film posters from TMDB
 - `src/LibraryWindow.[hm]`: the library's window (covers, search, sorting)
+- `src/PlayerBar.[hm]`: the bar along the bottom of the library
 - `src/HLSServer.[hm]`: minimal keep-alive HTTP server on 127.0.0.1
 - `src/Subtitles.[hm]`: subtitle reader/decoder and the overlay view
 - `src/main.m`: AppKit app (AVPlayerView, menus, drag and drop, queue, output device and subtitle menus).

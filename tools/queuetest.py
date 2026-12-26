@@ -36,7 +36,11 @@ HOOK = r'''
             if ([k isEqual:@"search"]) { ((NSSearchField *)[_library valueForKey:@"_search"]).stringValue = c[@"args"][0]; [_library performSelector:@selector(refresh)]; }
             if ([k isEqual:@"open"]) { NSMutableArray *a = [NSMutableArray array];
                 for (NSString *p in [(LibraryAlbum *)[[_library valueForKey:@"_shown"] objectAtIndex:[c[@"args"][0] unsignedIntegerValue]] paths]) [a addObject:[NSURL fileURLWithPath:p]];
-                _library.onPlay(a, [c[@"args"][1] boolValue]); }
+                _library.onPlay(a, [c[@"args"][1] boolValue], [[_library valueForKey:@"_section"] selectedSegment] == 1); }
+            if ([k isEqual:@"bar"]) { PlayerBar *b = _library.bar; void (^h)(void) = [@{@"play": b.onPlayPause, @"next": b.onNext, @"prev": b.onPrevious, @"open": b.onOpen} objectForKey:c[@"args"][0]]; h(); }
+            if ([k isEqual:@"seek"]) _library.bar.onSeek([c[@"args"][0] doubleValue]);
+            if ([k isEqual:@"volume"]) _library.bar.onVolume([c[@"args"][0] floatValue]);
+            if ([k isEqual:@"closelibrary"]) [_library.window performClose:nil];
             if ([k isEqual:@"closeplayer"]) [_win performClose:nil];
             if ([k isEqual:@"select"]) { NSCollectionView *g = [_library valueForKey:@"_grid"]; [_library.window makeKeyAndOrderFront:nil]; [_library.window makeFirstResponder:g];
                 g.selectionIndexPaths = [NSSet setWithObject:[NSIndexPath indexPathForItem:[c[@"args"][0] integerValue] inSection:0]]; }
@@ -57,7 +61,7 @@ HOOK = r'''
             NSDictionary *s = @{ @"n": c[@"n"], @"items": names, @"bad": bad, @"cur": @(_cur), @"track": _trackIndex == NSNotFound ? @(-1) : @(_trackIndex),
                 @"pos": @([self position]), @"playing": @(_player.rate != 0), @"opening": @(_opening), @"restored": @(_restored), @"rows": rows,
                 @"list": @(!_list.hidden), @"button": @(!_listButton.hidden), @"left": _listButton.title, @"height": @(_win.contentView.frame.size.height),
-                @"hint": @(!_hint.hidden), @"alert": @(_alert != nil), @"awake": @(_activity != nil), @"sub": _win.subtitle, @"window": @(_win.visible), @"library": @(_library.window.visible),
+                @"hint": @(!_hint.hidden), @"alert": @(_alert != nil), @"awake": @(_activity != nil), @"sub": _win.subtitle, @"window": @(_win.visible), @"library": @(_library.window.visible), @"bar": _library.barShown ? _library.bar.summary : @"", @"volume": @(round(_player.volume * 100)), @"libbutton": @(!_libraryButton.hidden),
                 @"albums": _library ? [[_library valueForKey:@"_shown"] valueForKey:@"title"] : @[], @"marked": _library.playingPath.lastPathComponent ?: @"",
                 @"query": _library ? [[_library valueForKey:@"_search"] stringValue] : @"", @"total": _library ? [[_library valueForKey:@"_total"] stringValue] : @"",
                 @"selected": @(_library ? [[[_library valueForKey:@"_grid"] selectionIndexPaths].anyObject item] : -1),
@@ -84,7 +88,7 @@ def build(tmp, main, tsan):
     with open(patched, 'w') as f:
         f.write(src.replace(ANCHOR, HOOK + ANCHOR))
     files = re.search(r'^SRC=\((.*)\)', open(f'{ROOT}/build.sh').read(), re.M)[1].split()
-    files.append('src/LibraryWindow.m')
+    files += ['src/LibraryWindow.m', 'src/PlayerBar.m']
     brew = sh('brew', '--prefix')
     cmd = ['clang', '-fobjc-arc', '-Wno-deprecated-declarations', '-Wno-four-char-constants', f'-I{ROOT}/src', f'-I{brew}/include', patched,
            *(f'{ROOT}/{f}' for f in files), f'-L{brew}/lib', '-lavformat', '-lavcodec', '-lavutil', '-lswresample', '-lswscale', f'-Wl,-rpath,{brew}/lib']
@@ -157,16 +161,32 @@ def cases(t):
             (7.6, 'search', [''], {}), (7.8, 'select', [0], {'selected': 0}),
             (8, 'key', ['\uf703'], {'selected': 1, 'pos': lambda p: p < 7}),   # → moves in the grid, no skip
             (8.2, 'key', [' '], {'playing': False}), (8.4, 'key', [' '], {'playing': True}),
-            (8.6, 'closeplayer', [], {'window': False, 'library': True, 'playing': False}),
-            (9.2, 'select', [0], {}), (9.4, 'key', ['\r'], {'window': True, 'cur': 1, 'marked': 'Abe - Two (1980)'}),
-            (12, 'state', [], {'playing': True, 'rows': 'iAttQi'})], [
+            (8.6, 'closeplayer', [], {'library': True, 'playing': True}),   # music goes on
+            (9.2, 'select', [0], {}), (9.4, 'key', ['\r'], {'window': False, 'cur': 1, 'marked': 'Abe - Two (1980)'}),
+            (12, 'state', [], {'playing': True, 'window': False, 'rows': 'iAttQi'})], [
             (2.8, 'section', [1], {'albums': []}), (2.9, 'library', [f'{t}/films'], {}), (5, 'state', [], {'albums': ['Little Film'], 'total': '1 film · 0 min'}),
-            (5.2, 'open', [0, False], {'items': ['Little.Film.2001.1080p.mkv']}), (8, 'state', [], {'playing': True, 'marked': 'Little.Film.2001.1080p.mkv'}),
+            (5.2, 'open', [0, False], {'items': ['Little.Film.2001.1080p.mkv']}), (8, 'state', [], {'playing': True, 'window': True, 'libbutton': False, 'marked': 'Little.Film.2001.1080p.mkv'}),
             (8.2, 'section', [0], {'albums': ['Two', 'One']}), (8.4, 'section', [1], {'albums': ['Little Film']})], [
             (3, 'state', [], {'albums': ['Little Film'], 'library': True})]],
+        'library bar': [[
+            (.5, 'library', [f'{t}/lib'], {'bar': ''}), (1, 'closeplayer', [], {'window': False, 'library': True}),
+            (3, 'open', [1, False], {'window': False, 'bar': lambda b: 'Opening' in b}),
+            (6, 'state', [], {'window': False, 'playing': True, 'bar': 'Été | Zoë · One | 0:04 | playing'}),
+            (6.2, 'bar', ['play'], {'playing': False}), (6.4, 'bar', ['next'], {'track': 1, 'bar': 'Hiver | Zoë · One | 0:04 | paused'}),
+            (6.8, 'seek', [1], {'pos': lambda p: 4.9 < p < 5.1}),   # in the track
+            (7, 'volume', [.01], {'volume': 1}), (7.2, 'bar', ['open'], {'window': True}), (7.6, 'bar', ['open'], {'window': False, 'library': True}),
+            (7.8, 'add', [film], {}), (8, 'bar', ['next'], {'cur': 1, 'opening': True}),
+            (11, 'state', [], {'window': True, 'playing': True}),   # a film needs the player
+            (11.2, 'closeplayer', [], {'window': False, 'playing': False}),
+            (11.4, 'bar', ['play'], {'window': True, 'playing': True}),
+            (11.6, 'bar', ['prev'], {}), (14, 'state', [], {'window': True, 'libbutton': True}), (14.2, 'closeplayer', [], {'window': False}),
+            (14.4, 'open', [0, False], {}), (16.5, 'state', [], {'playing': True, 'window': False}),
+            (16.7, 'closelibrary', [], {'library': False, 'window': True, 'playing': True})], [   # else the music would stop
+            (3, 'state', [], {'library': False, 'window': True, 'restored': True})]],
         'library again': [[
             (.5, 'library', [f'{t}/lib'], {}), (3, 'open', [0, False], {})], [
-            (3, 'state', [], {'library': True, 'window': True, 'albums': ['Two', 'One'], 'restored': True, 'playing': False})]],
+            (3, 'state', [], {'library': True, 'window': False, 'albums': ['Two', 'One'], 'restored': True, 'playing': False, 'bar': lambda b: b.endswith('paused')}),
+            (3.2, 'bar', ['play'], {'playing': True, 'window': False})]],
         'files that fail, going back': [[
             (.5, 'play', [a2], {}), (2, 'add', [bad, s], {'items': ['a2.flac', 'bad.mkv', 'Songs (2024)']}),
             (8, 'state', [], {'cur': 2, 'bad': ['bad.mkv'], 'alert': False, 'playing': True, 'sub': lambda x: x.startswith('Skipped bad.mkv'), 'year': '1985'}),

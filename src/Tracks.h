@@ -40,4 +40,7 @@ NSString *_Nullable yearIn(NSString *_Nullable date);
 + (nullable instancetype)sheetBesideAudio:(NSString *)audioPath;
 @end
 
+/// "4:39", "1:07:11"
+NSString *trackClock(double seconds);
+
 NS_ASSUME_NONNULL_END

@@ -167,7 +167,11 @@ static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
     NSView *_cardBackdrop;      // opaque, in the overlay: hides AVKit's own audio-only placeholder
     LibraryWindow *_library;    // made when first shown
     BOOL _quitting;             // the windows close then too, but not by the user
-    BOOL _playerClosed;         // its window, while the library keeps the app running: nothing may play
+    BOOL _playerClosed;         // by the user, while a film was open or an item was opening: a film stays paused
+    NSTimeInterval _playerLeft; // when the player's window last stopped being the key window
+    NSButton *_libraryButton;   // beside the list button
+    NSTimeInterval _barTime;    // when the bar's clock was last set
+    float _volume;              // carried over from item to item
     NSMutableArray *_playerObs; // notification observers tied to the current player
 }
 
@@ -305,6 +309,15 @@ static BOOL deviceConnected(NSString *uid) {
     [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidExitFullScreenNotification object:_win queue:nil usingBlock:^(NSNotification *n) { [ws fitList]; }];
     _playerObs = [NSMutableArray array];
     [self setupRemoteCommands];
+    _libraryButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"square.grid.2x2" accessibilityDescription:@"Library"] target:self action:@selector(showLibrary:)];
+    _libraryButton.bezelStyle = NSBezelStyleRecessed;
+    _libraryButton.showsBorderOnlyWhileMouseInside = YES;
+    _libraryButton.toolTip = @"Library (⇧⌘L)";
+    _libraryButton.appearance = _listButton.appearance;
+    [root addSubview:_libraryButton positioned:NSWindowAbove relativeTo:_card];
+    _volume = 1;
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification object:_win queue:nil
+                                                usingBlock:^(NSNotification *n) { AppDelegate *s = ws; if (s) s->_playerLeft = NSProcessInfo.processInfo.systemUptime; }];
     _hint = [NSTextField labelWithString:@"Open a file (⌘O) or drop it here"];
     _hint.textColor = NSColor.secondaryLabelColor;
     _hint.font = [NSFont systemFontOfSize:18];
@@ -314,9 +327,11 @@ static BOOL deviceConnected(NSString *uid) {
     [root addSubview:_hint];
     _win.contentView = root;
     [_win center];
-    [_win makeKeyAndOrderFront:nil];
+    // The library, unless the user closed it, and then without the player: its bar is enough.
+    BOOL library = _prefs && ([_prefs objectForKey:kLibraryKey] ? [_prefs boolForKey:kLibraryKey] : [self library].hasFolders);
+    if (library) [self showLibrary:nil];
+    if (!library || !_library.hasFolders) [_win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-    if ([_prefs boolForKey:kLibraryKey]) { [self showLibrary:nil]; [_win makeKeyAndOrderFront:nil]; }   // it was open at the end
     if (_pendingOpen) { [self playURLs:_pendingOpen]; _pendingOpen = nil; }
     else [self restoreLast];
 }
@@ -393,11 +408,6 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     NSApp.mainMenu = bar;
 }
 
-static NSString *trackClock(double s) {
-    long t = (long)s;
-    return t >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld", t / 3600, t / 60 % 60, t % 60]
-                     : [NSString stringWithFormat:@"%ld:%02ld", t / 60, t % 60];
-}
 
 // Audio Output menu: system default + every device with output channels.
 - (void)menuNeedsUpdate:(NSMenu *)menu {
@@ -525,20 +535,70 @@ static NSArray<NSURL *> *askForFiles(NSString *prompt) {
         double d = [e[@"duration"] doubleValue];
         return d > 0 ? [e[@"t"] doubleValue] / d : 0;
     };
-    _library.onPlay = ^(NSArray<NSURL *> *u, BOOL add) { add ? [ws queueURLs:u] : [ws playURLs:u]; };
+    _library.onPlay = ^(NSArray<NSURL *> *u, BOOL add, BOOL film) { add ? [ws queueURLs:u] : [ws playURLs:u inPlayer:film]; };
+    PlayerBar *bar = _library.bar;
+    bar.onPlayPause = ^{ [ws togglePlay:nil]; };
+    bar.onPrevious = ^{ [ws previousTrack:nil]; };
+    bar.onNext = ^{ [ws nextTrack:nil]; };
+    bar.onOpen = ^{ [ws togglePlayer]; };
+    bar.onSeek = ^(double t) { AppDelegate *s = ws; [s seekTo:t + [s shownTrack].start]; };
+    bar.onVolume = ^(float v) { AppDelegate *s = ws; if (s) s->_player.volume = v; };
+    // Closing the last window quits, and the library is there again next time; but music goes on, in the player.
     [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:_library.window queue:nil
-                                                usingBlock:^(NSNotification *n) { AppDelegate *s = ws; if (s && !s->_quitting) [s->_prefs setBool:NO forKey:kLibraryKey]; }];
-    // With the library still open, closing the player doesn't quit; the music must stop all the same.
+                                                usingBlock:^(NSNotification *n) {
+        AppDelegate *s = ws;
+        if (!s || s->_quitting) return;
+        BOOL hidden = [s playerHidden];
+        if (hidden && !s->_opening && s->_player.rate == 0) return;
+        [s->_prefs setBool:NO forKey:kLibraryKey];
+        if (hidden) [s showPlayer:nil];
+    }];
+    // With the library open, closing the player doesn't quit: music goes on, a film stops.
     [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:_win queue:nil
-                                                usingBlock:^(NSNotification *n) { AppDelegate *s = ws; if (s) { [s savePosition]; [s->_player pause]; s->_playerClosed = YES; } }];
+                                                usingBlock:^(NSNotification *n) { 
+        AppDelegate *s = ws;
+        if (!s || s->_quitting) return;
+        [s savePosition];
+        s->_playerClosed = s->_opening || s->_seg.hasVideo;
+        if (s->_seg.hasVideo) [s->_player pause];
+    }];
     return _library;
 }
 - (void)showLibrary:(id)s {
     [[self library] show];
     _library.playingPath = [self openItem].url.path;
+    [self updateBar];
     [_prefs setBool:YES forKey:kLibraryKey];
 }
 - (void)showPlayer:(id)s { _playerClosed = NO; [_win makeKeyAndOrderFront:nil]; }
+- (BOOL)playerHidden { return !_win.visible && !_win.miniaturized; }
+// A click on the bar brings the library to the front, so the player was in front if it was the key window until just now.
+- (void)togglePlayer {
+    BOOL front = _win.visible && (_win.orderedIndex < _library.window.orderedIndex || NSProcessInfo.processInfo.systemUptime - _playerLeft < 1);
+    if (front) [_win performClose:nil]; else [self showPlayer:nil];
+}
+- (void)updateBar {
+    if (!_library) return;
+    _library.barShown = [self openItem] != nil;
+    if (!_library.barShown) return;
+    BOOL ready = _seg && !_opening;
+    NSString *work = [self shownTrack] ? _works[_trackIndex] : nil;
+    NSMutableArray *d = [NSMutableArray array];
+    if (work.length) [d addObject:work];
+    if (ready && [self displayArtist]) [d addObject:[self displayArtist]];
+    if (ready && [self displayAlbum]) [d addObject:[self displayAlbum]];
+    [_library.bar showTitle:[self shownTrack] ? [self shortTitle:_trackIndex] : [self openItem].name
+                     detail:ready ? [d componentsJoinedByString:@" · "] : [self openItem].problem ?: @"Opening…" cover:_cover film:_seg.hasVideo];
+    [_library.bar enablePrevious:!_opening && [self hasPrevious] next:[self hasNext]];
+    [self updateBarTime];
+}
+// The clock runs over the current track, as in Now Playing.
+- (void)updateBarTime {
+    if (!_library.barShown) return;
+    MediaTrack *t = [self shownTrack];
+    double end = t ? [self endOfTrack:_trackIndex] : _seg.duration;
+    [_library.bar showTime:MAX(0, [self position] - t.start) of:end - t.start playing:_player.rate != 0 volume:_player ? _player.volume : _volume];
+}
 - (void)addLibraryFolder:(id)s { [self showLibrary:nil]; [_library addFolder]; }
 
 // --- Queue: items opened one after the other, each as if the user had opened it ---
@@ -568,10 +628,12 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
     return r;
 }
 // Play the first now and the others right after it; what was queued before stays, behind them.
-- (void)playURLs:(NSArray<NSURL *> *)urls {
+- (void)playURLs:(NSArray<NSURL *> *)urls { [self playURLs:urls inPlayer:YES]; }
+// inPlayer: show its window; from the library, music needs only the bar.
+- (void)playURLs:(NSArray<NSURL *> *)urls inPlayer:(BOOL)show {
     urls = playable(urls);
     if (!urls.count) return;
-    [_win makeKeyAndOrderFront:nil];
+    if (show) [self showPlayer:nil];
     [_skipped removeAllObjects];
     if (urls.count == 1 && _cur >= 0 && [_items[(NSUInteger)_cur].url.path isEqualToString:urls[0].path]) { [self openItem:_cur]; return; }   // again
     if (_restored) { [_items removeObjectAtIndex:(NSUInteger)_cur]; _cur--; }   // only shown, never played
@@ -603,8 +665,7 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
 - (void)playNext { [_skipped removeAllObjects]; [self openNext]; }
 - (void)openNext { if ([self upcoming]) [self openItem:_cur + 1]; }
 - (void)openItem:(NSInteger)k {
-    _restored = NO;
-    if (_playerClosed) [self showPlayer:nil];
+    _restored = _playerClosed = NO;
     _cur = k;
     QueueItem *it = _items[(NSUInteger)k];
     it.problem = nil;
@@ -667,6 +728,7 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
     cc.skipForwardCommand.enabled = cc.skipBackwardCommand.enabled = !music;
     _library.playingPath = [self openItem].url.path;
     [self refreshList];
+    [self updateBar];
 }
 
 // --- The list: earlier items, the open item with its tracks, the queue ---------
@@ -767,9 +829,16 @@ static const CGFloat kCardHeight = 260, kListMin = 100, kListMax = 380;
     _pv.frame = top;
     _card.frame = top;
     _listButton.frame = NSMakeRect(NSMaxX(top) - 76, NSMinY(top) + 48, 64, 24);   // right above the controls
+    _libraryButton.frame = NSMakeRect(NSMaxX(top) - 112, NSMinY(top) + 48, 32, 24);
+    _libraryButton.hidden = !_musicLayout && _hint.hidden;   // not over a film
 }
 
-- (void)togglePlay:(id)s { if (!_player) return; if (_playerClosed) [self showPlayer:nil]; _player.rate == 0 ? [_player play] : [_player pause]; }
+- (void)togglePlay:(id)s { if (!_player) return; if (_player.rate == 0) [self resume]; else [_player pause]; }
+- (void)resume {
+    if (_seg.hasVideo && [self playerHidden]) [self showPlayer:nil];
+    _playerClosed = NO;
+    [_player play];
+}
 - (void)skipBy:(double)d {
     if (!_player) return;
     CMTime t = CMTimeAdd(_player.currentTime, CMTimeMakeWithSeconds(d, 600));
@@ -800,6 +869,7 @@ static const CGFloat kCardHeight = 260, kListMin = 100, kListMax = 380;
             s->_seekTarget = -1;
             [s updateTrack];
             [s updateNowPlayingTime];
+            [s updateBarTime];
         });
     }];
     [self updateTrack];
@@ -968,6 +1038,7 @@ static NSString *mediaInfoPath(void) {
     a.messageText = _openedURL ? [NSString stringWithFormat:@"Cannot play “%@”", _openedURL.lastPathComponent] : @"Cannot play this file";
     a.informativeText = _skipped.count ? [NSString stringWithFormat:@"%@\n\nAlso skipped:\n%@", msg, [_skipped componentsJoinedByString:@"\n"]] : msg ?: @"";
     _alert = a;
+    if ([self playerHidden]) [self showPlayer:nil];
     [a beginSheetModalForWindow:_win completionHandler:^(NSModalResponse r) { if (self->_alert == a) self->_alert = nil; }];
 }
 
@@ -979,6 +1050,7 @@ static NSString *mediaInfoPath(void) {
     if (_alert) { [_win endSheet:_alert.window]; _alert = nil; }   // about an earlier item
     _activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated reason:@"Opening the next item"];
     [_player pause];
+    if (_player) _volume = _player.volume;
     if (_timeObs) { [_player removeTimeObserver:_timeObs]; _timeObs = nil; }
     for (id o in _playerObs) [NSNotificationCenter.defaultCenter removeObserver:o];
     [_playerObs removeAllObjects];
@@ -1038,6 +1110,7 @@ static NSString *mediaInfoPath(void) {
     _player = [AVPlayer playerWithURL:srv.playlistURL];
     if (_seg.preferredForwardBuffer > 0) _player.currentItem.preferredForwardBufferDuration = _seg.preferredForwardBuffer;
     _player.audioOutputDeviceUniqueID = [self outputUID];
+    _player.volume = _volume;
     const char *vol = getenv("PLAYATMOS_VOLUME");   // test hook: quiet automated runs
     if (vol) _player.volume = (float)atof(vol);
     _pv.player = _player;
@@ -1049,6 +1122,7 @@ static NSString *mediaInfoPath(void) {
         AppDelegate *s = wself;
         if (!s) return;
         [s updateTrack];
+        if (NSProcessInfo.processInfo.systemUptime - s->_barTime > 0.25) { s->_barTime = NSProcessInfo.processInfo.systemUptime; [s updateBarTime]; }
         if (s->_tracking && s->_player.rate != 0 && CMTimeGetSeconds(t) > 0.5) s->_activity = nil;   // playing keeps the Mac awake
         if (s->_player.rate != 0 && NSProcessInfo.processInfo.systemUptime - s->_lastSave > 10) [s savePosition];
         if (!s->_subs) return;
@@ -1100,6 +1174,8 @@ static NSString *mediaInfoPath(void) {
     [self updateTrack];
     _cover = _seg.coverArt ? [[NSImage alloc] initWithData:_seg.coverArt] : nil;
     [self showNowPlaying];
+    BOOL paused = _restored || (_seg.hasVideo && _playerClosed);
+    if (_seg.hasVideo && !paused && [self playerHidden]) [self showPlayer:nil];   // from the queue
     CGSize ps = it.presentationSize;
     if (!_seg.hasVideo) {
         [self showCard];
@@ -1118,7 +1194,7 @@ static NSString *mediaInfoPath(void) {
             NSRect old = _win.frame;
             NSRect fr = [_win frameRectForContentRect:NSMakeRect(0, 0, 560, kCardHeight + (_listShown ? [self listHeight] : 0))];
             fr.origin = NSMakePoint(NSMidX(old) - fr.size.width / 2, NSMidY(old) - fr.size.height / 2);
-            [_win setFrame:[_win constrainFrameRect:fr toScreen:_win.screen] display:YES animate:YES];
+            [_win setFrame:[_win constrainFrameRect:fr toScreen:_win.screen ?: NSScreen.mainScreen] display:YES animate:_win.visible];
             _autoHeight = _win.contentView.frame.size.height;
         }
     } else if (_musicLayout) {
@@ -1126,12 +1202,12 @@ static NSString *mediaInfoPath(void) {
         [self updateLayout];
     }
     if (_seg.hasVideo && ps.width > 0 && ps.height > 0 && !(_win.styleMask & NSWindowStyleMaskFullScreen)) {
-        NSRect vis = _win.screen.visibleFrame;
+        NSRect vis = (_win.screen ?: NSScreen.mainScreen).visibleFrame;
         CGFloat w = MIN(ps.width, vis.size.width * 0.8), h = w * ps.height / ps.width;
         if (h > vis.size.height * 0.8) { h = vis.size.height * 0.8; w = h * ps.width / ps.height; }
         NSRect fr = [_win frameRectForContentRect:NSMakeRect(0, 0, w, h)];
         fr.origin = NSMakePoint(NSMidX(vis) - fr.size.width / 2, NSMidY(vis) - fr.size.height / 2);
-        [_win setFrame:fr display:YES animate:YES];
+        [_win setFrame:fr display:YES animate:_win.visible];
         _win.contentAspectRatio = ps;
     }
     // Test hooks (automated checks without screen recording):
@@ -1178,7 +1254,10 @@ static NSString *mediaInfoPath(void) {
                    [texts componentsJoinedByString:@" | "].UTF8String);
         });
     }
-    if (_restored || _playerClosed) _activity = nil;   // stays paused: the Mac may sleep
+    if (!_seg.hasVideo) _playerClosed = NO;
+    [self updateBar];
+    [self layoutContent];
+    if (paused) _activity = nil;   // stays paused: the Mac may sleep
     else [_player play];
     _tracking = YES;
     [self saveLast];
@@ -1239,7 +1318,7 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
         dispatch_async(dispatch_get_main_queue(), ^{ AppDelegate *s = ws; if (s && s->_player) b(s); });
         return MPRemoteCommandHandlerStatusSuccess;
     };
-    [cc.playCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { if (s->_playerClosed) [s showPlayer:nil]; [s->_player play]; }); }];
+    [cc.playCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s resume]; }); }];
     [cc.pauseCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s->_player pause]; }); }];
     [cc.togglePlayPauseCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return onMain(^(AppDelegate *s) { [s togglePlay:nil]; }); }];
     cc.skipForwardCommand.preferredIntervals = @[@10];
@@ -1283,6 +1362,7 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
         if ([_win.subtitle hasPrefix:@"Paused at "]) _win.subtitle = [@"Resumed" stringByAppendingString:[_win.subtitle substringFromIndex:6]];
     }
     [self updateNowPlayingTime];
+    [self updateBarTime];
 }
 
 - (void)updateNowPlayingTime {

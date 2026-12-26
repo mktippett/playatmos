@@ -190,3 +190,9 @@ static NSString *findAudio(NSString *dir, NSString *name, NSString *cueStem) {
     return nil;
 }
 @end
+
+NSString *trackClock(double s) {
+    long t = (long)s;
+    return t >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld", t / 3600, t / 60 % 60, t % 60]
+                     : [NSString stringWithFormat:@"%ld:%02ld", t / 60, t % 60];
+}

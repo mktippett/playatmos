@@ -2,6 +2,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import "Library.h"
+#import "PlayerBar.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -9,7 +10,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// `prefs` keeps the section and the sort orders (nil: not remembered).
 - (instancetype)initWithMusic:(Library *)music movies:(Library *)movies prefs:(nullable NSUserDefaults *)prefs tokenFile:(NSString *)tokenFile;
 @property (readonly) NSWindow *window;
-@property (copy, nullable) void (^onPlay)(NSArray<NSURL *> *, BOOL add);   // add: queue it
+@property (copy, nullable) void (^onPlay)(NSArray<NSURL *> *, BOOL add, BOOL film);   // add: queue it
+@property (readonly) PlayerBar *bar;
+@property (nonatomic) BOOL barShown;     // along the bottom
+@property (readonly) BOOL hasFolders;    // in either section
 @property (nonatomic, copy, nullable) NSString *playingPath;    // of the open item; its album is marked
 /// How much of a film has been watched, 0 to 1; asked when the grid is drawn.
 @property (copy, nullable) double (^watched)(NSString *path);
