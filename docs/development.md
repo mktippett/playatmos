@@ -23,6 +23,7 @@ directly with FFmpeg's C API, which is simplest from C/Objective-C.
 - `src/Posters.[hm]`: film posters from TMDB
 - `src/LibraryWindow.[hm]`: the library's window (covers, search, sorting)
 - `src/AlbumPage.[hm]`: the page of one album in the library
+- `src/ProblemList.[hm]`: the list of what a scan could not add
 - `src/PlayerBar.[hm]`: the bar along the bottom of the library
 - `src/HLSServer.[hm]`: minimal keep-alive HTTP server on 127.0.0.1
 - `src/Subtitles.[hm]`: subtitle reader/decoder and the overlay view

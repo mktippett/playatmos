@@ -1,5 +1,6 @@
 #import "LibraryWindow.h"
 #import "AlbumPage.h"
+#import "ProblemList.h"
 
 static const CGFloat kMargin = 24, kGap = 22, kMinCover = 160, kMinStill = 230, kMinPoster = 150, kTextHeight = 62;
 static NSString *const kOrderKey = @"libraryOrder", *const kMovieOrderKey = @"moviesOrder", *const kDescendingKey = @"libraryDescending", *const kSectionKey = @"librarySection";
@@ -237,6 +238,8 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     AlbumGrid *_grid;
     NSScrollView *_scroll;
     NSSearchField *_search;
+    NSButton *_problems;            // their number; opens the list
+    NSPopover *_problemList;
     NSPopUpButton *_order, *_folders;
     LibraryOrder _by;
     NSMutableDictionary<NSString *, NSNumber *> *_descending;   // for each section and order the user changed
@@ -292,6 +295,16 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _total.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
     _total.lineBreakMode = NSLineBreakByTruncatingTail;
     _total.alignment = NSTextAlignmentRight;
+    _problems = [NSButton buttonWithTitle:@"" image:[NSImage imageWithSystemSymbolName:@"exclamationmark.triangle" accessibilityDescription:nil] target:self action:@selector(showProblems:)];
+    _problems.bordered = NO;
+    _problems.imagePosition = NSImageLeading;
+    _problems.contentTintColor = NSColor.secondaryLabelColor;
+    _problems.font = _total.font;
+    _problems.toolTip = @"What could not be added, and why";
+    _problems.refusesFirstResponder = YES;
+    _problems.hidden = YES;
+    NSStackView *counts = [NSStackView stackViewWithViews:@[_problems, _total]];   // leaves no gap for the button while it is hidden
+    counts.spacing = 10;
     [_total setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
 
     for (NSView *v in @[_section, _order, _folders]) [v setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
@@ -337,7 +350,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _bar = [PlayerBar new];
     _bar.hidden = YES;
     _barHeight = [_bar.heightAnchor constraintEqualToConstant:0];
-    for (NSView *v in @[_bar, _scroll, _page, _section, _search, _order, _total, _folders, empty]) { v.translatesAutoresizingMaskIntoConstraints = NO; [root addSubview:v]; }
+    for (NSView *v in @[_bar, _scroll, _page, _section, _search, _order, counts, _folders, empty]) { v.translatesAutoresizingMaskIntoConstraints = NO; [root addSubview:v]; }
     [NSLayoutConstraint activateConstraints:@[
         [_search.topAnchor constraintEqualToAnchor:root.topAnchor constant:10],
         [_section.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:kMargin],
@@ -346,9 +359,9 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
         [_search.widthAnchor constraintEqualToConstant:210],
         [_order.leadingAnchor constraintEqualToAnchor:_search.trailingAnchor constant:12],
         [_order.centerYAnchor constraintEqualToAnchor:_search.centerYAnchor],
-        [_total.leadingAnchor constraintEqualToAnchor:_order.trailingAnchor constant:12],
-        [_total.trailingAnchor constraintEqualToAnchor:_folders.leadingAnchor constant:-12],
-        [_total.centerYAnchor constraintEqualToAnchor:_search.centerYAnchor],
+        [counts.leadingAnchor constraintGreaterThanOrEqualToAnchor:_order.trailingAnchor constant:12],
+        [counts.trailingAnchor constraintEqualToAnchor:_folders.leadingAnchor constant:-12],
+        [counts.centerYAnchor constraintEqualToAnchor:_search.centerYAnchor],
         [_folders.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-kMargin],
         [_folders.centerYAnchor constraintEqualToAnchor:_search.centerYAnchor],
         [_scroll.topAnchor constraintEqualToAnchor:_search.bottomAnchor constant:12],
@@ -463,14 +476,16 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     if (_shown.count) [t addObjectsFromArray:[self films] ? @[plural(_shown.count, @"film"), lengthText(secs)] : @[plural(_shown.count, @"album"), plural(tracks, @"track"), lengthText(secs)]];
     // First, since a narrow window cuts off the end.
     if (_lib.scanning) [t insertObject:[self films] ? @"looking for films…" : @"looking for albums…" atIndex:0];
-    else if (_lib.problems.count) [t insertObject:plural(_lib.problems.count, @"problem") atIndex:0];
     _total.stringValue = [t componentsJoinedByString:@" · "];
-    _total.toolTip = [[@[_total.stringValue] arrayByAddingObjectsFromArray:_lib.problems] componentsJoinedByString:@"\n"];
+    _total.toolTip = _total.stringValue;
+    _problems.hidden = _lib.scanning || !_lib.problems.count;
+    _problems.title = plural(_lib.problems.count, @"problem");
+    if (_problems.hidden) [_problemList close];
 
     NSString *e = @"";
-    if (!_lib.roots.count) e = [self films] ? @"Add the folder that holds your films, or drop it here." : @"Add the folder that holds your 7.1.4 and 5.1.4 albums (WavPack or WAV), or drop it here.";
+    if (!_lib.roots.count) e = [self films] ? @"Add the folder that holds your films, or drop it here." : @"Add the folder that holds your albums (WavPack, FLAC or WAV), or drop it here.";
     else if (!_shown.count && _lib.albums.count) e = [self films] ? @"No film matches." : @"No album matches.";
-    else if (!_shown.count && !_lib.scanning) e = [self allOffline] ? @"The library's folders can't be reached now." : [self films] ? @"No films in the library's folders." : @"No 7.1.4 or 5.1.4 albums in the library's folders.";
+    else if (!_shown.count && !_lib.scanning) e = [self allOffline] ? @"The library's folders can't be reached now." : [self films] ? @"No films in the library's folders." : @"No albums in the library's folders.";
     _empty.stringValue = e;
     _empty.hidden = !e.length;
     _emptyButton.hidden = _lib.roots.count > 0;
@@ -562,7 +577,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     p.canChooseFiles = NO;
     p.canChooseDirectories = YES;
     p.allowsMultipleSelection = YES;
-    p.message = [self films] ? @"Choose folders with films. Folders inside them are searched too; nothing in them is changed." : @"Choose folders with 7.1.4 or 5.1.4 albums (WavPack or WAV). Folders inside them are searched too; nothing in them is changed.";
+    p.message = [self films] ? @"Choose folders with films. Folders inside them are searched too; nothing in them is changed." : @"Choose folders with albums (WavPack, FLAC or WAV). Folders inside them are searched too; nothing in them is changed.";
     p.prompt = @"Add to Library";
     if ([p runModal] == NSModalResponseOK) [self addFolders:p.URLs];
 }
@@ -571,9 +586,18 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     for (NSURL *u in urls) any |= [_lib addRoot:u.path];
     if (!any && urls.count) [_lib scan];   // there already: at least look for what is new in it
 }
+static void showFile(NSString *path) { [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]]; }
+- (void)showProblems:(id)s {
+    if (_problemList.shown) { [_problemList close]; return; }
+    ProblemList *l = [[ProblemList alloc] initWithProblems:_lib.problems];
+    l.onFinder = ^(NSString *p) { showFile(p); };
+    _problemList = [NSPopover new];
+    _problemList.behavior = NSPopoverBehaviorTransient;
+    _problemList.contentViewController = l;
+    [_problemList showRelativeToRect:_problems.bounds ofView:_problems preferredEdge:NSRectEdgeMinY];
+}
 - (void)rescan:(id)s { [_lib scan]; }
 - (void)removeFolder:(NSMenuItem *)s { [_lib removeRoot:s.representedObject]; }
-static void showFile(NSString *path) { [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]]; }
 - (void)showInFinder:(NSMenuItem *)s { showFile(s.representedObject); }
 - (void)reveal:(nullable LibraryAlbum *)a { if (a) showFile(a.paths.count > 1 ? a.folder : a.paths[0]); }
 - (void)revealItem:(NSMenuItem *)s { [self reveal:s.representedObject]; }

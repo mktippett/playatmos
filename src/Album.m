@@ -72,8 +72,9 @@ static NSString *dictTag(const AVFormatContext *f, const char *k) {
 // Everything the player needs is usually in the header; reading into the audio, over a network for each
 // track of an album, is much slower.
 static BOOL headerSays(AVFormatContext *f) {
-    if (f->nb_streams != 1 || (f->ctx_flags & AVFMTCTX_NOHEADER)) return NO;
+    if (!f->nb_streams || (f->ctx_flags & AVFMTCTX_NOHEADER)) return NO;
     const AVStream *st = f->streams[0];
+    for (unsigned i = 1; i < f->nb_streams; i++) if (!(f->streams[i]->disposition & AV_DISPOSITION_ATTACHED_PIC)) return NO;   // else covers
     const AVCodecParameters *p = st->codecpar;
     return p->codec_type == AVMEDIA_TYPE_AUDIO && p->codec_id != AV_CODEC_ID_NONE && p->sample_rate > 0 && p->ch_layout.nb_channels > 0
         && st->duration != AV_NOPTS_VALUE && st->duration > 0;
@@ -139,6 +140,17 @@ static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
     for (AlbumPart *p in parts) if (!p->composer.length) p->composer = all;
 }
 
++ (BOOL)onlyFoldersIn:(NSString *)folder {
+    BOOL any = NO;
+    for (NSURL *u in [NSFileManager.defaultManager contentsOfDirectoryAtURL:[NSURL fileURLWithPath:folder isDirectory:YES]
+            includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:nil]) {
+        if ([@[@"wv", @"flac", @"wav"] containsObject:u.pathExtension.lowercaseString]) return NO;
+        NSNumber *dir = nil;
+        if (!any && [u getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nil]) any = dir.boolValue;
+    }
+    return any;
+}
+
 // A folder may hold an album twice (e.g. one .wv plus WAVs cut from it), so only one
 // file type is used: the one with most files.
 + (instancetype)albumInFolder:(NSString *)folder single:(NSString **)single message:(NSString **)message {
@@ -149,7 +161,11 @@ static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
         for (NSString *n in all) if (![n hasPrefix:@"."] && [n.pathExtension.lowercaseString isEqualToString:ext]) [m addObject:n];
         if (m.count > names.count) names = m;
     }
-    if (!names.count) { *message = @"This folder has no WavPack, FLAC or WAV files. (Subfolders aren't searched.)"; return nil; }
+    if (!names.count) {
+        *message = [self onlyFoldersIn:folder] ? @"This folder has no tracks of its own. Open one of the folders in it."
+                                               : @"This folder has no WavPack, FLAC or WAV files.";
+        return nil;
+    }
     if (names.count > 999) { *message = @"This folder has too many files to play as an album."; return nil; }
     [names sortUsingSelector:@selector(localizedStandardCompare:)];
     if (names.count == 1) { *single = [folder stringByAppendingPathComponent:names[0]]; return nil; }
@@ -179,12 +195,12 @@ static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
         if (!p) { *message = [NSString stringWithFormat:@"“%@” could not be read.", n]; return nil; }
         if (p->count <= 0) { *message = [NSString stringWithFormat:@"The exact length of “%@” is unknown, so the folder can't be played as an album.", n]; return nil; }
         AlbumPart *f = parts.firstObject;
-        // With heights all play as 7.1.4, whatever the order of their channels in the file.
-        if (f && (p->rate != f->rate || p->heights != f->heights || (!p->heights && av_channel_layout_compare(&p->layout, &f->layout) != 0))) {
-            char a[64] = "", b[64] = "";
-            av_channel_layout_describe(&f->layout, a, sizeof a); av_channel_layout_describe(&p->layout, b, sizeof b);
-            *message = [NSString stringWithFormat:@"The tracks have different formats, so they can't be played as one album: “%@” is %s, %.4g kHz, but “%@” is %s, %.4g kHz.",
-                    f->path.lastPathComponent, a, f->rate / 1000.0, n, b, p->rate / 1000.0];
+        // With heights all play as 7.1.4, whatever the order of their channels in the file. "5.1" and "5.1(side)" are the
+        // same to the listener, and many albums mix them: each track's decoder puts its surrounds in the same place.
+        if (f && (p->rate != f->rate || p->heights != f->heights || (!p->heights && ![layoutBrief(&p->layout) isEqualToString:layoutBrief(&f->layout)]))) {
+            // The difference first: in the library's list the end is cut off.
+            NSString *(^is)(AlbumPart *) = ^(AlbumPart *x) { return [NSString stringWithFormat:@"%@ at %.4g kHz", x->heights ? @"7.1.4" : layoutBrief(&x->layout), x->rate / 1000.0]; };
+            *message = [NSString stringWithFormat:@"%@ and %@ can't be played as one album (“%@” and “%@”).", is(f), is(p), f->path.lastPathComponent, n];
             return nil;
         }
         if (p->track > 0) [slots addObject:@(p->disc * 10000 + p->track)];

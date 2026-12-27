@@ -27,6 +27,8 @@ AlbumPart *_Nullable probePart(NSString *path);
 /// as a plain file), or nil with `*message` set if it can't be played.
 + (nullable instancetype)albumInFolder:(NSString *)folder single:(NSString *_Nullable *_Nonnull)single
                                message:(NSString *_Nullable *_Nonnull)message;
+/// No tracks in the folder itself, but other folders.  NO if it can't be read or isn't a folder.
++ (BOOL)onlyFoldersIn:(NSString *)folder;
 @property (readonly) NSString *folder;
 @property (readonly) NSArray<AlbumPart *> *parts;   // in playing order
 @property (readonly) int64_t samples;

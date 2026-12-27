@@ -18,9 +18,9 @@ def ff(*a):
 
 def make(path, layout='7.1.4', secs=1, **tags):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    n = {'7.1.4': 12, '5.1': 6}[layout]
+    n = {'7.1.4': 12, '5.1': 6, '5.1(side)': 6, 'stereo': 2}[layout]
     ff('-f', 'lavfi', '-i', f'anoisesrc=r=48000:d={secs}:a=0.1,pan={layout}|' + '|'.join(f'c{i}=c0' for i in range(n)),
-       *(x for k, v in tags.items() for x in ('-metadata', f'{k}={v}')), '-c:a', 'wavpack' if path.endswith('.wv') else 'pcm_s24le', path)
+       *(x for k, v in tags.items() for x in ('-metadata', f'{k}={v}')), '-c:a', {'wv': 'wavpack', 'flac': 'flac', 'wav': 'pcm_s24le'}[path.rsplit('.', 1)[1]], path)
 
 
 def picture(path, color):
@@ -92,17 +92,17 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     for i, p in enumerate((f'{two}/1.wv', f'{two}/2.wv', f'{two}/3.wv', f'{one}/One.wv')):
         os.utime(p, (old + i, old + i))
 
-    everything = ['Plain', 'Two', 'Pair A', 'Pair B', 'One']      # by artist, without one first, "The" ignored
+    everything = ['Five', 'Plain', 'Two', 'Pair A', 'Pair B', 'One']      # by artist, without one first, "The" ignored
     s = scan(idx, lib)
-    check('finds the 7.1.4 albums only', s['titles'], everything)
+    check('finds the albums', s['titles'], everything)
     check('cue sheet before tags, cover, lengths', [a[:6] for a in s['albums'] if a[1] in ('One', 'Two')],
           [['The Abe', 'Two', '1980', '3', '3.0', '-'], ['Zoë', 'One', '1991', '2', '2.0', 'cover']])
     check('unreadable file reported', [p.split(':')[0] for p in s['problems']], ['bad.wv'])
-    check('order: album', scan(idx, order=1)['titles'], ['One', 'Pair A', 'Pair B', 'Plain', 'Two'])
+    check('order: album', scan(idx, order=1)['titles'], ['Five', 'One', 'Pair A', 'Pair B', 'Plain', 'Two'])
     check('order: year, unknown last', scan(idx, order=2)['titles'][:2], ['Two', 'One'])
     check('order: newest first', scan(idx, order=3, down=1)['titles'][-2:], ['One', 'Two'])
     check('order: oldest first', scan(idx, order=3)['titles'][:2], ['Two', 'One'])
-    check('order: album, descending', scan(idx, order=1, down=1)['titles'], ['Two', 'Plain', 'Pair B', 'Pair A', 'One'])
+    check('order: album, descending', scan(idx, order=1, down=1)['titles'], ['Two', 'Plain', 'Pair B', 'Pair A', 'One', 'Five'])
     years = [a[2] for a in scan(idx, order=2, down=1)['albums']]
     check('order: year, descending, unknown still last', years, sorted((y for y in years if y != '-'), reverse=True) + ['-'] * years.count('-'))
     up, dn = ([(a[0], a[1]) for a in scan(idx, order=0, down=d)['albums']] for d in (0, 1))
@@ -121,7 +121,7 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
                 '  TRACK 02 AUDIO\n    TITLE "Song"\n    INDEX 01 00:01:00\n')
     s = scan(f'{t}/idx_song', f'{t}/song', search='song')
     check('search: track named like its album', (s['found'], s['marked']), ([], ['Song']))
-    check('index remembered', scan(idx)['known'], 5)
+    check('index remembered', scan(idx)['known'], 6)
     check('folder within a folder', 'already there' in scan(idx, f'{lib}/a')['raw'], True)
 
     thumb = os.listdir(covers)
@@ -146,20 +146,20 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     check('lost copy made again', len(os.listdir(covers)), 1)
 
     shutil.move(f'{lib}/c', f'{t}/c')
-    check('removed album goes', scan(idx)['titles'], everything[1:])
+    check('removed album goes', scan(idx)['titles'], [x for x in everything if x != 'Plain'])
     os.chmod(f'{lib}/a', 0)
     s = scan(idx)
     os.chmod(f'{lib}/a', 0o755)
-    check('unreadable folder: its album stays', s['titles'], everything[1:])
+    check('unreadable folder: its album stays', s['titles'], [x for x in everything if x != 'Plain'])
     os.rename(lib, f'{t}/away')
     s = scan(idx)
-    check('share gone: albums stay, marked', (s['titles'], all(a[8].endswith(' offline') for a in s['albums'])), (everything[1:], True))
+    check('share gone: albums stay, marked', (s['titles'], all(a[8].endswith(' offline') for a in s['albums'])), ([x for x in everything if x != 'Plain'], True))
     os.mkdir(lib)
-    check('empty mount point: albums stay', scan(idx)['titles'], everything[1:])
+    check('empty mount point: albums stay', scan(idx)['titles'], [x for x in everything if x != 'Plain'])
     os.rmdir(lib)
     os.rename(f'{t}/away', lib)
     s = scan(idx)
-    check('share back', (s['titles'], s['roots']), (everything[1:], [lib]))
+    check('share back', (s['titles'], s['roots']), ([x for x in everything if x != 'Plain'], [lib]))
     check('larger folder replaces the one in it', scan(idx, t)['roots'], [t])
     s = scan(idx, f'-{t}')
     check('folder removed: albums and covers go', (s['titles'], s['roots'], os.listdir(covers)), ([], [], []))
@@ -179,10 +179,33 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     make(f'{sets}/Low/a.wav', layout='5.1', album='Low')
     s = scan(f'{t}/idx2', sets)
     check('WAV, disc sets', [(a[0], a[1], a[3], a[7]) for a in s['albums']],
-          [('Q', 'Box', '6', '3'), ('R', 'Album 00', '0', '1'), ('R', 'Album 02', '0', '1'), ('S', 'Both', '0', '1')])
-    check('WavPack rather than the same in WAV', s['albums'][3][8].endswith('a.wv'), True)
+          [('-', 'Low', '0', '1'), ('Q', 'Box', '6', '3'), ('R', 'Album 00', '0', '1'), ('R', 'Album 02', '0', '1'), ('S', 'Both', '0', '1')])
+    check('WavPack rather than the same in WAV', s['albums'][4][8].endswith('a.wv'), True)
     shutil.rmtree(f'{sets}/Box/disc2')
-    check('a disc removed', [a[7] for a in scan(f'{t}/idx2')['albums']][0], '2')
+    check('a disc removed', [a[7] for a in scan(f'{t}/idx2')['albums']][1], '2')
+
+    # Every format that plays; the surrounds may be labeled either way within an album; FLACs with a cover in the file have a second stream.
+    m, mi = f'{t}/formats', f'{t}/idx_formats'
+    picture(f'{t}/red.jpg', 'red')
+    for n in (1, 2):
+        make(f'{m}/flac/{n}.flac', layout=('5.1', '5.1(side)')[n - 1], title=f'F{n}', album='Flac', artist='A', track=n)
+        ff('-i', f'{m}/flac/{n}.flac', '-i', f'{t}/red.jpg', '-map', '0', '-map', '1', '-c', 'copy', '-disposition:v', 'attached_pic', f'{t}/x.flac')
+        shutil.move(f'{t}/x.flac', f'{m}/flac/{n}.flac')
+        make(f'{m}/both/{n}.flac', layout='stereo', title=f'S{n}', album='Both', artist='B', track=n)
+        make(f'{m}/mixed/{n}.flac', layout=('5.1', 'stereo')[n - 1], album='Mixed')
+    make(f'{m}/both/1.wav', layout='stereo', album='Both')   # fewer: a leftover
+    make(f'{m}/high/1.wv', album='High', artist='C')
+    os.makedirs(f'{m}/locked')
+    os.chmod(f'{m}/locked', 0)
+    s = scan(mi, m)
+    check('formats', [(a[1], a[3], a[4], a[5], a[6]) for a in s['albums']],
+          [('Flac', '2', '2.0', 'cover', '5.1 · 48 kHz'), ('Both', '2', '2.0', '-', 'Stereo · 48 kHz'), ('High', '0', '1.0', '-', '7.1.4 · 48 kHz')])
+    check('formats: problems', sorted(p.split(' (')[0] for p in s['problems']),
+          ["locked: the folder can't be read", "mixed: 5.1 at 48 kHz and Stereo at 48 kHz can't be played as one album"])
+    os.chmod(f'{m}/locked', 0o755)
+    check('formats: search', scan(mi, search='7.1.4')['titles'], ['High'])
+    os.makedirs(f'{t}/empty/sub')
+    check('folder without albums is reported', scan(f'{t}/idx_empty', f'{t}/empty')['problems'], [f'{t}/empty: no albums found'])
 
     # Composers: of each track, of all, or names that only the album has.
     c, ci = f'{t}/composers', f'{t}/idx_composers'

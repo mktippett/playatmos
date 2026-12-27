@@ -125,6 +125,15 @@ static void buildMatrix(const AVChannelLayout *in, const AVChannelLayout *out, d
     }
 }
 
+// "5.1", also for "5.1(side)": which pair the surrounds are is no news to the listener.
+NSString *layoutBrief(const AVChannelLayout *l) {
+    if (l->nb_channels == 1) return @"Mono";
+    if (l->nb_channels == 2) return @"Stereo";
+    char lay[128] = "";
+    av_channel_layout_describe(l, lay, sizeof lay);
+    return [[@(lay) componentsSeparatedByString:@"("][0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+}
+
 BOOL heightLayout(const AVCodecParameters *p, AVChannelLayout *lay) {
     static const enum AVChannel film[12] = {
         AV_CHAN_FRONT_LEFT, AV_CHAN_FRONT_RIGHT, AV_CHAN_FRONT_CENTER, AV_CHAN_LOW_FREQUENCY, AV_CHAN_SIDE_LEFT, AV_CHAN_SIDE_RIGHT,

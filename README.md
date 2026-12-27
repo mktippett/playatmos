@@ -3,7 +3,7 @@
 A small native macOS player that plays Dolby Atmos on your own speakers. It renders the Atmos
 objects in MKV files to the speaker layout of a Core Audio output device, e.g. 7.1.4 speakers driven
 directly by an audio interface, with no AV receiver, HDMI passthrough or offline conversion. It also
-plays 7.1.4 music files and albums, and has a library for albums with height channels and for films.
+plays 7.1.4 music files and albums, and has a library for albums and films.
 
 **Status:** early prototype, developed and tested on one Apple Silicon Mac running macOS 26 with a
 12-channel 7.1.4 output device.
@@ -88,7 +88,8 @@ the Atmos. With `mediainfo` installed (`brew install media-info`), a button adds
   supported.
 - **One file per track:** open the folder. WavPack, FLAC or WAV tracks play as one album, in the order
   of their disc and track tags (or of the file names, if tags are missing or repeated). All tracks need
-  the same sample rate and channel layout, and subfolders aren't searched. If there are several file
+  the same sample rate and channel layout, and subfolders aren't searched; choosing a folder that holds
+  only folders in **Open** shows what is in it. If there are several file
   types, the one with the most files is played.
 
 Playback is gapless in both cases. The window shows the cover, the current track and a track list;
@@ -108,10 +109,11 @@ Add folders with **Folders ▸ Add Folder…** or drop them on the library windo
 searched too. The library looks for new and changed files whenever it is opened, and opens at launch
 until you close it. What is on a share
 that isn't mounted stays listed, grayed out. Nothing is written to your folders: the index and small
-copies of the pictures are in `~/Library/Application Support/PlayAtmos`.
+copies of the pictures are in `~/Library/Application Support/PlayAtmos`. What could not be added is listed
+under **problems** at the top of the window. To remove a folder, open its submenu in **Folders**.
 
-- **Music** lists albums with height channels (7.1.4 or 5.1.4, WavPack or WAV); others aren't listed
-  yet. The discs of a set, in folders such as `disc1` and `disc2` side by side, appear as one album.
+- **Music** lists WavPack, FLAC and WAV albums, from stereo to 7.1.4; search for `7.1.4` to see only those.
+  The first look through a large folder on a share takes a few minutes. The discs of a set, in folders such as `disc1` and `disc2` side by side, appear as one album.
   Click a cover to see its tracks, double-click it to play the album, or ⌥-double-click to queue it.
 - **Movies** lists films with their year and length, and how far each was watched. Double-click one to
   play it.

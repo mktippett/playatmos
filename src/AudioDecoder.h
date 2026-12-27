@@ -37,6 +37,8 @@ void freePCM(int32_t *_Nullable *_Nullable pcm, int nch);
 /// channels plays: 7.1.4 as labeled; 12 channels without labels are taken to be in film order (sides before
 /// backs, as Dolby's tools and 2L write them); the surrounds of 5.1.4 play at the sides, the backs are silent.
 BOOL heightLayout(const AVCodecParameters *p, AVChannelLayout *lay);
+/// "Stereo", "5.1", "7.1.4"
+NSString *layoutBrief(const AVChannelLayout *l);
 
 /// Decodes one stream to 32-bit planar samples in the layout sent to AVPlayer.
 @interface AudioDecoder : NSObject

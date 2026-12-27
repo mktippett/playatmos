@@ -16,6 +16,15 @@ static const int kThumbPixels = 400, kStillPixels = 640;
 static const double kAskAgain = 30 * 86400;   // seconds until a film without a poster is looked up again
 static const double kSaveEvery = 15;     // seconds, while a scan finds new things: a long one may be interrupted
 
+@implementation LibraryProblem
++ (instancetype)at:(nullable NSString *)path name:(nullable NSString *)name reason:(NSString *)reason {
+    LibraryProblem *p = [LibraryProblem new];
+    p->_path = path; p->_name = name; p->_reason = reason;
+    return p;
+}
+- (NSString *)text { return _name ? [NSString stringWithFormat:@"%@: %@", _name, _reason] : _reason; }
+@end
+
 @interface LibraryAlbum ()
 @property (readonly) NSString *path;        // the first of paths
 @property (readonly) NSString *signature;   // of the files it was read from; changes when they do
@@ -238,15 +247,15 @@ static NSArray<LibraryAlbum *> *joinDiscs(NSArray<LibraryAlbum *> *all) {
     atomic_bool stop;                        // set from outside: the result is no longer wanted
     NSMutableDictionary<NSString *, LibraryAlbum *> *result;   // by path
     NSMutableArray<NSString *> *offline;     // roots
-    NSMutableArray<NSString *> *problems;
+    NSMutableArray<LibraryProblem *> *problems;
 }
 - (void)run;
 @end
 
 @implementation LibraryScan {
     NSMutableDictionary<NSString *, NSMutableArray<LibraryAlbum *> *> *_knownIn;   // by folder
-    NSMutableArray<dispatch_block_t> *_jobs; // films to read, after the folders have been listed
-    NSDate *_newest;                         // audio file in the folder being read
+    NSMutableArray<dispatch_block_t> *_jobs; // albums or films to read
+    int _why;                                // errno of the last folder that couldn't be listed
 }
 
 - (void)run {
@@ -259,13 +268,19 @@ static NSArray<LibraryAlbum *> *joinDiscs(NSArray<LibraryAlbum *> *all) {
     _jobs = [NSMutableArray array];
     for (NSString *r in roots) if (![self walk:r isRoot:YES]) { [offline addObject:r]; [self keepBelow:r]; }
     [self runJobs];
+    [problems sortUsingComparator:^NSComparisonResult(LibraryProblem *a, LibraryProblem *b) { return [a.text localizedStandardCompare:b.text]; }];
+    for (NSString *r in roots) {   // else nothing would say why adding it changed nothing
+        BOOL any = [offline containsObject:r];
+        for (LibraryAlbum *a in result.allValues) if (any || (any = isWithin(a.folder, r))) break;
+        if (!any && !atomic_load(&stop)) [problems addObject:[LibraryProblem at:r name:r reason:kind == LibraryMovies ? @"no films found" : @"no albums found"]];
+    }
     if (posters && !atomic_load(&stop)) {
         for (LibraryAlbum *a in result.allValues) if ([self wantsPoster:a]) {
             dispatch_block_t job = ^{ [self findPoster:a]; };
             [_jobs addObject:job];
         }
         [self runJobs];
-        if (posters.trouble) [problems addObject:posters.trouble];
+        if (posters.trouble) [problems addObject:[LibraryProblem at:nil name:nil reason:posters.trouble]];
     }
 }
 // Several at once, as most of the time is waiting for the share or the network.
@@ -311,12 +326,12 @@ static NSArray<LibraryAlbum *> *joinDiscs(NSArray<LibraryAlbum *> *all) {
     for (LibraryAlbum *a in known) if (isWithin(a.folder, folder) && !result[a.path]) result[a.path] = a;
 }
 
-// NO if the folder can't be listed. Files are only looked at (stat) in folders with .wv or .wav files:
+// NO if the folder can't be listed. Files are only looked at (stat) in folders with music:
 // one request per file adds up on a share. Symbolic links aren't followed, they may lead in circles.
 - (BOOL)walk:(NSString *)folder isRoot:(BOOL)isRoot {
     if (atomic_load(&stop)) return YES;
     DIR *d = opendir(folder.fileSystemRepresentation);
-    if (!d) return NO;
+    if (!d) { _why = errno; return NO; }
     NSMutableArray<NSString *> *subs = [NSMutableArray array], *files = [NSMutableArray array];
     BOOL media = NO;
     struct dirent *e;
@@ -330,11 +345,11 @@ static NSArray<LibraryAlbum *> *joinDiscs(NSArray<LibraryAlbum *> *all) {
             if (fstatat(dirfd(d), e->d_name, &s, AT_SYMLINK_NOFOLLOW) == 0) type = S_ISDIR(s.st_mode) ? DT_DIR : S_ISREG(s.st_mode) ? DT_REG : DT_LNK;
         }
         if (type == DT_DIR) [subs addObject:n];
-        else if (type == DT_REG) { [files addObject:n]; if (kind == LibraryMovies ? isFilmFile(n) : [@[@"wv", @"wav"] containsObject:n.pathExtension.lowercaseString]) media = YES; }
+        else if (type == DT_REG) { [files addObject:n]; if (kind == LibraryMovies ? isFilmFile(n) : isMusicFile(n)) media = YES; }
     }
-    BOOL failed = errno != 0;
+    _why = errno;
     closedir(d);
-    if (failed) return NO;
+    if (_why) return NO;
     // An empty mount point looks like an empty folder; don't forget everything because of it.
     if (isRoot && !subs.count && !files.count) return NO;
     if (media && kind == LibraryMovies) [self readFilmsIn:folder files:files];
@@ -342,11 +357,15 @@ static NSArray<LibraryAlbum *> *joinDiscs(NSArray<LibraryAlbum *> *all) {
     for (NSString *n in subs) {
         @autoreleasepool {
             NSString *p = [folder stringByAppendingPathComponent:n];
-            if (![self walk:p isRoot:NO]) [self keepBelow:p];
+            if ([self walk:p isRoot:NO]) continue;
+            [problems addObject:[LibraryProblem at:p name:n reason:[NSString stringWithFormat:@"the folder can't be read (%s)", strerror(_why)]]];
+            [self keepBelow:p];
         }
     }
     return YES;
 }
+
+static BOOL isMusicFile(NSString *name) { return [@[@"wv", @"flac", @"wav"] containsObject:name.pathExtension.lowercaseString]; }
 
 static NSString *fileSignature(NSString *path, struct stat *s) {
     memset(s, 0, sizeof *s);
@@ -406,7 +425,7 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
     @synchronized (self) {
         if (a) result[path] = a;
         else {
-            [problems addObject:[path.lastPathComponent stringByAppendingString:@": could not be read, or has no video"]];
+            [problems addObject:[LibraryProblem at:path name:path.lastPathComponent reason:@"could not be read, or has no video"]];
             if (old) result[path] = old;
         }
     }
@@ -415,25 +434,25 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
 
 - (void)readAlbumsIn:(NSString *)folder files:(NSArray<NSString *> *)files {
     NSMutableString *sig = [NSMutableString string], *text = [NSMutableString string];
-    _newest = NSDate.distantPast;
+    NSDate *newest = NSDate.distantPast;     // audio file
     NSMutableSet<NSString *> *cues = [NSMutableSet set];
-    NSMutableArray<NSString *> *wvs = [NSMutableArray array], *wavs = [NSMutableArray array];
-    NSSet *matter = [NSSet setWithArray:@[@"wv", @"wav", @"cue", @"jpg", @"jpeg", @"png"]];
+    NSMutableArray<NSString *> *wvs = [NSMutableArray array], *flacs = [NSMutableArray array], *wavs = [NSMutableArray array];
+    NSSet *matter = [NSSet setWithArray:@[@"wv", @"flac", @"wav", @"cue", @"jpg", @"jpeg", @"png"]];
     for (NSString *n in [files sortedArrayUsingSelector:@selector(compare:)]) {
         NSString *ext = n.pathExtension.lowercaseString;
         struct stat s;
         if ([n isEqualToString:@"album.txt"]) [text appendString:fileSignature([folder stringByAppendingPathComponent:n], &s)];
         if (![matter containsObject:ext]) continue;
         [sig appendString:fileSignature([folder stringByAppendingPathComponent:n], &s)];
-        if ([@[@"wv", @"wav"] containsObject:ext]) {
-            [[ext isEqualToString:@"wv"] ? wvs : wavs addObject:n];
-            _newest = [_newest laterDate:[NSDate dateWithTimeIntervalSince1970:s.st_mtimespec.tv_sec]];
+        if (isMusicFile(n)) {
+            [[ext isEqualToString:@"wv"] ? wvs : [ext isEqualToString:@"flac"] ? flacs : wavs addObject:n];
+            newest = [newest laterDate:[NSDate dateWithTimeIntervalSince1970:s.st_mtimespec.tv_sec]];
         }
         if ([ext isEqualToString:@"cue"]) [cues addObject:n.stringByDeletingPathExtension];
     }
     // Files with a cue sheet are albums of their own; otherwise the files are the tracks of one.
-    // WAVs next to WavPack files are taken to be the same music.
-    if (!wvs.count) wvs = wavs;
+    // Different types side by side are taken to be the same music (as in albumInFolder:).
+    if (!wvs.count) wvs = wavs.count > flacs.count ? wavs : flacs;
     BOOL own = wvs.count == 1;
     for (NSString *n in wvs) if ([cues containsObject:n.stringByDeletingPathExtension]) own = YES;
     if (!own) [sig appendString:text];   // composers; not read for single files
@@ -447,27 +466,31 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
         for (LibraryAlbum *a in _knownIn[folder]) if ([a.path isEqualToString:p]) old = a;
         BOOL thumbThere = !old.thumb || access(old.thumb.fileSystemRepresentation, R_OK) == 0;
         if ([old.signature isEqualToString:signature] && thumbThere && old.starts.count == old.tracks.count && old.readComposers) { result[p] = old; continue; }
-        @autoreleasepool {
+        dispatch_block_t job = ^{
             NSString *problem = nil;
-            LibraryAlbum *a = own ? [self readFile:p folder:folder signature:signature problem:&problem]
-                                  : [self readFolder:p first:[p stringByAppendingPathComponent:wvs[0]] signature:signature problem:&problem];
-            if (a) { result[p] = a; onFound(a); }
-            else if (problem) {
-                [problems addObject:[NSString stringWithFormat:@"%@: %@", p.lastPathComponent, problem]];
-                if (old) result[p] = old;   // perhaps a copy still under way
+            LibraryAlbum *a = own ? [self readFile:p folder:folder date:newest signature:signature problem:&problem]
+                                  : [self readFolder:p date:newest signature:signature problem:&problem];
+            if (atomic_load(&self->stop)) return;
+            @synchronized (self) {
+                if (a) self->result[p] = a;
+                else {
+                    [self->problems addObject:[LibraryProblem at:p name:p.lastPathComponent reason:problem]];
+                    if (old) self->result[p] = old;   // perhaps a copy still under way
+                }
             }
-        }
+            if (a) self->onFound(a);
+        };
+        [_jobs addObject:job];
     }
+    if (_jobs.count >= 16) [self runJobs];   // not only at the end: listing a large library takes a while
 }
 
 static NSString *formatOf(AlbumPart *p) {
-    return [NSString stringWithFormat:@"%@ · %.4g kHz", p->layout.nb_channels == 10 ? @"5.1.4" : @"7.1.4", p->rate / 1000.0];
+    return [NSString stringWithFormat:@"%@ · %.4g kHz", !p->heights ? layoutBrief(&p->layout) : p->layout.nb_channels == 10 ? @"5.1.4" : @"7.1.4", p->rate / 1000.0];
 }
 
-// Both return nil without a problem for files without height channels.
-- (nullable LibraryAlbum *)readFile:(NSString *)path folder:(NSString *)folder signature:(NSString *)signature problem:(NSString **)problem {
+- (nullable LibraryAlbum *)readFile:(NSString *)path folder:(NSString *)folder date:(NSDate *)newest signature:(NSString *)signature problem:(NSString **)problem {
     AlbumPart *p = probePart(path);
-    if (p && !p->heights) return nil;
     AVFormatContext *f = NULL;
     if (!p || avformat_open_input(&f, path.fileSystemRepresentation, NULL, NULL) < 0) { *problem = @"could not be read"; return nil; }
     LibraryAlbum *r = nil;
@@ -477,7 +500,7 @@ static NSString *formatOf(AlbumPart *p) {
         double secs = p->count / (double)p->rate;
         NSString *tag = c.composer ?: t.composer;
         NSArray<NSString *> *composers = trackComposers(c.tracks ?: @[], tag);
-        r = [self albumWith:path folder:folder title:c.title ?: t.album ?: t.title ?: path.lastPathComponent.stringByDeletingPathExtension
+        r = [self albumWith:path folder:folder date:newest title:c.title ?: t.album ?: t.title ?: path.lastPathComponent.stringByDeletingPathExtension
                      artist:c.performer ?: t.artist year:c.year ?: t.year
                      tracks:[c.tracks valueForKey:@"title"] ?: @[] starts:[c.tracks valueForKey:@"start"] ?: @[] composers:composers composer:composers.count ? nil : composerNames(tag) duration:secs format:formatOf(p) cover:t.coverArt signature:signature];
     }
@@ -485,14 +508,11 @@ static NSString *formatOf(AlbumPart *p) {
     return r;
 }
 
-- (nullable LibraryAlbum *)readFolder:(NSString *)folder first:(NSString *)first signature:(NSString *)signature problem:(NSString **)problem {
-    AlbumPart *one = probePart(first);
-    if (one && !one->heights) return nil;   // don't read the rest
+- (nullable LibraryAlbum *)readFolder:(NSString *)folder date:(NSDate *)newest signature:(NSString *)signature problem:(NSString **)problem {
     NSString *single = nil, *message = nil;
     Album *al = [Album albumInFolder:folder single:&single message:&message];   // the check that opening it makes, too
     if (!al) { *problem = message ?: @"could not be read"; return nil; }
     AlbumPart *p = al.parts[0];
-    if (!p->heights) return nil;
     NSMutableArray *titles = [NSMutableArray array], *starts = [NSMutableArray array], *composers = [NSMutableArray array];
     BOOL composed = NO;
     NSMutableSet *artists = [NSMutableSet set], *years = [NSMutableSet set];
@@ -510,16 +530,16 @@ static NSString *formatOf(AlbumPart *p) {
         cover = [[FileTags alloc] initWithFormat:f path:p->path].coverArt;
         avformat_close_input(&f);
     }
-    return [self albumWith:folder folder:folder title:p->album ?: folder.lastPathComponent
+    return [self albumWith:folder folder:folder date:newest title:p->album ?: folder.lastPathComponent
                     artist:artists.count > 1 ? @"Various Artists" : artists.anyObject
                       year:years.count == 1 ? years.anyObject : nil
                     tracks:titles starts:starts composers:composed ? composers : @[] composer:nil duration:al.samples / (double)al.rate format:formatOf(p) cover:cover signature:signature];
 }
 
-- (nullable LibraryAlbum *)albumWith:(NSString *)path folder:(NSString *)folder title:(NSString *)title artist:(nullable NSString *)artist
+- (nullable LibraryAlbum *)albumWith:(NSString *)path folder:(NSString *)folder date:(NSDate *)newest title:(NSString *)title artist:(nullable NSString *)artist
                                 year:(nullable NSString *)year tracks:(NSArray *)tracks starts:(NSArray<NSNumber *> *)starts
                            composers:(NSArray<NSString *> *)composers composer:(nullable NSString *)composer duration:(double)secs format:(NSString *)format cover:(nullable NSData *)cover signature:(NSString *)signature {
-    NSMutableDictionary *d = [@{ @"path": path, @"folder": folder, @"title": title, @"tracks": tracks, @"starts": starts, @"composers": composers, @"duration": @(secs), @"date": _newest, @"format": format, @"signature": signature } mutableCopy];
+    NSMutableDictionary *d = [@{ @"path": path, @"folder": folder, @"title": title, @"tracks": tracks, @"starts": starts, @"composers": composers, @"duration": @(secs), @"date": newest, @"format": format, @"signature": signature } mutableCopy];
     NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     d[@"title"] = [title stringByTrimmingCharactersInSet:space];
     d[@"artist"] = [artist stringByTrimmingCharactersInSet:space];
@@ -567,6 +587,7 @@ static NSString *formatOf(AlbumPart *p) {
     NSSet<NSString *> *_offline;     // roots
     LibraryScan *_scan;              // the one under way
     CFAbsoluteTime _saved;           // when the index was last written
+    NSMutableDictionary<NSString *, LibraryAlbum *> *_found;   // by path; not shown yet
     BOOL _again;                     // asked to scan while scanning
 }
 
@@ -657,16 +678,28 @@ static NSString *formatOf(AlbumPart *p) {
 - (BOOL)findsPosters { return _kind == LibraryMovies && _tokenFile && access(_tokenFile.fileSystemRepresentation, R_OK) == 0; }
 - (BOOL)scanning { return _scan != nil; }
 
-// Shown at once: the first scan of a share takes a while.
+// Shown while the scan goes on, since the first one of a share takes a while; but some at a time,
+// since each time everything is sorted and drawn again.
 - (void)found:(LibraryAlbum *)a {
-    if (![self rootOf:a]) return;   // its folder was removed meanwhile
-    NSMutableArray *all = [NSMutableArray arrayWithObject:a];
-    for (LibraryAlbum *o in _entries) if (![o.path isEqualToString:a.path]) [all addObject:o];
+    if (!_found) {
+        _found = [NSMutableDictionary dictionary];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self showFound]; });
+    }
+    _found[a.path] = a;
+}
+- (void)showFound {
+    NSMutableDictionary<NSString *, LibraryAlbum *> *new = _found;
+    _found = nil;
+    if (!_scan || !new.count) return;   // finished: has shown everything
+    NSMutableArray *all = [[self inRoots:new.allValues] mutableCopy];   // its folder may have been removed meanwhile
+    for (LibraryAlbum *o in _entries) if (!new[o.path]) [all addObject:o];
     [self setEntries:all];
     if (CFAbsoluteTimeGetCurrent() - _saved > kSaveEvery) [self save];
     [self changed];
 }
 - (void)finished:(LibraryScan *)s {
+    if (atomic_load(&s->stop) && _found) [self showFound];
+    [_found removeAllObjects];
     _scan = nil;
     if (!atomic_load(&s->stop)) {   // a stopped scan hasn't seen everything
         [self setEntries:[self inRoots:s->result.allValues]];

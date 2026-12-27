@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ANCHOR = '    if (_pendingOpen) { [self playURLs'
-HOOK_IMPORT = '#import "AlbumPage.h"\n'
+HOOK_IMPORT = '#import "AlbumPage.h"\n#import <objc/runtime.h>\n'
 HOOK = r'''
     for (NSDictionary *c in [NSJSONSerialization JSONObjectWithData:[@(getenv("QUEUETEST") ?: "[]") dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([c[@"at"] doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -29,6 +29,17 @@ HOOK = r'''
             for (id a in c[@"args"]) if ([a isKindOfClass:NSString.class] && [a length]) [u addObject:[NSURL fileURLWithPath:a]];
             if ([k isEqual:@"play"]) [self playURLs:u];
             if ([k isEqual:@"add"]) [self queueURLs:u];
+            // The open panel: from a timer, since the main queue would stand still behind a panel opened from here.
+            if ([k isEqual:@"ask"]) [self performSelector:[c[@"args"][0] isEqual:@"add"] ? @selector(addToQueue:) : @selector(openDocument:) withObject:nil afterDelay:0];
+            if ([k isEqual:@"choose"]) {   // code may not press its button, nor select in it: end it, with this as the choice
+                static NSArray *chosen; chosen = u;
+                method_setImplementation(class_getInstanceMethod(NSOpenPanel.class, @selector(URLs)), imp_implementationWithBlock(^(id p) { return chosen; }));
+                [NSApp stopModalWithCode:u.count ? NSModalResponseOK : NSModalResponseCancel]; }
+            if ([k isEqual:@"problems"]) [(NSButton *)[_library valueForKey:@"_problems"] performClick:nil];
+            if ([k isEqual:@"snaplist"]) { NSView *v = ((NSPopover *)[_library valueForKey:@"_problemList"]).contentViewController.view; NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+                [v cacheDisplayInRect:v.bounds toBitmapImageRep:r];
+                NSImage *im = [NSImage imageWithSize:v.bounds.size flipped:NO drawingHandler:^BOOL(NSRect b) { [[NSColor colorWithWhite:0.15 alpha:1] setFill]; NSRectFill(b); return [r drawInRect:b fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:NO hints:nil]; }];
+                [im.TIFFRepresentation writeToFile:c[@"args"][0] atomically:YES]; }   // on dark gray: it has no background of its own
             if ([k isEqual:@"next"]) [self nextTrack:nil];
             if ([k isEqual:@"prev"]) [self previousTrack:nil];
             if ([k isEqual:@"clear"]) [self clearUpcoming:nil];
@@ -88,7 +99,10 @@ HOOK = r'''
             [hg layoutSubtreeIfNeeded];
             for (NSUInteger i = 0; i < (NSUInteger)[hg numberOfItemsInSection:0]; i++) [hits addObject:[[hg itemAtIndex:i] valueForKey:@"match"] ?: @"-"];
             NSResponder *fr = _library.window.firstResponder;
-            NSDictionary *s = @{ @"hits": hits, @"focus": !_library ? @"" : fr == hg ? @"grid" : [fr isKindOfClass:NSText.class] ? @"search" : fr == ((AlbumPage *)[_library valueForKey:@"_page"]).keyView ? @"page" : @"?",
+            NSOpenPanel *asked = [NSApp.modalWindow isKindOfClass:NSOpenPanel.class] ? (NSOpenPanel *)NSApp.modalWindow : nil;
+            NSButton *pb = [_library valueForKey:@"_problems"];
+            NSPopover *pl = [_library valueForKey:@"_problemList"];
+            NSDictionary *s = @{ @"problems": !pb || pb.hidden ? @"" : pb.title, @"listed": pl.shown ? @([(NSTableView *)((NSScrollView *)pl.contentViewController.view).documentView numberOfRows]) : @0, @"panel": asked ? asked.directoryURL.lastPathComponent ?: @"?" : @"", @"asks": asked.message ?: @"", @"problem": [self openItem].problem ?: @"", @"hits": hits, @"focus": !_library ? @"" : fr == hg ? @"grid" : [fr isKindOfClass:NSText.class] ? @"search" : fr == ((AlbumPage *)[_library valueForKey:@"_page"]).keyView ? @"page" : @"?",
                 @"caret": @([fr isKindOfClass:NSTextView.class] ? (NSInteger)((NSTextView *)fr).selectedRange.location : -1), @"n": c[@"n"], @"items": names, @"bad": bad, @"cur": @(_cur), @"track": _trackIndex == NSNotFound ? @(-1) : @(_trackIndex),
                 @"pos": @([self position]), @"playing": @(_player.rate != 0), @"opening": @(_opening), @"restored": @(_restored), @"rows": rows,
                 @"list": @(!_list.hidden), @"button": @(!_listButton.hidden), @"left": _listButton.title, @"height": @(_win.contentView.frame.size.height),
@@ -121,7 +135,7 @@ def build(tmp, main, tsan):
     with open(patched, 'w') as f:
         f.write(HOOK_IMPORT + src.replace(ANCHOR, HOOK + ANCHOR))
     files = re.search(r'^SRC=\((.*)\)', open(f'{ROOT}/build.sh').read(), re.M)[1].split()
-    files += ['src/LibraryWindow.m', 'src/PlayerBar.m', 'src/AlbumPage.m']
+    files += ['src/LibraryWindow.m', 'src/PlayerBar.m', 'src/AlbumPage.m', 'src/ProblemList.m']
     brew = sh('brew', '--prefix')
     cmd = ['clang', '-fobjc-arc', '-Wno-deprecated-declarations', '-Wno-four-char-constants', f'-I{ROOT}/src', f'-I{brew}/include', patched,
            *(f'{ROOT}/{f}' for f in files), f'-L{brew}/lib', '-lavformat', '-lavcodec', '-lavutil', '-lswresample', '-lswscale', f'-Wl,-rpath,{brew}/lib']
@@ -148,7 +162,7 @@ def media(tmp):
         make(f'Songs (2024)/{n}.flac', 5, [f'title=Song {n}', 'album=Songs', f'track={n}', 'date=2024', 'originaldate=1985-06-03'])
     make714 = lambda rel, tags: sh('ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'anoisesrc=r=48000:d=8:a=0.01,pan=7.1.4|' +
         '|'.join(f'c{i}=c0' for i in range(12)), *(x for t in tags for x in ('-metadata', t)), '-c:a', 'wavpack', f'{tmp}/{rel}')
-    for d in ('Zoë - One (1990)', 'Abe - Two (1980)', 'Two channels'):
+    for d in ('Zoë - One (1990)', 'Abe - Two (1980)'):
         os.makedirs(f'{tmp}/lib/{d}')
     make714('lib/Zoë - One (1990)/One.wv', ['artist=Zoë', 'album=One'])
     with open(f'{tmp}/lib/Zoë - One (1990)/One.cue', 'w') as f:
@@ -156,7 +170,6 @@ def media(tmp):
                 '  TRACK 02 AUDIO\n    TITLE "Hiver"\n    INDEX 01 00:04:00\n')
     for n in (1, 2):
         make714(f'lib/Abe - Two (1980)/{n}.wv', [f'title=Part {n}', 'album=Two', 'artist=Abe', f'track={n}'])
-    make('lib/Two channels/x.wv', 2)
     for d in (1, 2):
         os.makedirs(f'{tmp}/set/Box/disc{d}')
         for n in (1, 2):
@@ -177,6 +190,12 @@ def media(tmp):
                 '  TRACK 02 AUDIO\n    TITLE "B"\n    INDEX 01 00:04:00\n')
     make('comp/One/1.flac', 5, ['title=X', 'composer=Ada Bell (1801-1870)', 'album=One', 'artist=P', 'track=1'])
     make('comp/One/2.flac', 5, ['title=Y', 'composer=Ada Bell (1801-1870)', 'album=One', 'artist=P', 'track=2'])
+    make('probs/Fine/1.flac', 1, ['album=Fine'])
+    make('probs/Odd (1999)/1.flac', 1)
+    sh('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=300:r=96000:d=1', f'{tmp}/probs/Odd (1999)/2.flac')
+    os.makedirs(f'{tmp}/probs/Broken')
+    with open(f'{tmp}/probs/Broken/x.wv', 'w') as f:
+        f.write('not music')
     make('a2.flac', 4)
     make('a10.flac', 4)
     make('gone.flac', 8)
@@ -212,6 +231,17 @@ def cases(t):
             (11, 'next', [], {'cur': 1, 'opening': True}),
             (13, 'state', [], {'cur': 1, 'playing': True, 'rows': 'iiQii'}),
             (13.2, 'clear', [], {'items': ['Quartets (1974)', 'a2.flac'], 'rows': 'ii'})]],
+        'folder of folders': [[
+            (.5, 'ask', ['open'], {}), (2, 'choose', [f'{t}/set/Box'], {}),
+            (3.5, 'state', [], {'panel': 'Box', 'asks': lambda m: '“Box” has no tracks' in m, 'items': []}),   # goes on in there
+            (3.7, 'choose', [f'{t}/set/Box/disc2'], {}), (6, 'state', [], {'panel': '', 'items': ['disc2'], 'playing': True}),
+            (6.2, 'ask', ['add'], {}), (7.5, 'choose', [f'{t}/set'], {}), (9, 'state', [], {'panel': 'set', 'items': ['disc2']}),
+            (9.2, 'choose', [], {}), (10, 'state', [], {'panel': '', 'items': ['disc2']}),   # canceled
+            (10.2, 'play', [f'{t}/set/Box'], {}), (11.5, 'state', [], {'bad': ['Box'], 'alert': True, 'problem': lambda m: 'Open one of the folders' in m})]],   # dropped
+        'library problems': [[
+            (.5, 'library', [f'{t}/probs'], {}), (3, 'state', [], {'albums': ['Fine'], 'problems': '2 problems', 'listed': 0}),
+            (3.2, 'problems', [], {}), (4, 'state', [], {'listed': 2}), (4.2, 'problems', [], {}), (5.2, 'state', [], {'listed': 0}),
+            (5.4, 'section', [1], {'problems': ''})]],
         'library': [[
             (.5, 'library', [f'{t}/lib'], {'library': True}),
             (4, 'state', [], {'albums': ['Two', 'One'], 'total': '2 albums · 4 tracks · 0 min', 'window': True, 'playing': False}),
@@ -335,7 +365,7 @@ def cases(t):
             (8.5, 'state', [], {'title': 'Little.Film.2001.1080p.mkv', 'bar': lambda b: b.startswith('Little Film | 2001 | Mono · AC-3 · ') and 'kb/s' in b}),
             (8.6, 'play', [f'{t}/set/Box/disc1'], {'title': 'Box · disc1'}), (11, 'state', [], {'title': 'Box · disc1', 'names': lambda n: 'Box · disc1' in n})]],
         'composers': [[
-            (.5, 'library', [f'{t}/comp'], {}), (3, 'state', [], {'albums': ['List', 'Mixed']}),
+            (.5, 'library', [f'{t}/comp'], {}), (3, 'state', [], {'albums': ['List', 'Mixed', 'One']}),
             (3.1, 'page', [0], {'page': lambda p: 'Ada Bell' not in p and p.endswith('| A 0:04, B 0:04')}), (3.2, 'page', [-1], {}),
             (3.3, 'page', [1], {'page': lambda p: p.endswith('| Trio (Ada Bell) 0:16, I. Allegro 0:08, II. Largo 0:08, Song (Cy Fox) 0:08, Air (Cy Fox) 0:08')}),
             (3.5, 'open', [1, False], {}),
@@ -365,7 +395,8 @@ def shots(t, folder):
              (9, 'play', [f'{t}/Quartets (1974)'], {}), (9.2, 'add', [f'{t}/a2.flac'], {}), snap(12, 'player', 'player'),
              (12.2, 'section', [1], {}), (12.3, 'library', [f'{t}/films'], {}), (14.5, 'open', [0, False], {}), snap(17.5, 'movies'), snap(17.7, 'film', 'player'),
              (18, 'section', [0], {}), (18.2, 'library', [f'{t}/comp'], {}), (20.5, 'search', ['mixed'], {}), (20.7, 'open', [0, False], {}), (20.8, 'page', [0], {}), snap(23.5, 'composers-page'), snap(23.7, 'composers-player', 'player'),
-             (24, 'page', [-1], {}), (24.2, 'search', ['one'], {}), (24.4, 'page', [0], {}), snap(25, 'composers-line')]]
+             (23.8, 'library', [f'{t}/probs'], {}), (24, 'page', [-1], {}), (24.2, 'search', ['one'], {}), (24.4, 'page', [0], {}), snap(25, 'composers-line'),
+             (25.2, 'search', [''], {}), (25.4, 'problems', [], {}), (26.4, 'snaplist', [f'{folder}/problems.tiff'], {}), snap(26.6, 'problems-window')]]
 
 
 def run_case(tmp, name, launches, exe, suite, verbose):

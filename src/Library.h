@@ -1,5 +1,5 @@
-// The library: folders the user added, and an index of what is in them: albums with height channels
-// (7.1.4, 5.1.4; WavPack or WAV), or films.  Each kind has a library of its own.  Knows nothing about playing: an album is only paths that main.m opens like any others.
+// The library: folders the user added, and an index of what is in them: albums
+// (WavPack, FLAC or WAV), or films.  Each kind has a library of its own.  Knows nothing about playing: an album is only paths that main.m opens like any others.
 
 #import <Foundation/Foundation.h>
 
@@ -7,6 +7,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Accents can be stored in two ways: a path from a URL and one from a folder listing may differ in that.
 BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
+
+/// What the last scan could not take in.
+@interface LibraryProblem : NSObject
+@property (readonly, nullable) NSString *name, *path;   // nil if it is about no file or folder
+@property (readonly) NSString *reason;
+@property (readonly) NSString *text;             // both, on one line
+@end
 
 /// An album or a film.
 @interface LibraryAlbum : NSObject
@@ -47,7 +54,7 @@ typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
 @property (readonly) NSArray<LibraryAlbum *> *albums;       // by artist, year, title
 @property (readonly) BOOL scanning;
 /// Albums found but not listed because they couldn't be read, with the reason.
-@property (readonly) NSArray<NSString *> *problems;
+@property (readonly) NSArray<LibraryProblem *> *problems;
 /// Called on the main thread after any change of the above.
 @property (copy, nullable) void (^onChange)(void);
 

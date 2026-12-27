@@ -41,7 +41,7 @@ int main(int argc, char **argv) { @autoreleasepool {
             for (LibraryAlbum *x in a.discs) printf("composers %s | %s | %s\n", x.paths[0].UTF8String, [x.composers componentsJoinedByString:@"/"].UTF8String, x.composer.UTF8String ?: "-");
             for (LibraryAlbum *x in a.discs) printf("starts %s | %s\n", x.paths[0].UTF8String, [[x.starts valueForKey:@"stringValue"] componentsJoinedByString:@" "].UTF8String);
         }
-        for (NSString *p in l.problems) printf("problem %s\n", p.UTF8String);
+        for (LibraryProblem *p in l.problems) printf("problem %s\n", p.text.UTF8String);
         return 0;
     }
     if ([mode isEqualToString:@"info"]) {

@@ -9,6 +9,7 @@
 #import <CoreAudio/CoreAudio.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import "Segmenter.h"
+#import "Album.h"
 #import "HLSServer.h"
 #import "Subtitles.h"
 #import "TrackList.h"
@@ -575,11 +576,20 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
 
 // --- Actions ---------------------------------------------------------------
 static NSArray<NSURL *> *askForFiles(NSString *prompt) {
-    NSOpenPanel *p = [NSOpenPanel openPanel];
-    p.allowsMultipleSelection = YES;
-    p.canChooseDirectories = YES;   // a folder of tracks plays as an album
-    p.prompt = prompt;
-    return [p runModal] == NSModalResponseOK ? p.URLs : @[];
+    for (NSURL *in = nil;;) {
+        NSOpenPanel *p = [NSOpenPanel openPanel];
+        p.allowsMultipleSelection = YES;
+        p.canChooseDirectories = YES;   // a folder of tracks plays as an album
+        p.prompt = prompt;
+        if (in) {
+            p.directoryURL = in;
+            p.message = [NSString stringWithFormat:@"“%@” has no tracks of its own. Choose a folder in it.", in.lastPathComponent];
+        }
+        if ([p runModal] != NSModalResponseOK) return @[];
+        NSArray<NSURL *> *urls = p.URLs;
+        if (urls.count != 1 || ![Album onlyFoldersIn:urls[0].path]) return urls;
+        in = urls[0];   // nothing to play in it, only folders: go on choosing in there
+    }
 }
 - (void)openDocument:(id)sender { [self playURLs:askForFiles(@"Open")]; }
 - (void)addToQueue:(id)sender { [self queueURLs:askForFiles(@"Add to Queue")]; }
