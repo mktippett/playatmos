@@ -7,11 +7,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface AlbumPage : NSView
 /// playing: the open item's path and track, to mark it.
-- (void)showAlbum:(LibraryAlbum *)a cover:(nullable NSImage *)cover playing:(nullable NSString *)path track:(NSUInteger)track;
+/// artists: the names in the album's artist that can be clicked.
+- (void)showAlbum:(LibraryAlbum *)a artists:(NSArray<LibraryFilter *> *)artists cover:(nullable NSImage *)cover playing:(nullable NSString *)path track:(NSUInteger)track;
 @property (readonly, nullable) LibraryAlbum *album;
 @property (copy, nullable) NSString *search;     // marks the tracks it finds; set before showAlbum:
 - (void)selectFirstFound;                       // so that Return plays it
 @property (copy, nullable) void (^onBack)(void), (^onFinder)(void);
+@property (copy, nullable) void (^onArtist)(LibraryFilter *);
 @property (copy, nullable) void (^onPlay)(BOOL add);
 @property (copy, nullable) void (^onTrack)(NSUInteger disc, NSUInteger track);
 @property (readonly) NSView *keyView;       // the list, for the keyboard

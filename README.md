@@ -115,6 +115,7 @@ under **problems** at the top of the window. To remove a folder, open its submen
 - **Music** lists WavPack, FLAC and WAV albums, from stereo to 7.1.4; search for `7.1.4` to see only those.
   The first look through a large folder on a share takes a few minutes. The discs of a set, in folders such as `disc1` and `disc2` side by side, appear as one album.
   Click a cover to see its tracks, double-click it to play the album, or ⌥-double-click to queue it.
+  Click an artist's name above the tracks to see only their albums; Esc shows all again.
 - **Movies** lists films with their year and length, and how far each was watched. Double-click one to
   play it.
 

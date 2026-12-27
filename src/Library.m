@@ -8,6 +8,7 @@
 #import "Album.h"
 #import "FileInfo.h"
 #import "Films.h"
+#import "Names.h"
 #import "Posters.h"
 #import "Tracks.h"
 
@@ -44,6 +45,19 @@ static NSString *plain(NSString *s) {
     for (NSString *w in [f componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet]) if (w.length) [r appendFormat:@" %@", w];
     return r;
 }
+NSString *searchForm(NSString *s) { return plain(s); }
+
+@interface LibraryFilter ()
+@property (readonly) NSSet<NSString *> *keys;   // see NameLink
+@end
+@implementation LibraryFilter
+- (instancetype)initWithKind:(LibraryFilterKind)kind name:(NSString *)name range:(NSRange)range keys:(NSSet<NSString *> *)keys {
+    if (!(self = [super init])) return nil;
+    _kind = kind; _name = name; _range = range; _keys = keys;
+    return self;
+}
+@end
+
 // "7.1.4" stays together, as " 7 1 4".
 static NSArray<NSString *> *searchWords(NSString *text) {
     NSMutableArray *r = [NSMutableArray array];
@@ -589,6 +603,7 @@ static NSString *formatOf(AlbumPart *p) {
     CFAbsoluteTime _saved;           // when the index was last written
     NSMutableDictionary<NSString *, LibraryAlbum *> *_found;   // by path; not shown yet
     BOOL _again;                     // asked to scan while scanning
+    NameIndex *_artists;             // of _albums, made when first needed
 }
 
 - (instancetype)initWithDirectory:(NSString *)dir kind:(LibraryKind)kind {
@@ -609,7 +624,7 @@ static NSString *formatOf(AlbumPart *p) {
     }
     return self;
 }
-- (void)setEntries:(NSArray<LibraryAlbum *> *)e { _entries = e; _albums = sorted(_kind == LibraryMovies ? e : joinDiscs(e), LibraryByArtist, NO); }
+- (void)setEntries:(NSArray<LibraryAlbum *> *)e { _entries = e; _artists = nil; _albums = sorted(_kind == LibraryMovies ? e : joinDiscs(e), LibraryByArtist, NO); }
 - (NSString *)indexPath { return [_dir stringByAppendingPathComponent:@"index.plist"]; }
 - (NSString *)thumbDir { return [_dir stringByAppendingPathComponent:@"covers"]; }
 
@@ -721,10 +736,27 @@ static NSString *formatOf(AlbumPart *p) {
         if ([n.pathExtension isEqualToString:@"jpg"] && ![used containsObject:n]) [fm removeItemAtPath:[[self thumbDir] stringByAppendingPathComponent:n] error:nil];
 }
 
-- (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text order:(LibraryOrder)order descending:(BOOL)descending {
+- (NameIndex *)artists {
+    if (_artists) return _artists;
+    NSMutableArray<NSString *> *tags = [NSMutableArray array];
+    for (LibraryAlbum *a in _albums) [tags addObject:a.artist ?: @""];
+    return _artists = [[NameIndex alloc] initWithTags:tags];
+}
+- (NSArray<LibraryFilter *> *)artistsOf:(LibraryAlbum *)a {
+    NSMutableArray *r = [NSMutableArray array];
+    for (NameLink *n in [[self artists] linksIn:a.artist]) [r addObject:[[LibraryFilter alloc] initWithKind:LibraryFilterArtist name:n.name range:n.range keys:n.keys]];
+    return r;
+}
+- (BOOL)filter:(nullable LibraryFilter *)f takes:(LibraryAlbum *)a {
+    if (!f) return YES;
+    switch (f.kind) {
+        case LibraryFilterArtist: return [[self artists] tag:a.artist hasAll:f.keys];
+    }
+}
+- (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text within:(LibraryFilter *)filter order:(LibraryOrder)order descending:(BOOL)descending {
     NSMutableArray *r = [NSMutableArray array];
     NSArray *words = searchWords(text);
-    for (LibraryAlbum *a in _albums) if ([a matches:words]) [r addObject:a];
+    for (LibraryAlbum *a in _albums) if ([self filter:filter takes:a] && [a matches:words]) [r addObject:a];
     return sorted(r, order, descending);
 }
 @end

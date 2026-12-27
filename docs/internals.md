@@ -149,6 +149,11 @@ inside an `.idx` is its own track.
   discs and booklets are passed over.
 - **Music in the library:** a scan reads only the files' headers, four albums at a time, and later only what changed: on a
   network share about 1,200 albums took 4 minutes the first time and half a second after that.
+- **Artist filter:** an artist tag often holds several names. `;` and ` / ` always separate them; `,` and ` & ` may
+  also be part of one, so all tags of the library decide: names that never occur without each other are one link
+  ("Tom Petty & The Heartbreakers"), which loses nothing, as each would show the same albums. "Brautigam, Ronald" and
+  "Ronald Brautigam" are the same name, because the words are compared in any order. Different forms of a name ("Seattle Symphony", "Seattle
+  Symphony Orchestra") are not matched, and "Various Artists" is no link.
 - **Films in the library:** title and year come from the file's name, or from the folder's if the
   file's has no year. The picture is a poster beside the film (named after it, or `poster`, `cover`,
   `folder`, `front`) or the embedded cover, otherwise one from TMDB if that is set up, otherwise a

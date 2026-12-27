@@ -36,7 +36,7 @@ def scan(idx, arg='', search='', order=0, kind='library', down=0):
     r = subprocess.run([exe, kind, idx, arg, search, str(order), str(down)], capture_output=True, text=True, timeout=60)
     if r.returncode:
         sys.exit(f'atmostest failed ({r.returncode}): {r.stderr[-500:]}')
-    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, composers={}, found=[], marked=[], raw=r.stdout)
+    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, composers={}, names={}, found=[], marked=[], raw=r.stdout)
     for line in r.stdout.splitlines():
         kind, _, rest = line.partition(' ')
         if kind == 'known':
@@ -49,6 +49,9 @@ def scan(idx, arg='', search='', order=0, kind='library', down=0):
         if kind == 'composers':
             p, names, album = rest.split(' | ')
             d['composers'][os.path.basename(p)] = (names, album)
+        if kind == 'names':
+            title, _, links = rest.partition(' | ')
+            d['names'][title] = links
         if kind in ('found', 'marked'):
             d[kind].append(rest)
         if kind == 'root':
@@ -255,6 +258,20 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     with open(f'{c}/text/album.txt', 'w') as f:
         f.write('COMPOSER=Ada Bell; Cy Fox\n')   # a list: doesn't say who wrote which
     check('composers: album.txt changed', scan(ci)['composers']['text'], ('Ada Bell///Wrong', '-'))
+
+    # Names in the artist that can be clicked, and how many albums each shows.
+    n, ni = f'{t}/names', f'{t}/idx_names'
+    tags = dict(A='Ada Bell;Norse Orchestra', B='Bell, Ada', C='Norse Orchestra, Zoë Ray', D='Ray, Zoe;Fox, Cy', E='Salt, Fog & Rain', F='Tom Low & The Pips', G='Tom Low',
+                H='Choir of the Hill, Oxbridge, Eve Orr', I='Choir of the Hill, Oxbridge;Gus Lee', J='Various Artists', K='Meta4;Eve Orr', L='Meta4, Dot Lee', M='Duo Alt/Neu',
+                N='Hill Band / Orr / Lee', O='Una Voss, soprano, Max Dorn, conductor', P='Pia Holm, conductor', Q='Norse Orchestra, The', R='!!!')
+    for title, artist in tags.items():
+        make(f'{n}/{title}/1.wv', artist=artist, album=title)
+    make(f'{n}/S/1.wv', album='S')
+    check('names', scan(ni, n)['names'], dict(
+        A='Ada Bell (2) + Norse Orchestra (3)', B='Bell, Ada (2)', C='Norse Orchestra (3) + Zoë Ray (2)', D='Ray, Zoe (2) + Fox, Cy (1)',
+        E='Salt, Fog & Rain (1)', F='Tom Low (2) + The Pips (1)', G='Tom Low (2)', H='Choir of the Hill, Oxbridge (2) + Eve Orr (2)',
+        I='Choir of the Hill, Oxbridge (2) + Gus Lee (1)', J='', K='Meta4 (2) + Eve Orr (2)', L='Meta4 (2) + Dot Lee (1)', M='Duo Alt/Neu (1)',
+        N='Hill Band / Orr / Lee (1)', O='Una Voss (1) + Max Dorn (1)', P='Pia Holm (1)', Q='Norse Orchestra, The (3)', R='!!! (1)', S=''))
 
     m, mi = f'{t}/films', f'{t}/idx3'
     film(f'{m}/Blue.Train.2049.2017.1080p.BluRay.x264-GRP.mkv')

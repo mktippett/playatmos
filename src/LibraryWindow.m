@@ -251,6 +251,10 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     BOOL _showsMatches;          // some album was found by a track: room for its title
     AlbumPage *_page;            // over the grid, hidden: none
     NSTimeInterval _pageOpened;  // by a click, which may be the first of two
+    LibraryFilter *_filter;      // only these albums, nil: all
+    NSButton *_filterButton;     // its name; a click shows all albums again
+    NSButton *_back;             // to the page where the filter was clicked
+    NSMutableArray<dispatch_block_t> *_backs;   // what the button does, the last one next
 }
 
 - (instancetype)initWithMusic:(Library *)music movies:(Library *)movies prefs:(NSUserDefaults *)prefs tokenFile:(NSString *)tokenFile {
@@ -287,6 +291,15 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _order.action = @selector(orderChanged:);
     ((NSPopUpButtonCell *)_order.cell).altersStateOfSelectedItem = NO;   // two check marks: what by, and which way
     _descending = [([prefs dictionaryForKey:kDescendingKey] ?: @{}) mutableCopy];
+    _backs = [NSMutableArray array];
+    _back = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"chevron.left" accessibilityDescription:@"Back to the album"] target:self action:@selector(goBack:)];
+    _back.toolTip = @"Back to the album (⌘[)";
+    _back.keyEquivalent = @"[";
+    _back.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    _filterButton = [NSButton buttonWithTitle:@"" image:[NSImage imageWithSystemSymbolName:@"xmark.circle.fill" accessibilityDescription:nil] target:self action:@selector(clearFilter:)];
+    _filterButton.imagePosition = NSImageTrailing;
+    _filterButton.lineBreakMode = NSLineBreakByTruncatingTail;
+    for (NSButton *b in @[_back, _filterButton]) { b.refusesFirstResponder = YES; b.hidden = YES; }
     _folders = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
     [_folders addItemWithTitle:@"Folders"];
     _folders.menu.delegate = self;
@@ -307,7 +320,16 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     counts.spacing = 10;
     [_total setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
 
-    for (NSView *v in @[_section, _order, _folders]) [v setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView *find = [NSStackView stackViewWithViews:@[_search, _back, _filterButton, _order]];   // leaves no gaps for what is hidden
+    find.spacing = 12;
+    [find setCustomSpacing:6 afterView:_back];
+    [find setHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    // In a narrow window the counts give way first, then the search field, then the filter's name.
+    NSLayoutConstraint *wide = [_search.widthAnchor constraintEqualToConstant:210];
+    wide.priority = 470;
+    [_filterButton setContentCompressionResistancePriority:480 forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    for (NSView *v in @[_section, _back, _filterButton, _order, _folders]) [v setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
 
     NSCollectionViewFlowLayout *fl = [NSCollectionViewFlowLayout new];
     fl.minimumInteritemSpacing = kGap;
@@ -343,6 +365,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _page = [AlbumPage new];
     _page.hidden = YES;
     _page.onBack = ^{ [ws closePage]; };
+    _page.onArtist = ^(LibraryFilter *f) { [ws showOnly:f]; };
     _page.onPlay = ^(BOOL add) { LibraryWindow *s = ws; if (s) [s openAlbum:s->_page.album add:add]; };
     _page.onFinder = ^{ LibraryWindow *s = ws; if (s) [s reveal:s->_page.album]; };
     _page.onTrack = ^(NSUInteger disc, NSUInteger track) { [ws playDisc:disc track:track]; };
@@ -350,21 +373,19 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _bar = [PlayerBar new];
     _bar.hidden = YES;
     _barHeight = [_bar.heightAnchor constraintEqualToConstant:0];
-    for (NSView *v in @[_bar, _scroll, _page, _section, _search, _order, counts, _folders, empty]) { v.translatesAutoresizingMaskIntoConstraints = NO; [root addSubview:v]; }
+    for (NSView *v in @[_bar, _scroll, _page, _section, find, counts, _folders, empty]) { v.translatesAutoresizingMaskIntoConstraints = NO; [root addSubview:v]; }
     [NSLayoutConstraint activateConstraints:@[
-        [_search.topAnchor constraintEqualToAnchor:root.topAnchor constant:10],
+        [find.topAnchor constraintEqualToAnchor:root.topAnchor constant:10],
         [_section.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:kMargin],
-        [_section.centerYAnchor constraintEqualToAnchor:_search.centerYAnchor],
-        [_search.leadingAnchor constraintEqualToAnchor:_section.trailingAnchor constant:16],
-        [_search.widthAnchor constraintEqualToConstant:210],
-        [_order.leadingAnchor constraintEqualToAnchor:_search.trailingAnchor constant:12],
-        [_order.centerYAnchor constraintEqualToAnchor:_search.centerYAnchor],
-        [counts.leadingAnchor constraintGreaterThanOrEqualToAnchor:_order.trailingAnchor constant:12],
+        [_section.centerYAnchor constraintEqualToAnchor:find.centerYAnchor],
+        [find.leadingAnchor constraintEqualToAnchor:_section.trailingAnchor constant:16],
+        wide, [_search.widthAnchor constraintGreaterThanOrEqualToConstant:110], [_filterButton.widthAnchor constraintLessThanOrEqualToConstant:260], [_filterButton.widthAnchor constraintGreaterThanOrEqualToConstant:60],
+        [counts.leadingAnchor constraintGreaterThanOrEqualToAnchor:find.trailingAnchor constant:12],
         [counts.trailingAnchor constraintEqualToAnchor:_folders.leadingAnchor constant:-12],
-        [counts.centerYAnchor constraintEqualToAnchor:_search.centerYAnchor],
+        [counts.centerYAnchor constraintEqualToAnchor:find.centerYAnchor],
         [_folders.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-kMargin],
-        [_folders.centerYAnchor constraintEqualToAnchor:_search.centerYAnchor],
-        [_scroll.topAnchor constraintEqualToAnchor:_search.bottomAnchor constant:12],
+        [_folders.centerYAnchor constraintEqualToAnchor:find.centerYAnchor],
+        [_scroll.topAnchor constraintEqualToAnchor:find.bottomAnchor constant:12],
         [_scroll.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
         [_scroll.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
         [_scroll.bottomAnchor constraintEqualToAnchor:_bar.topAnchor],
@@ -393,6 +414,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
         if (!s || e.window != s->_window) return e;
         NSResponder *r = s->_window.firstResponder;
         if (e.keyCode == 53 && r == s->_grid && s->_search.stringValue.length) { [s clearSearch]; return nil; }
+        if (e.keyCode == 53 && r == s->_grid && s->_filter) { [s clearFilter:nil]; return nil; }
         if (!arrow || (r != s->_grid && ![r isKindOfClass:NSText.class])) return e;   // NSText: the search field
         [r keyDown:e];
         return nil;
@@ -449,6 +471,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
 }
 - (void)sectionChanged:(id)s {
     [self closePage];
+    [self forgetFilter];
     _lib = _section.selectedSegment == 1 ? _movies : _music;
     [_prefs setInteger:_section.selectedSegment forKey:kSectionKey];
     _search.stringValue = @"";
@@ -462,7 +485,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
 }
 - (void)refresh {
     NSString *sel = [self albumAt:_grid.selectionIndexPaths.anyObject].paths[0];
-    _shown = [_lib albumsMatching:_search.stringValue order:_by descending:[self isDescending]];
+    _shown = [_lib albumsMatching:_search.stringValue within:_filter order:_by descending:[self isDescending]];
     BOOL matches = NO;
     for (LibraryAlbum *a in _shown) if ((matches = [a tracksMatching:_search.stringValue].count > 0)) break;
     if (matches != _showsMatches) { _showsMatches = matches; [_grid.collectionViewLayout invalidateLayout]; }
@@ -478,7 +501,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     if (_lib.scanning) [t insertObject:[self films] ? @"looking for films…" : @"looking for albums…" atIndex:0];
     _total.stringValue = [t componentsJoinedByString:@" · "];
     _total.toolTip = _total.stringValue;
-    _problems.hidden = _lib.scanning || !_lib.problems.count;
+    _problems.hidden = _lib.scanning || !_lib.problems.count || _filter;   // they are the whole library's, and the filter needs the room
     _problems.title = plural(_lib.problems.count, @"problem");
     if (_problems.hidden) [_problemList close];
 
@@ -500,6 +523,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     [_page selectFirstFound];
     _page.hidden = NO;
     _scroll.hidden = YES;
+    [self updateFilter];
     _pageOpened = NSProcessInfo.processInfo.systemUptime;
     [_window makeFirstResponder:_page.keyView];
 }
@@ -507,9 +531,54 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     if (_page.hidden) return;
     _page.hidden = YES;
     _scroll.hidden = NO;
+    [self updateFilter];
     if (![_window.firstResponder isKindOfClass:NSText.class]) [_window makeFirstResponder:_grid];   // not while typing
 }
-- (void)fillPage:(LibraryAlbum *)a { _page.search = _search.stringValue; [_page showAlbum:a cover:[self pictureOf:a] playing:_playingPath track:_playingTrack]; }
+- (void)fillPage:(LibraryAlbum *)a { _page.search = _search.stringValue; [_page showAlbum:a artists:[_lib artistsOf:a] cover:[self pictureOf:a] playing:_playingPath track:_playingTrack]; }
+
+// --- Only the albums of one artist ---
+- (void)updateFilter {
+    _filterButton.hidden = !_filter;
+    _filterButton.title = _filter.name ?: @"";
+    _filterButton.toolTip = _filter ? [NSString stringWithFormat:@"Only albums by %@. Click to see all again (Esc)", _filter.name] : nil;
+    _back.hidden = !_backs.count || !_page.hidden;   // the page has a button of its own
+}
+- (void)forgetFilter { _filter = nil; [_backs removeAllObjects]; [self updateFilter]; }
+- (void)showOnly:(LibraryFilter *)f {
+    NSString *path = _page.album.paths[0], *search = _search.stringValue;
+    LibraryFilter *before = _filter;
+    __weak LibraryWindow *ws = self;
+    [_backs addObject:^{ [ws restore:before search:search page:path]; }];
+    _filter = f;
+    _search.stringValue = @"";
+    [self showGrid];
+}
+- (void)restore:(nullable LibraryFilter *)f search:(NSString *)search page:(NSString *)path {
+    _filter = f;
+    _search.stringValue = search;
+    [self showGrid];
+    for (LibraryAlbum *a in _lib.albums) if ([a.paths[0] isEqualToString:path]) { [self showPageOf:a]; break; }
+    _pageOpened = 0;   // the second click of a double one on Back must not play the album
+}
+- (void)goBack:(id)s {
+    dispatch_block_t back = _backs.lastObject;
+    if (!back) return;
+    [_backs removeLastObject];
+    back();
+}
+- (void)clearFilter:(id)s {
+    [self forgetFilter];
+    [self showGrid];
+}
+- (void)showGrid {
+    BOOL typing = _page.hidden && [_window.firstResponder isKindOfClass:NSText.class];
+    [self closePage];
+    if (!typing) [_window makeFirstResponder:_grid];
+    [self updateFilter];
+    [self refresh];
+    [_grid scrollPoint:NSZeroPoint];
+}
+
 // After a scan the album may have changed, or be gone.
 - (void)updatePage {
     if (_page.hidden) return;
@@ -551,9 +620,10 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     if (!_grid.selectionIndexPaths.count) _grid.selectionIndexPaths = [NSSet setWithObject:[NSIndexPath indexPathForItem:0 inSection:0]];
     [_grid scrollToItemsAtIndexPaths:_grid.selectionIndexPaths scrollPosition:NSCollectionViewScrollPositionNearestHorizontalEdge];
 }
-// ↓ and Return go on to the albums, Esc empties the field, and leaves it if it is empty.
+// ↓ and Return go on to the albums. Esc empties the field, then shows all albums again, then leaves the field.
 - (BOOL)control:(NSControl *)c textView:(NSTextView *)v doCommandBySelector:(SEL)s {
     if (s == @selector(cancelOperation:) && _search.stringValue.length) { [self clearSearch]; return YES; }
+    if (s == @selector(cancelOperation:) && _filter && _page.hidden) { [self clearFilter:nil]; return YES; }
     if (s != @selector(moveDown:) && s != @selector(insertNewline:) && s != @selector(cancelOperation:)) return NO;
     if (s == @selector(cancelOperation:) || _shown.count) [self leaveSearch];
     return YES;

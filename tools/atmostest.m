@@ -33,11 +33,14 @@ int main(int argc, char **argv) { @autoreleasepool {
         [l scan];
         while (l.scanning) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
         for (NSString *r in l.roots) printf("root %s%s\n", r.UTF8String, [l isRootOffline:r] ? " offline" : "");
-        for (LibraryAlbum *a in [l albumsMatching:argc > 4 ? @(argv[4]) : @"" order:argc > 5 ? atoi(argv[5]) : 0 descending:argc > 6 && atoi(argv[6])]) {
+        for (LibraryAlbum *a in [l albumsMatching:argc > 4 ? @(argv[4]) : @"" within:nil order:argc > 5 ? atoi(argv[5]) : 0 descending:argc > 6 && atoi(argv[6])]) {
             printf("album %s | %s | %s | %lu | %.1f | %s | %s | %lu | %s%s\n", a.artist.UTF8String ?: "-", a.title.UTF8String, a.year.UTF8String ?: "-", (unsigned long)a.tracks.count,
                    a.duration, a.poster ? "poster" : a.thumb ? "cover" : "-", a.format.UTF8String ?: "-", (unsigned long)a.paths.count, a.paths[0].UTF8String, [l isOffline:a] ? " offline" : "");
             if (argc > 4) for (NSString *t in [a.tracks objectsAtIndexes:[a tracksMatching:@(argv[4])]]) printf("found %s\n", t.UTF8String);
             if (argc > 4) for (NSString *t in [a.tracks objectsAtIndexes:[a allTracksMatching:@(argv[4])]]) printf("marked %s\n", t.UTF8String);
+            NSMutableArray *names = [NSMutableArray array];   // that can be clicked, and how many albums each shows
+            for (LibraryFilter *f in [l artistsOf:a]) [names addObject:[NSString stringWithFormat:@"%@ (%lu)", f.name, (unsigned long)[l albumsMatching:@"" within:f order:0 descending:NO].count]];
+            printf("names %s | %s\n", a.title.UTF8String, [names componentsJoinedByString:@" + "].UTF8String);
             for (LibraryAlbum *x in a.discs) printf("composers %s | %s | %s\n", x.paths[0].UTF8String, [x.composers componentsJoinedByString:@"/"].UTF8String, x.composer.UTF8String ?: "-");
             for (LibraryAlbum *x in a.discs) printf("starts %s | %s\n", x.paths[0].UTF8String, [[x.starts valueForKey:@"stringValue"] componentsJoinedByString:@" "].UTF8String);
         }

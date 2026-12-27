@@ -39,6 +39,17 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 - (NSIndexSet *)allTracksMatching:(NSString *)text;
 @end
 
+/// Small letters without accents, and one space before each word.
+NSString *searchForm(NSString *text);
+
+/// Shows only some albums. So far: those of an artist; for composers or folders, add a kind.
+typedef NS_ENUM(NSInteger, LibraryFilterKind) { LibraryFilterArtist };
+@interface LibraryFilter : NSObject
+@property (readonly) LibraryFilterKind kind;
+@property (readonly) NSString *name;
+@property (readonly) NSRange range;      // of the name in the text it was found in
+@end
+
 typedef NS_ENUM(NSInteger, LibraryOrder) { LibraryByArtist, LibraryByTitle, LibraryByYear, LibraryByDate };
 
 typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
@@ -68,7 +79,9 @@ typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
 - (BOOL)isRootOffline:(NSString *)root;
 /// Every word of `text` begins a word of the title, artist, composer, year, format or a track title; accents, case and
 /// punctuation don't matter.
-- (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text order:(LibraryOrder)order descending:(BOOL)descending;
+- (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text within:(nullable LibraryFilter *)filter order:(LibraryOrder)order descending:(BOOL)descending;
+/// One for each name in the album's artist; names that never occur without each other share one.
+- (NSArray<LibraryFilter *> *)artistsOf:(LibraryAlbum *)album;
 @end
 
 NS_ASSUME_NONNULL_END
