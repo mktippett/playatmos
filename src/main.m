@@ -203,8 +203,44 @@ static BOOL deviceConnected(NSString *uid) {
     AudioObjectPropertyAddress a = { kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
     return AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, sizeof u, &u, &sz, &dev) == noErr && dev != kAudioObjectUnknown;
 }
+static UInt32 outputChannels(AudioDeviceID dev) {
+    AudioObjectPropertyAddress a = { kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain };
+    UInt32 sz = 0, ch = 0;
+    if (AudioObjectGetPropertyDataSize(dev, &a, 0, NULL, &sz) || sz == 0) return 0;
+    AudioBufferList *bl = calloc(1, sz);
+    if (!AudioObjectGetPropertyData(dev, &a, 0, NULL, &sz, bl)) for (UInt32 k = 0; k < bl->mNumberBuffers; k++) ch += bl->mBuffers[k].mNumberChannels;
+    free(bl);
+    return ch;
+}
+// More than two outputs, none of them assigned to a speaker in Audio MIDI Setup: macOS plays only stereo there.
+static BOOL speakersUnconfigured(AudioDeviceID dev) {
+    if (outputChannels(dev) <= 2) return NO;
+    AudioObjectPropertyAddress a = { kAudioDevicePropertyPreferredChannelLayout, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain };
+    UInt32 sz = 0;
+    if (AudioObjectGetPropertyDataSize(dev, &a, 0, NULL, &sz) || sz < sizeof(AudioChannelLayout)) return NO;
+    AudioChannelLayout *l = calloc(1, sz);
+    BOOL none = !AudioObjectGetPropertyData(dev, &a, 0, NULL, &sz, l) && l->mChannelLayoutTag == kAudioChannelLayoutTag_UseChannelDescriptions && l->mNumberChannelDescriptions > 0;
+    for (UInt32 i = 0; none && i < l->mNumberChannelDescriptions; i++) none = l->mChannelDescriptions[i].mChannelLabel == kAudioChannelLabel_Unknown;
+    free(l);
+    return none;
+}
 // The chosen device, or the system default (nil) while it isn't connected.
 - (nullable NSString *)outputUID { return _deviceUID && deviceConnected(_deviceUID) ? _deviceUID : nil; }
+// Why the player gave up. Its own text for a device that refuses 7.1.4 PCM says nothing ("fmt?").
+- (nullable NSString *)playbackProblem:(nullable NSError *)err {
+    if (!_seg.sendsPCM714 || err.code != kAudioFormatUnsupportedDataFormatError) return err.localizedDescription;
+    AudioDeviceID dev = kAudioObjectUnknown; UInt32 sz = sizeof dev;
+    NSString *uid = [self outputUID];
+    CFStringRef u = (__bridge CFStringRef)uid, name = NULL;
+    AudioObjectPropertyAddress a = { uid ? kAudioHardwarePropertyTranslateUIDToDevice : kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, uid ? sizeof u : 0, uid ? &u : NULL, &sz, &dev);
+    a.mSelector = kAudioObjectPropertyName; sz = sizeof name;
+    AudioObjectGetPropertyData(dev, &a, 0, NULL, &sz, &name);
+    NSString *nm = name ? [NSString stringWithFormat:@"“%@”", CFBridgingRelease(name)] : @"this output device";
+    if (outputChannels(dev) >= 12 && speakersUnconfigured(dev))
+        return [NSString stringWithFormat:@"macOS can’t play 7.1.4 sound on %@: its speakers are not configured. In Audio MIDI Setup, click Configure Speakers… and choose 7.1.4, or pick another device in the Audio Output menu.", nm];
+    return [NSString stringWithFormat:@"macOS can’t play 7.1.4 sound on %@. Pick a device set up for 7.1.4 in the Audio Output menu.", nm];
+}
 
 - (void)noteRecent:(NSURL *)url {
     NSMutableArray *r = [([_prefs stringArrayForKey:kRecentKey] ?: @[]) mutableCopy];
@@ -497,14 +533,9 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &a, 0, NULL, &sz)) return;
     AudioDeviceID *ids = malloc(sz);
     AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &sz, ids);
+    NSMutableArray<NSMenuItem *> *unset = [NSMutableArray array];   // listed last, under one heading
     for (UInt32 i = 0; i < sz / sizeof(AudioDeviceID); i++) {
-        AudioObjectPropertyAddress sc = { kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain };
-        UInt32 bsz = 0;
-        if (AudioObjectGetPropertyDataSize(ids[i], &sc, 0, NULL, &bsz) || bsz == 0) continue;
-        AudioBufferList *bl = malloc(bsz);
-        AudioObjectGetPropertyData(ids[i], &sc, 0, NULL, &bsz, bl);
-        UInt32 ch = 0; for (UInt32 k = 0; k < bl->mNumberBuffers; k++) ch += bl->mBuffers[k].mNumberChannels;
-        free(bl);
+        UInt32 ch = outputChannels(ids[i]);
         if (ch == 0) continue;
         CFStringRef name = NULL, uid = NULL; UInt32 s = sizeof(CFStringRef);
         AudioObjectPropertyAddress pn = { kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
@@ -516,9 +547,17 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
         NSMenuItem *it = item([NSString stringWithFormat:@"%@  (%u ch)", nm, ch], @selector(chooseOutput:), @"");
         it.representedObject = u;
         it.state = [_deviceUID isEqualToString:u] ? NSControlStateValueOn : NSControlStateValueOff;
-        [menu addItem:it];
+        if (speakersUnconfigured(ids[i])) [unset addObject:it]; else [menu addItem:it];
     }
     free(ids);
+    if (!unset.count) return;
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *head;
+    if (@available(macOS 14.0, *)) head = [NSMenuItem sectionHeaderWithTitle:@"Speakers not configured"];
+    else head = item(@"Speakers not configured", NULL, @"");
+    head.toolTip = @"Plays in stereo. Set the speakers in Audio MIDI Setup.";
+    [menu addItem:head];
+    for (NSMenuItem *it in unset) [menu addItem:it];
 }
 
 - (void)chooseSubtitle:(NSMenuItem *)sender {
@@ -1229,7 +1268,7 @@ static NSString *mediaInfoPath(void) {
     AVPlayerItem *it = _player.currentItem;
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [_playerObs addObject:[nc addObserverForName:AVPlayerItemFailedToPlayToEndTimeNotification object:it queue:NSOperationQueue.mainQueue
-                                      usingBlock:^(NSNotification *n) { [ws fail:[n.userInfo[AVPlayerItemFailedToPlayToEndTimeErrorKey] localizedDescription] ?: @"Playback failed."]; }]];
+                                      usingBlock:^(NSNotification *n) { [ws fail:[ws playbackProblem:n.userInfo[AVPlayerItemFailedToPlayToEndTimeErrorKey]] ?: @"Playback failed."]; }]];
     [_playerObs addObject:[nc addObserverForName:AVPlayerItemDidPlayToEndTimeNotification object:it queue:NSOperationQueue.mainQueue
                                       usingBlock:^(NSNotification *n) { [ws itemEnded]; }]];
     // Keep Now Playing's clock in step: play/pause and seeks.
@@ -1248,7 +1287,7 @@ static NSString *mediaInfoPath(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self waitForReady:it]; });
         return;
     }
-    if (it.status == AVPlayerItemStatusFailed) { [self openFailed:it.error.localizedDescription ?: @"AVPlayer could not open the stream."]; return; }
+    if (it.status == AVPlayerItemStatusFailed) { [self openFailed:[self playbackProblem:it.error] ?: @"AVPlayer could not open the stream."]; return; }
     BOOL joc = NO;
     for (AVPlayerItemTrack *t in it.tracks)
         for (id fd in t.assetTrack.formatDescriptions) {

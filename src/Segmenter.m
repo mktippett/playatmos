@@ -581,6 +581,7 @@ static const int64_t kTrackGapUs = 15000000;
 
 - (NSUInteger)segmentCount { return _nseg; }
 - (BOOL)drpRendering { return _drp; }
+- (BOOL)sendsPCM714 { return _dec.is714; }
 - (double)preferredForwardBuffer { return _drp ? 15 : 0; }
 - (NSString *)playlist { return _playlist; }
 - (NSData *)initializationSegment { return _init; }

@@ -69,6 +69,11 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
   10-channel files without channel labels are taken to be in film order (L R C LFE Ls Rs, then the backs
   if there are any, then the front and rear tops), as Dolby's tools and 2L write them. A file that is
   labeled wrongly plays wrongly. Other height layouts (e.g. 7.1.2) lose their heights.
+- **Output devices and 7.1.4** (measured 2026-12-26): on a 12-channel device whose channel labels are all
+  *unknown*, AVPlayer renders E-AC-3 Atmos in stereo on outputs 1 and 2 and refuses 12-channel PCM
+  (`fmt?`, also when switched to that device while playing). The PCM is refused as well by a configured 5.1
+  device, a 7.1 DAC and a stereo display, but accepted by the MacBook's speakers. The app therefore doesn't
+  predict it; it explains the error when it comes (`playbackProblem:` in main.m).
 - **Seeking in WavPack:** FFmpeg has no index for `.wv` files and reads everything before the
   target (7–21 s in a whole album on a network share). PlayAtmos finds the block by bisection on
   the block headers, which hold sample positions, and adds it to FFmpeg's index: about 0.3 s.
