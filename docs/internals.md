@@ -77,7 +77,8 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
 - **Seeking in WavPack:** FFmpeg has no index for `.wv` files and reads everything before the
   target (7–21 s in a whole album on a network share). PlayAtmos finds the block by bisection on
   the block headers, which hold sample positions, and adds it to FFmpeg's index: about 0.3 s.
-- **Folder albums** are one HLS stream: a segment that spans a track boundary is filled from
+- **Folder albums** need one sample rate and layout, but `5.1` and `5.1(side)` count as the same: many albums mix the two
+  labels, and both are decoded to the same channels. They are one HLS stream: a segment that spans a track boundary is filled from
   both files, by sample position, before encoding, so AVPlayer never sees a join.
 
 ## TrueHD Atmos via the Dolby Reference Player
@@ -146,6 +147,8 @@ inside an `.idx` is its own track.
 - **Cover art:** an attached picture or image attachment; failing that, the likeliest image in the
   file's folder, in a subfolder such as `Scans` or `Artwork`, or in the folder above. Back covers,
   discs and booklets are passed over.
+- **Music in the library:** a scan reads only the files' headers, four albums at a time, and later only what changed: on a
+  network share about 1,200 albums took 4 minutes the first time and half a second after that.
 - **Films in the library:** title and year come from the file's name, or from the folder's if the
   file's has no year. The picture is a poster beside the film (named after it, or `poster`, `cover`,
   `folder`, `front`) or the embedded cover, otherwise one from TMDB if that is set up, otherwise a
