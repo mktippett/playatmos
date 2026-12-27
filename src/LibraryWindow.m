@@ -156,13 +156,14 @@ static NSString *lengthText(double s) {
     _title.stringValue = playing ? [@"▶ " stringByAppendingString:a.title] : a.title;
     _title.textColor = playing ? NSColor.controlAccentColor : NSColor.labelColor;
     NSMutableArray *sub = [NSMutableArray array];
-    if (a.year) [sub addObject:a.year];       // first: a long artist would push it out
+    if (film && a.year) [sub addObject:a.year];   // an album's is in the tooltip and on its page
     if (a.artist) [sub addObject:a.artist];
     if (film) [sub addObject:lengthText(a.duration)];
     if (film && a.format) [sub addObject:a.format];
     _sub.stringValue = [sub componentsJoinedByString:@" · "];
     self.view.alphaValue = offline ? 0.4 : 1;
-    NSMutableString *tip = [NSMutableString stringWithFormat:@"%@\n%@", a.title, _sub.stringValue];
+    if (!film && a.year) [sub addObject:a.year];
+    NSMutableString *tip = [NSMutableString stringWithFormat:@"%@\n%@", a.title, [sub componentsJoinedByString:@" · "]];
     if (film) {
         if (watched > 0) [tip appendFormat:@"\n%@ left", lengthText(a.duration * (1 - watched))];
         [tip appendFormat:@"\n%@", a.paths[0].lastPathComponent];
