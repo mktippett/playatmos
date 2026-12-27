@@ -24,7 +24,7 @@ static void printLayout(AudioDeviceID dev) {
 }
 int main(int argc, char **argv) { @autoreleasepool {
     if (argc < 2) { fprintf(stderr, "usage: capture <seconds> [deviceUID]\n"); return 1; }
-    NSString *uid = argc > 2 ? @(argv[2]) : @"com.rogueamoeba.Loopback:39FEBD16-3F2D-4064-9FAE-B105143B9734";
+    NSString *uid = argc > 2 ? @(argv[2]) : @"com.rogueamoeba.Loopback::E4AEE21E-86E7-442F-AA27-80D2A5060FD2";
     printLayout(devForUID(uid));
     if (getenv("CAP_SERIES")) gSeries = 0;
     capStart(uid, 12); [NSThread sleepForTimeInterval:atof(argv[1])]; capReport();

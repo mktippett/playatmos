@@ -16,7 +16,7 @@
 #include "cap.h"
 #include <libavutil/log.h>
 
-static NSString *const kDefaultUID = @"com.rogueamoeba.Loopback:39FEBD16-3F2D-4064-9FAE-B105143B9734"; // "7.1.4 (atmos)"
+static NSString *const kDefaultUID = @"com.rogueamoeba.Loopback::E4AEE21E-86E7-442F-AA27-80D2A5060FD2"; // "7.1.4"
 
 int main(int argc, char **argv) { @autoreleasepool {
     if (argc < 3 || (argc < 4 && strcmp(argv[1], "info") && strcmp(argv[1], "tracks") && strcmp(argv[1], "library") && strcmp(argv[1], "movies"))) { fprintf(stderr, "usage: see source\n"); return 2; }
