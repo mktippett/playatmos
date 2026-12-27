@@ -28,8 +28,8 @@ open build/PlayAtmos.app
 **Set up your speakers first.** Apple renders to the speaker configuration of the output device:
 
 1. In Audio MIDI Setup, select the device (or aggregate device), click *Configure Speakers…* and
-   choose 7.1.4. On a multichannel device left unconfigured, Atmos comes out in stereo and 7.1.4
-   files don't play; PlayAtmos lists such devices last in its **Audio Output** menu.
+   choose 7.1.4. On a multichannel device left unconfigured, Atmos comes out in stereo, and 7.1.4
+   and 5.1.4 files don't play; PlayAtmos lists such devices last in its **Audio Output** menu.
 2. Pick the device in PlayAtmos's **Audio Output** menu, or leave it on the system default.
 3. Play a 7.1.4 channel-check clip and confirm each speaker by ear.
 

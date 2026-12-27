@@ -238,8 +238,8 @@ static BOOL speakersUnconfigured(AudioDeviceID dev) {
     AudioObjectGetPropertyData(dev, &a, 0, NULL, &sz, &name);
     NSString *nm = name ? [NSString stringWithFormat:@"“%@”", CFBridgingRelease(name)] : @"this output device";
     if (outputChannels(dev) >= 12 && speakersUnconfigured(dev))
-        return [NSString stringWithFormat:@"macOS can’t play 7.1.4 sound on %@: its speakers are not configured. In Audio MIDI Setup, click Configure Speakers… and choose 7.1.4, or pick another device in the Audio Output menu.", nm];
-    return [NSString stringWithFormat:@"macOS can’t play 7.1.4 sound on %@. Pick a device set up for 7.1.4 in the Audio Output menu.", nm];
+        return [NSString stringWithFormat:@"macOS can’t play sound with height channels on %@: its speakers are not configured. In Audio MIDI Setup, click Configure Speakers… and choose 7.1.4, or pick another device in the Audio Output menu.", nm];
+    return [NSString stringWithFormat:@"macOS can’t play sound with height channels on %@. Pick a device set up for 7.1.4 in the Audio Output menu.", nm];
 }
 
 - (void)noteRecent:(NSURL *)url {
