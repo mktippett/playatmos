@@ -4,7 +4,8 @@
 
 @implementation AlbumPage {
     NSImageView *_cover;
-    NSTextField *_title, *_artist, *_facts;
+    NSTextField *_title, *_artist, *_facts, *_composer;   // _composer: over the tracks, if it is the same for all
+    NSLayoutConstraint *_listUnderCover, *_listUnderComposer;
     TrackListView *_list;
 }
 
@@ -52,20 +53,25 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     words.spacing = 6;
     [words setCustomSpacing:14 afterView:_facts];
     words.detachesHiddenViews = YES;
+    _composer = text(12, NSFontWeightRegular, NSColor.secondaryLabelColor, 2);
     _list = [TrackListView new];
     __weak AlbumPage *ws = self;
     _list.onPlay = ^(ListRow *r) { AlbumPage *s = ws; if (s.onTrack) s.onTrack(r.disc, r.track); };
-    for (NSView *v in @[back, _cover, words, _list]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self addSubview:v]; }
+    for (NSView *v in @[back, _cover, words, _composer, _list]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self addSubview:v]; }
     NSLayoutConstraint *size = [_cover.heightAnchor constraintEqualToConstant:200];
     size.priority = NSLayoutPriorityDefaultHigh;   // smaller in a low window
+    _listUnderCover = [_list.topAnchor constraintEqualToAnchor:_cover.bottomAnchor constant:16];
+    _listUnderComposer = [_list.topAnchor constraintEqualToAnchor:_composer.bottomAnchor constant:10];
     [NSLayoutConstraint activateConstraints:@[
+        [_composer.topAnchor constraintEqualToAnchor:_cover.bottomAnchor constant:14], [_composer.leadingAnchor constraintEqualToAnchor:_cover.leadingAnchor],
+        [_composer.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-24],
         [back.topAnchor constraintEqualToAnchor:self.topAnchor], [back.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:18],
         [_cover.topAnchor constraintEqualToAnchor:back.bottomAnchor constant:10], [_cover.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:24],
         size, [_cover.widthAnchor constraintEqualToAnchor:_cover.heightAnchor],
         [_cover.heightAnchor constraintLessThanOrEqualToAnchor:self.heightAnchor multiplier:0.45],
         [words.leadingAnchor constraintEqualToAnchor:_cover.trailingAnchor constant:24], [words.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor constant:-24],
         [words.centerYAnchor constraintEqualToAnchor:_cover.centerYAnchor],
-        [_list.topAnchor constraintEqualToAnchor:_cover.bottomAnchor constant:16], [_list.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        _listUnderCover, [_list.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
         [_list.trailingAnchor constraintEqualToAnchor:self.trailingAnchor], [_list.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
     ]];
     return self;
@@ -87,7 +93,22 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     _cover.image = cover ?: [[NSImage imageWithSystemSymbolName:@"music.note" accessibilityDescription:@"No cover"]
                              imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:64 weight:NSFontWeightLight]];
     _cover.imageAlignment = cover ? NSImageAlignTopLeft : NSImageAlignCenter;
+    NSString *common = [self composerOfAll];
+    BOOL shown = common && ![common isEqualToString:a.artist ?: @""];
+    _composer.stringValue = shown ? [@"Composed by " stringByAppendingString:(NSString *_Nonnull)common] : @"";
+    _composer.toolTip = shown ? common : nil;   // a long list may be cut off
+    _composer.hidden = !shown;
+    (shown ? _listUnderCover : _listUnderComposer).active = NO;
+    (shown ? _listUnderComposer : _listUnderCover).active = YES;
     _list.rows = [self rowsPlaying:path track:track];
+}
+// Of a set: if it is the same for every disc. Names known only for a whole album with tracks aren't shown: they
+// don't say who wrote what.
+static NSString *_Nullable composerOf(LibraryAlbum *d) { return commonComposer(d.composers, d.tracks.count ? nil : d.composer); }
+- (nullable NSString *)composerOfAll {
+    NSMutableArray<NSString *> *each = [NSMutableArray array];
+    for (LibraryAlbum *d in _album.discs) [each addObject:composerOf(d) ?: @""];
+    return commonComposer(each, nil);
 }
 - (NSArray<ListRow *> *)rowsPlaying:(NSString *)path track:(NSUInteger)track {
     NSMutableArray<ListRow *> *rows = [NSMutableArray array];
@@ -102,24 +123,26 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
             [rows addObject:r];
             return r;
         };
-        if (_album.discs.count > 1) add(ListRowAlbum, [NSString stringWithFormat:@"Disc %lu", (unsigned long)d + 1], trackClock(disc.duration));
+        if (_album.discs.count > 1) add(ListRowAlbum, [NSString stringWithFormat:@"Disc %lu", (unsigned long)d + 1], trackClock(disc.duration)).note =
+            [self composerOfAll] ? nil : composerOf(disc);
         if (!disc.tracks.count) { add(ListRowTrack, disc.title, trackClock(disc.duration)).playing = open; continue; }   // one file, no tracks in it
         BOOL times = disc.starts.count == disc.tracks.count;   // else from an older index, about to be read again
         NSMutableArray<MediaTrack *> *t = [NSMutableArray array];
         for (NSUInteger k = 0; k < disc.tracks.count; k++)
             [t addObject:[[MediaTrack alloc] initWithNumber:(int)k + 1 title:disc.tracks[k] performer:nil start:times ? disc.starts[k].doubleValue : 0]];
-        NSArray<NSString *> *works = trackWorks(t);
+        NSArray<NSString *> *works = trackWorks(t), *workComposers, *composers = composerNotes(disc.composers, works, &workComposers);
         double (^end)(NSUInteger) = ^(NSUInteger k) { return k + 1 < t.count ? t[k + 1].start : disc.duration; };
         for (NSUInteger k = 0; k < t.count; k++) {
             NSString *work = works[k];
             if (work.length && (k == 0 || ![works[k - 1] isEqualToString:work])) {
                 NSUInteger e = k;
                 while (e + 1 < t.count && [works[e + 1] isEqualToString:work]) e++;
-                add(ListRowWork, work, times ? trackClock(end(e) - t[k].start) : @"");
+                add(ListRowWork, work, times ? trackClock(end(e) - t[k].start) : @"").note = workComposers[k].length ? workComposers[k] : nil;
             }
             ListRow *r = add(ListRowTrack, work.length ? [t[k].title substringFromIndex:work.length + 2] : t[k].title, times ? trackClock(end(k) - t[k].start) : @"");
             r.number = [NSString stringWithFormat:@"%lu", (unsigned long)k + 1];
             r.track = k;
+            r.note = composers[k].length ? composers[k] : nil;
             r.playing = open && k == track;
             r.found = [found containsIndex:before + k];
         }
@@ -131,8 +154,12 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
 - (void)selectFirstFound { [_list selectFirstFound]; }
 - (NSString *)summary {
     NSMutableArray *r = [NSMutableArray array];
-    for (ListRow *x in _list.rows) [r addObject:[NSString stringWithFormat:@"%@%@%@ %@", x.playing ? @">" : @"", x.found ? @"*" : @"", x.title, x.detail]];
-    return [NSString stringWithFormat:@"%@ | %@ | %@", _title.stringValue, _facts.stringValue, [r componentsJoinedByString:@", "]];
+    for (ListRow *x in _list.rows) {
+        NSString *by = x.note;
+        [r addObject:[NSString stringWithFormat:@"%@%@%@%@ %@", x.playing ? @">" : @"", x.found ? @"*" : @"", x.title, by ? [NSString stringWithFormat:@" (%@)", by] : @"", x.detail]];
+    }
+    return [NSString stringWithFormat:@"%@ | %@ | %@%@", _title.stringValue, _facts.stringValue,
+            _composer.hidden ? @"" : [_composer.stringValue stringByAppendingString:@" | "], [r componentsJoinedByString:@", "]];
 }
 
 - (void)back:(id)s { if (_onBack) _onBack(); }

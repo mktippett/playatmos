@@ -431,7 +431,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     _by = [_prefs integerForKey:[self films] ? kMovieOrderKey : kOrderKey];
     if (![orders containsObject:@(_by)]) _by = [orders[0] integerValue];
     [self checkOrder];
-    _search.placeholderString = [self films] ? @"Title, year or Atmos" : @"Album, artist, track or year";
+    _search.placeholderString = [self films] ? @"Title, year or Atmos" : @"Album, artist, composer, track or year";
 }
 - (void)sectionChanged:(id)s {
     [self closePage];
@@ -638,9 +638,8 @@ static NSMenuItem *entry(NSMenu *m, NSString *title, id target, SEL action, id o
     LibraryAlbum *a = [self albumAt:p];
     [it showAlbum:a image:[self pictureOf:a] playing:[self isPlaying:a] offline:[_lib isOffline:a]
               shape:[self shape] film:[self films] watched:[self films] && self.watched ? self.watched(a.paths[0]) : 0];
-    NSIndexSet *found = [a tracksMatching:_search.stringValue];
-    NSString *more = found.count > 1 ? [NSString stringWithFormat:@"  +%lu", (unsigned long)found.count - 1] : @"";
-    it.match = found.count ? [NSString stringWithFormat:@"♪ %@%@", a.tracks[found.firstIndex], more] : @"";
+    NSString *match = [a matchFor:_search.stringValue];
+    it.match = match ? [@"♪ " stringByAppendingString:match] : @"";
     __weak LibraryWindow *ws = self;
     it.cover.onButton = ^(BOOL add) { [ws openAlbum:a add:add]; };
     return it;

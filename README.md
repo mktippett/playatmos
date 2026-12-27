@@ -92,7 +92,7 @@ the Atmos. With `mediainfo` installed (`brew install media-info`), a button adds
   types, the one with the most files is played.
 
 Playback is gapless in both cases. The window shows the cover, the current track and a track list;
-double-click a track to play it. The **Tracks** menu has the same list, and the chapters of films.
+double-click a track to play it. Composers are shown if the files are tagged with them. The **Tracks** menu has the same list, and the chapters of films.
 
 ### Queue
 
@@ -116,7 +116,7 @@ copies of the pictures are in `~/Library/Application Support/PlayAtmos`.
 - **Movies** lists films with their year and length, and how far each was watched. Double-click one to
   play it.
 
-Search finds albums, artists, years, track titles and films, by the beginnings of words. The menu
+Search finds albums, artists, composers, years, track titles and films, by the beginnings of words. The menu
 beside the search field sorts; "By Date" means when the files were last changed.
 
 The bar along the bottom shows what is playing and in which format, such as `7.1.4 · WavPack · 96 kHz ·

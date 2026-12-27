@@ -9,6 +9,8 @@
            files go into <outdir>/<Artist - Album (Year)>/ (FOLDER=… overrides the name), and F
            and a Cover.jpg next to it are copied there.  Without -m, titles come from the file
            names and the files go straight into <outdir>.
+           GENRE is needed, and with GENRE=Classical a composer for every track: COMPOSER=…, or
+           COMPOSER.01-05=… for each stretch of tracks if they differ.
     -w     write 24-bit WAV (WAVE_FORMAT_EXTENSIBLE) instead of WavPack
     -n     check the files only, write nothing
 
@@ -154,7 +156,7 @@ def channel_map(path):
 
 
 def read_album(path):
-    keys, titles = {}, {}
+    keys, titles, composers = {}, {}, {}
     with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.rstrip("\r\n")
@@ -163,12 +165,28 @@ def read_album(path):
             m = re.match(r"(\d+) (.*)", line)
             if m:
                 titles[int(m.group(1))] = m.group(2)
+            elif m := re.match(r"COMPOSER\.(\d+)(?:-(\d+))?=(.+)", line):
+                for i in range(int(m[1]), int(m[2] or m[1]) + 1):
+                    composers[i] = m[3]
             elif re.match(r"[A-Za-z][A-Za-z0-9_]*=", line):
                 k, v = line.split("=", 1)
                 keys[k] = v
             else:
                 die(f"{path}: can't read line: {line}")
-    return keys, titles
+    return keys, titles, composers
+
+
+def check_composers(path, keys, composers, count):
+    """Classical music needs to say who wrote each track; a list for the album doesn't."""
+    if not keys.get("GENRE"):
+        die(f"{path}: GENRE is missing (GENRE=Classical needs composers; any other genre doesn't)")
+    if composers and max(composers) > count:
+        die(f"{path}: a composer for track {max(composers)}, there are {count} files")
+    album = keys.get("COMPOSER", "")
+    missing = [str(i) for i in range(1, count + 1) if not composers.get(i) and (not album or ";" in album)]
+    if "classical" in keys["GENRE"].lower() and missing:
+        die(f"{path}: classical music needs a composer for every track (COMPOSER=… or "
+            f"COMPOSER.01-04=…); missing for: {' '.join(missing)}")
 
 
 def safe(s):  # file names: "Work: Movement" -> "Work - Movement" (tags keep the colon)
@@ -214,7 +232,9 @@ def main():
     print(f"adm2wv: {len(files)} files are 7.1 bed + 4 ceiling-corner objects (plain 7.1.4)")
 
     # --- track numbers, titles, tags -----------------------------------------------------
-    keys, titles = read_album(a.meta) if a.meta else ({}, {})
+    keys, titles, composers = read_album(a.meta) if a.meta else ({}, {}, {})
+    if a.meta:
+        check_composers(a.meta, keys, composers, len(files))
     if titles:
         if sorted(titles) != list(range(1, len(files) + 1)):
             die(f"{a.meta} has titles {min(titles)}..{max(titles)} ({len(titles)}), "
@@ -269,8 +289,10 @@ def main():
 
     codec = ["-c:a", "pcm_s24le", "-f", "wav"] if a.wav else \
             ["-c:a", "wavpack", "-sample_fmt", "s32p", "-bits_per_raw_sample", "24", "-f", "wv"]
-    for p, order, dur, d, t, title, out in jobs:
+    for n, (p, order, dur, d, t, title, out) in enumerate(jobs, 1):
         tags = common + ["-metadata", f"title={title}", "-metadata", f"track={t}/{per_disc[d]}"]
+        if composers.get(n):
+            tags += ["-metadata", f"composer={composers[n]}"]
         if len(discs) > 1:
             tags += ["-metadata", f"disc={d}/{len(discs)}"]
         cmap = "channelmap=map=" + "|".join(map(str, order)) + ":channel_layout=7.1.4"

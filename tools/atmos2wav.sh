@@ -9,6 +9,10 @@
 #          01 First title.  Blank lines and lines starting with # are skipped.  ARTIST/ALBUM/
 #          YEAR go into the cue sheet and tags, other keys into the .wv tags (APEv2) and the cue
 #          as REM lines; the titles replace the chapter names (their count must match).
+#          GENRE is needed for a new conversion.  With GENRE=Classical every track needs a composer:
+#          COMPOSER=… if one wrote everything, else a line for each track or range of chapters,
+#          e.g. COMPOSER.01-05=…  COMPOSER.06=…  (several names: "A; B"; nobody known: Anonymous or
+#          Traditional).  They go into the cue as SONGWRITER.
 #          The title "-" leaves a chapter out: only for the first or last ones (the near-silent
 #          stubs of some discs), whose audio is trimmed off; the tracks are numbered without them.
 #          With ARTIST and ALBUM, <outdir> is a library root: the files go into the album folder
@@ -56,6 +60,7 @@ command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || die "ffmpeg/ffp
 # --- album metadata and chapters (checked before the long decode) --------------------------
 q() { printf %s "$1" | tr '"' "'"; }      # cue sheets can't quote a double quote
 artist=""; album=""; year=""; folder=""; extra=(); titles=()
+genre=""; composer=""; composers=()    # composers: by chapter
 if [ -n "$meta" ]; then
     [ -f "$meta" ] || die "no such metadata file: $meta"
     while IFS= read -r line || [ -n "$line" ]; do
@@ -71,6 +76,14 @@ if [ -n "$meta" ]; then
                     ALBUM) album=$v ;;
                     YEAR) year=$v ;;
                     FOLDER) folder=$v ;;
+                    GENRE) genre=$v; [ -z "$v" ] || extra+=("$k=$v") ;;
+                    COMPOSER) composer=$v; [ -z "$v" ] || extra+=("$k=$v") ;;
+                    COMPOSER.*)
+                        [[ ${k#COMPOSER.} =~ ^([0-9]+)(-([0-9]+))?$ ]] || die "$meta: can't read line: $line"
+                        a=$((10#${BASH_REMATCH[1]})); b=${BASH_REMATCH[3]:-}; b=$((10#${b:-$a}))
+                        [ $a -ge 1 ] && [ $b -ge $a ] || die "$meta: not a range of tracks: $line"
+                        [ -n "$v" ] || die "$meta: no name: $line"
+                        for i in $(seq $a $b); do composers[$i]=$v; done ;;
                     *) extra+=("$k=$v") ;;
                 esac ;;
             *) die "$meta: can't read line: $line" ;;
@@ -95,12 +108,33 @@ while [ "${titles[$last]:-}" = - ]; do last=$((last - 1)); done
 for i in $(seq $first $last); do
     [ "${titles[$i]:-}" != - ] || die "$meta: chapter $i can't be left out: only the first or last ones"
 done
+# Composers: one name for the album counts for every track; a list doesn't say who wrote which.
+names=""; missing=""
+for i in ${composers[@]+"${!composers[@]}"}; do
+    [ "$i" -le "$nchap" ] || die "$meta: a composer for track $i, but $in has $nchap chapters"
+done
+for i in $(seq $first $last); do
+    c=${composers[$i]:-}
+    if [ -z "$c" ]; then case $composer in *';'*) ;; *) c=$composer ;; esac; fi
+    if [ -z "$c" ]; then missing="$missing $i"; continue; fi
+    while IFS= read -r p; do
+        case "; $names; " in *"; $p; "*) ;; *) names="$names${names:+; }$p" ;; esac
+    done <<<"$(printf '%s\n' "$c" | sed 's/ *; */;/g' | tr ';' '\n')"
+done
+if [ ${#composers[@]} -gt 0 ] && [ -z "$composer" ]; then extra+=("COMPOSER=$names"); fi
+case $(printf %s "$genre" | tr '[:upper:]' '[:lower:]') in *classical*)
+    [ -z "$missing" ] || die "$meta: classical music needs a composer for every track (COMPOSER=… or COMPOSER.01-04=…); missing for:$missing" ;;
+esac
+
 if [ -n "$artist" ] && [ -n "$album" ]; then
     name=$(printf %s "$artist - $album" | tr '/:' '--')
     [ -n "$folder" ] || folder="$artist - $album${year:+ ($year)}"
     outdir="$outdir/$(printf %s "$folder" | tr '/:' '--')"
 else
     name=$(basename "${in%.*}")
+fi
+if [ -n "$meta" ] && [ -z "$genre" ] && ! [ -s "$outdir/$name.7.1.4.wv" ]; then
+    die "$meta: GENRE is missing (GENRE=Classical needs composers; any other genre doesn't)"
 fi
 [ -n "$album" ] || album=$(ffprobe -v error -show_entries format_tags=title -of csv=p=0 "$in")
 
@@ -222,7 +256,7 @@ cue="$outdir/$name.7.1.4.cue"
     if [ -n "$album" ]; then echo "TITLE \"$(q "$album")\""; fi
     echo "FILE \"$(basename "$wv")\" WAVE"
 } >"$cue"
-cuts=""; n=0; ttl=(); c=0
+cuts=""; n=0; ttl=(); by=(); c=0
 while IFS=, read -r s title; do
     c=$((c + 1))
     if [ $c -lt $first ] || [ $c -gt $last ]; then continue; fi
@@ -233,7 +267,12 @@ while IFS=, read -r s title; do
     # Cue times are mm:ss:ff with 75 frames per second (to the nearest frame, <= 6.7 ms off).
     idx=$(awk -v p="$pos" -v r="$rate" 'BEGIN { f = int(p * 75 / r + 0.5); printf "%02d:%02d:%02d", int(f / 4500), int(f / 75) % 60, f % 75 }')
     title=${titles[$c]:-${title:-Track $n}}; ttl[$n]=$title
-    printf '  TRACK %02d AUDIO\n    TITLE "%s"\n    INDEX 01 %s\n' "$n" "$(q "$title")" "$idx" >>"$cue"
+    by[$n]=${composers[$c]:-}
+    {
+        printf '  TRACK %02d AUDIO\n    TITLE "%s"\n' "$n" "$(q "$title")"
+        if [ -n "${by[$n]}" ]; then printf '    SONGWRITER "%s"\n' "$(q "${by[$n]}")"; fi
+        printf '    INDEX 01 %s\n' "$idx"
+    } >>"$cue"
 done <<<"$chapters"
 echo "atmos2wav: wrote $cue"
 
@@ -245,7 +284,9 @@ for i in $(seq 1 $n); do
     labels="$labels[t$i]"
     f=$(printf %02d "$i")
     [ ${#titles[@]} -gt 0 ] && f="$f. $(printf %s "${ttl[$i]}" | tr '/:' '--')"
-    maps+=(-map "[t$i]" -c:a pcm_s24le "${tags[@]}" -metadata "title=${ttl[$i]}" -metadata "track=$i/$n" -y "$outdir/$f.wav")
+    maps+=(-map "[t$i]" -c:a pcm_s24le "${tags[@]}" -metadata "title=${ttl[$i]}" -metadata "track=$i/$n")
+    [ -z "${by[$i]}" ] || maps+=(-metadata "composer=${by[$i]}")
+    maps+=(-y "$outdir/$f.wav")
 done
 if [ $n -eq 1 ]; then graph="[0:a]anull[t1]"; else graph="[0:a]asegment=samples=$cuts$labels"; fi
 echo "atmos2wav: writing $n tracks to $outdir"

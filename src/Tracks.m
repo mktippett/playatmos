@@ -17,6 +17,57 @@ NSUInteger trackIndexAt(NSArray<MediaTrack *> *tracks, double t) {
     return k;
 }
 
+NSString *composerNames(NSString *tag) {
+    static NSRegularExpression *dates;   // "(1678-1741)", "(b. 1977)", "(c. 1450–1521)"; not "(Sigr. Opfermand)"
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dates = [NSRegularExpression regularExpressionWithPattern:@"\\s*[(\\[](?=[^()\\[\\]]*\\d{3})(?:\\b(?:born|died|circa|ca|fl|b|d|c)\\b|[\\d\\s.,/?*†–—-])*[)\\]]"
+                                                          options:NSRegularExpressionCaseInsensitive error:nil];
+    });
+    NSMutableOrderedSet<NSString *> *names = [NSMutableOrderedSet orderedSet];
+    // Only at semicolons: a comma may belong to a name ("Bach, Johann Sebastian").
+    for (NSString *part in [tag componentsSeparatedByString:@";"]) {
+        NSString *n = [dates stringByReplacingMatchesInString:part options:0 range:NSMakeRange(0, part.length) withTemplate:@""];
+        n = [n stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (n.length) [names addObject:n];
+    }
+    return names.count ? [names.array componentsJoinedByString:@", "] : nil;
+}
+static BOOL isOneName(NSString *tag) {
+    NSUInteger n = 0;
+    for (NSString *part in [tag componentsSeparatedByString:@";"]) n += composerNames(part) != nil;
+    return n == 1;
+}
+NSArray<NSString *> *trackComposers(NSArray<MediaTrack *> *tracks, NSString *albumTag) {
+    NSString *all = tracks.count == 1 || isOneName(albumTag) ? composerNames(albumTag) : nil;
+    NSMutableArray<NSString *> *r = [NSMutableArray array];
+    BOOL any = NO;
+    for (MediaTrack *t in tracks) {
+        NSString *c = composerNames(t.composer) ?: all;
+        any |= c != nil;
+        [r addObject:c ?: @""];
+    }
+    return any ? r : @[];
+}
+NSString *commonComposer(NSArray<NSString *> *composers, NSString *albumNames) {
+    if (!composers.count) return albumNames;
+    for (NSString *c in composers) if (!c.length || ![c isEqualToString:composers[0]]) return nil;
+    return composers[0];
+}
+NSArray<NSString *> *composerNotes(NSArray<NSString *> *composers, NSArray<NSString *> *works, NSArray<NSString *> **headings) {
+    NSMutableArray<NSString *> *notes = [NSMutableArray array], *heads = [NSMutableArray array];
+    for (NSUInteger k = 0; k < works.count; k++) { [notes addObject:@""]; [heads addObject:@""]; }
+    *headings = heads;
+    if (composers.count != works.count || commonComposer(composers, nil)) return notes;
+    for (NSUInteger k = 0, e; k < works.count; k = e) {
+        BOOL same = YES;
+        for (e = k + 1; works[k].length && e < works.count && [works[e] isEqualToString:works[k]]; e++) same &= [composers[e] isEqualToString:composers[k]];
+        if (works[k].length && same) { heads[k] = composers[k]; continue; }
+        for (NSUInteger i = k; i < e; i++) notes[i] = composers[i];   // also if repeated: a gap would look unknown
+    }
+    return notes;
+}
+
 NSArray<NSString *> *trackWorks(NSArray<MediaTrack *> *tracks) {
     NSMutableArray<NSString *> *works = [NSMutableArray array];
     while (works.count < tracks.count) {
@@ -107,9 +158,9 @@ NSString *shownName(NSString *path) {
 
 @implementation CueSheet
 
-+ (NSArray<CueFile *> *)parse:(NSString *)text title:(NSString **)title performer:(NSString **)performer year:(NSString **)year {
++ (NSArray<CueFile *> *)parse:(NSString *)text title:(NSString **)title performer:(NSString **)performer year:(NSString **)year composer:(NSString **)composer {
     NSMutableArray<CueFile *> *files = [NSMutableArray array];
-    NSString *tTitle = nil, *tPerf = nil;
+    NSString *tTitle = nil, *tPerf = nil, *tComp = nil;
     int number = 0;          // current TRACK, 0 outside audio tracks
     BOOL inTracks = NO;
     for (NSString *raw in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
@@ -125,7 +176,7 @@ NSString *shownName(NSString *path) {
         } else if ([key isEqualToString:@"TRACK"]) {
             inTracks = YES;
             number = [arg.uppercaseString hasSuffix:@"AUDIO"] ? arg.intValue : 0;
-            tTitle = tPerf = nil;
+            tTitle = tPerf = tComp = nil;
         } else if ([key isEqualToString:@"TITLE"]) {
             NSString *v = unquote(arg);
             if (!v.length) continue;
@@ -136,6 +187,10 @@ NSString *shownName(NSString *path) {
             NSString *v = unquote(arg);
             if (!v.length) continue;
             if (inTracks) tPerf = v; else *performer = v;
+        } else if ([key isEqualToString:@"SONGWRITER"]) {
+            NSString *v = unquote(arg);
+            if (!v.length) continue;
+            if (inTracks) tComp = v; else *composer = v;
         } else if ([key isEqualToString:@"INDEX"] && number > 0 && files.count && arg.intValue == 1) {
             NSRange s2 = [arg rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet];
             if (s2.location == NSNotFound) continue;
@@ -144,14 +199,15 @@ NSString *shownName(NSString *path) {
             if (t < 0 || (tr.count && t <= tr.lastObject.start)) continue;   // malformed or out of order
             [tr addObject:[[MediaTrack alloc] initWithNumber:number title:tTitle ?: [NSString stringWithFormat:@"Track %d", number]
                                                    performer:tPerf start:t]];
+            tr.lastObject.composer = tComp;
             number = 0;
         }
     }
     return files;
 }
 
-- (instancetype)initWithPath:(NSString *)path audio:(NSString *)audio file:(CueFile *)f title:(NSString *)title performer:(NSString *)performer year:(NSString *)year {
-    if ((self = [super init])) { _path = path; _audioPath = audio; _tracks = [f->tracks copy]; _title = title; _performer = performer; _year = year; }
+- (instancetype)initWithPath:(NSString *)path audio:(NSString *)audio file:(CueFile *)f title:(NSString *)title performer:(NSString *)performer year:(NSString *)year composer:(NSString *)composer {
+    if ((self = [super init])) { _path = path; _audioPath = audio; _tracks = [f->tracks copy]; _title = title; _performer = performer; _year = year; _composer = composer; }
     return self;
 }
 
@@ -170,9 +226,9 @@ static NSString *findAudio(NSString *dir, NSString *name, NSString *cueStem) {
 }
 
 + (instancetype)sheetWithPath:(NSString *)path error:(NSError **)error {
-    NSString *text = readCue(path), *title = nil, *perf = nil, *year = nil;
+    NSString *text = readCue(path), *title = nil, *perf = nil, *year = nil, *comp = nil;
     NSString *msg = nil, *audio = nil;
-    NSArray<CueFile *> *files = text ? [self parse:text title:&title performer:&perf year:&year] : nil;
+    NSArray<CueFile *> *files = text ? [self parse:text title:&title performer:&perf year:&year composer:&comp] : nil;
     if (!text) msg = @"Could not read the cue sheet.";
     else if (!files.count) msg = @"The cue sheet doesn't name an audio file.";
     else if (files.count > 1)
@@ -181,7 +237,7 @@ static NSString *findAudio(NSString *dir, NSString *name, NSString *cueStem) {
     else if (!(audio = findAudio(path.stringByDeletingLastPathComponent, files[0]->name, path.lastPathComponent.stringByDeletingPathExtension)))
         msg = [NSString stringWithFormat:@"The cue sheet's audio file “%@” is not in the same folder.", files[0]->name];
     if (msg) { if (error) *error = cueError(msg); return nil; }
-    return [[self alloc] initWithPath:path audio:audio file:files[0] title:title performer:perf year:year];
+    return [[self alloc] initWithPath:path audio:audio file:files[0] title:title performer:perf year:year composer:comp];
 }
 
 + (instancetype)sheetBesideAudio:(NSString *)audioPath {

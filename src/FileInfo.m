@@ -127,6 +127,9 @@ NSString *describeMediaFile(AVFormatContext *fmt, NSString *path, NSString *cove
     if (fmt->bit_rate > 0) [s appendFormat:@"Bitrate    %.1f Mb/s overall\n", fmt->bit_rate / 1e6];
     const AVDictionaryEntry *title = av_dict_get(fmt->metadata, "title", NULL, 0);
     if (title && title->value[0]) [s appendFormat:@"Title      %@\n", tagString(title->value)];
+    const AVDictionaryEntry *comp = av_dict_get(fmt->metadata, "composer", NULL, 0);
+    NSString *composer = comp ? composerNames(tagString(comp->value)) : nil;
+    if (composer) [s appendFormat:@"Composer   %@\n", composer];
     const AVDictionaryEntry *enc = av_dict_get(fmt->metadata, "encoder", NULL, 0);
     if (enc && enc->value[0]) [s appendFormat:@"Written by %@\n", tagString(enc->value)];
     if (coverFile) [s appendFormat:@"Cover      %@ (from folder)\n", coverFile];
@@ -183,6 +186,7 @@ static NSString *stemOf(NSString *name) { return name.stringByDeletingPathExtens
     _title = tag("title");
     _artist = tag("artist") ?: tag("album_artist");
     _album = tag("album");
+    _composer = tag("composer");
     _year = tagYear(fmt);
 
     // Cover: an attached picture (FFmpeg turns Matroska image attachments into these),

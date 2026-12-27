@@ -259,7 +259,7 @@ static int audioScore(const AVStream *s) {
 
     _hasVideo = _v.st >= 0;
     FileTags *tags = [[FileTags alloc] initWithFormat:_fmt path:_path];
-    _title = tags.title; _artist = tags.artist; _album = tags.album;
+    _title = tags.title; _artist = tags.artist; _album = tags.album; _composer = tags.composer;
     _year = tags.year ?: folderYear(_path.stringByDeletingLastPathComponent);
     _coverArt = tags.coverArt; _coverFile = tags.coverFile;
     [self describeBrief];
@@ -269,6 +269,7 @@ static int audioScore(const AVStream *s) {
         AlbumPart *p = _folderAlbum.parts[0];
         _album = p->album ?: _folderAlbum.folder.lastPathComponent;
         _title = _album;
+        _composer = nil;
         _artist = p->albumArtist ?: p->artist;
         // Tracks of different years (a compilation) have none in common.
         NSMutableSet *years = [NSMutableSet set];
@@ -297,10 +298,13 @@ static int audioScore(const AVStream *s) {
     }
     if (_folderAlbum) {
         [ch removeAllObjects];
-        for (AlbumPart *p in _folderAlbum.parts)
-            [ch addObject:[[MediaTrack alloc] initWithNumber:(int)ch.count + 1 title:p->title
-                                                   performer:[p->artist isEqualToString:_artist ?: @""] ? nil : p->artist
-                                                       start:p->first / (double)_folderAlbum.rate]];
+        for (AlbumPart *p in _folderAlbum.parts) {
+            MediaTrack *t = [[MediaTrack alloc] initWithNumber:(int)ch.count + 1 title:p->title
+                                                     performer:[p->artist isEqualToString:_artist ?: @""] ? nil : p->artist
+                                                         start:p->first / (double)_folderAlbum.rate];
+            t.composer = p->composer;
+            [ch addObject:t];
+        }
     }
     _chapters = ch;
     return nil;
@@ -340,6 +344,10 @@ static int audioScore(const AVStream *s) {
     NSMutableString *s = [NSMutableString string];
     [s appendFormat:@"Album      %@\n", _album];
     if (_artist) [s appendFormat:@"Artist     %@\n", _artist];
+    NSMutableArray<NSString *> *composers = [NSMutableArray array];
+    for (AlbumPart *p in _folderAlbum.parts) [composers addObject:composerNames(p->composer) ?: @""];
+    NSString *common = commonComposer(composers, nil);
+    if (common) [s appendFormat:@"Composer   %@\n", common];
     if (_year) [s appendFormat:@"Year       %@\n", _year];
     [s appendFormat:@"Folder     %@\n", _folderAlbum.folder];
     [s appendFormat:@"Duration   %@\n", hms(_duration)];
@@ -348,7 +356,11 @@ static int audioScore(const AVStream *s) {
                      _audioBrief, _audioSummary, (unsigned long)_nseg, kTargetSegmentSeconds];
     [s appendFormat:@"\nTracks (%lu)\n", (unsigned long)_folderAlbum.parts.count];
     int n = 0;
-    for (AlbumPart *p in _folderAlbum.parts) [s appendFormat:@"  %2d  %@  %@  (%@)\n", ++n, hms(p->first / (double)_folderAlbum.rate), p->title, p->path.lastPathComponent];
+    for (AlbumPart *p in _folderAlbum.parts) {
+        NSString *by = common ? @"" : composers[(NSUInteger)n];
+        [s appendFormat:@"  %2d  %@  %@%@%@  (%@)\n", n + 1, hms(p->first / (double)_folderAlbum.rate), p->title, by.length ? @" — " : @"", by, p->path.lastPathComponent];
+        n++;
+    }
     return s;
 }
 

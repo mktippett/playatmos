@@ -147,6 +147,8 @@ static NSTextField *cardLabel(CGFloat size, NSFontWeight w, CGFloat alpha) {
     CueSheet *_cue;             // nil: no cue sheet
     int _openGen;               // counts openURL: calls, to drop the result of an earlier one
     NSArray<NSString *> *_works;      // for each track, the work it belongs to or @""
+    NSArray<NSString *> *_composers;  // for each track, @"" if unknown; empty if none is known
+    NSString *_albumComposer;         // if it is the same for all tracks
     NSArray<MediaTrack *> *_tracks;   // from the cue sheet, else the chapters; empty if none
     NSUInteger _trackIndex;     // into _tracks, NSNotFound if none
     double _seekTarget;         // where a track jump is heading (< 0: none pending)
@@ -660,6 +662,7 @@ static NSArray<NSURL *> *askForFiles(NSString *prompt) {
     NSString *work = [self shownTrack] ? _works[_trackIndex] : nil;
     NSMutableArray *d = [NSMutableArray array];
     if (work.length) [d addObject:work];
+    if (ready && [self displayComposer]) [d addObject:[self displayComposer]];
     if (ready && _seg.hasVideo && _filmYear) [d addObject:_filmYear];
     if (ready && [self displayArtist]) [d addObject:[self displayArtist]];
     if (ready && [self displayAlbum]) [d addObject:[self displayAlbum]];
@@ -851,18 +854,20 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
             continue;
         }
         BOOL film = _seg.hasVideo;   // chapters: when they start; tracks: how long they are
-        add(ListRowAlbum, it, it.name, [NSString stringWithFormat:@"%lu %@ · %@", (unsigned long)_tracks.count, film ? @"chapters" : @"tracks", trackClock(_seg.duration)]);
+        add(ListRowAlbum, it, it.name, [NSString stringWithFormat:@"%lu %@ · %@", (unsigned long)_tracks.count, film ? @"chapters" : @"tracks", trackClock(_seg.duration)]).note = film || [_albumComposer isEqualToString:_seg.artist ?: @""] ? nil : _albumComposer;
+        NSArray<NSString *> *workComposers, *composers = composerNotes(film ? @[] : _composers, _works, &workComposers);
         for (NSUInteger k = 0; k < _tracks.count; k++) {
             MediaTrack *t = _tracks[k];
             NSString *work = _works[k];
             if (work.length && (k == 0 || ![_works[k - 1] isEqualToString:work])) {
                 NSUInteger e = k;
                 while (e + 1 < _tracks.count && [_works[e + 1] isEqualToString:work]) e++;
-                add(ListRowWork, it, work, film ? @"" : trackClock([self endOfTrack:e] - t.start));
+                add(ListRowWork, it, work, film ? @"" : trackClock([self endOfTrack:e] - t.start)).note = workComposers[k].length ? workComposers[k] : nil;
             }
             ListRow *r = add(ListRowTrack, it, [self shortTitle:k], trackClock(film ? t.start : [self endOfTrack:k] - t.start));
             r.number = [NSString stringWithFormat:@"%d", t.number];
-            r.note = t.performer && ![t.performer isEqualToString:_cue.performer ?: _seg.artist] ? t.performer : nil;
+            NSString *performer = t.performer && ![t.performer isEqualToString:_cue.performer ?: _seg.artist] ? t.performer : nil;
+            r.note = !composers[k].length ? performer : performer && ![performer isEqualToString:composers[k]] ? [NSString stringWithFormat:@"%@ · %@", composers[k], performer] : composers[k];
             r.track = k;
             r.playing = k == _trackIndex;
         }
@@ -1021,6 +1026,9 @@ static const CGFloat kCardHeight = 260, kListMin = 100, kListMax = 380;
         _tracks = [_tracks filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(MediaTrack *t, NSDictionary *b) { return t.start < end; }]];
     }
     _works = trackWorks(_tracks);
+    NSString *composer = cue.composer ?: seg.composer;
+    _composers = trackComposers(_tracks, composer);
+    _albumComposer = commonComposer(_composers, nil);
     _trackIndex = NSNotFound; _seekTarget = -1; _seekGen++;
     [self updateCommands];
 }
@@ -1048,7 +1056,10 @@ static const CGFloat kCardHeight = 260, kListMin = 100, kListMax = 380;
     NSString *fmt = t ? [NSString stringWithFormat:@"%lu of %lu · %@", (unsigned long)_trackIndex + 1, (unsigned long)_tracks.count, [self formatLine]] : [self formatLine];
     NSString *year = _cue.year ?: _seg.year;
     if (year) fmt = [NSString stringWithFormat:@"%@ · %@", year, fmt];
-    [_card showTitle:t ? [self shortTitle:_trackIndex] : [self displayTitle] work:t ? _works[_trackIndex] : nil artist:[self displayArtist] album:[self displayAlbum] format:fmt cover:_cover];
+    NSMutableArray *work = [NSMutableArray array];
+    if (t && _works[_trackIndex].length) [work addObject:_works[_trackIndex]];
+    if ([self displayComposer]) [work addObject:[self displayComposer]];
+    [_card showTitle:t ? [self shortTitle:_trackIndex] : [self displayTitle] work:[work componentsJoinedByString:@" · "] artist:[self displayArtist] album:[self displayAlbum] format:fmt cover:_cover];
 }
 
 - (void)toggleFullScreen:(id)s { [_win toggleFullScreen:s]; }
@@ -1130,7 +1141,10 @@ static NSString *mediaInfoPath(void) {
     else t = _playerStatus ? [_seg.fileInfo stringByAppendingFormat:@"\nAVPlayer   %@\n", _playerStatus] : _seg.fileInfo;
     if (_seg && _cue) {
         t = [t stringByAppendingFormat:@"\nTracks (%lu, from %@)\n", (unsigned long)_tracks.count, _cue.path.lastPathComponent];
-        for (MediaTrack *k in _tracks) t = [t stringByAppendingFormat:@"  %2d  %@  %@\n", k.number, trackClock(k.start), k.title];
+        for (NSUInteger i = 0; i < _tracks.count; i++) {
+            NSString *by = _albumComposer || !_composers.count ? @"" : _composers[i];
+            t = [t stringByAppendingFormat:@"  %2d  %@  %@%@%@\n", _tracks[i].number, trackClock(_tracks[i].start), _tracks[i].title, by.length ? @" — " : @"", by];
+        }
     }
     NSUInteger ours = [t componentsSeparatedByString:@"\n"].count;
     if (_mediaInfo) t = [t stringByAppendingFormat:@"\n──── MediaInfo ────\n\n%@", _mediaInfo];
@@ -1445,6 +1459,13 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
     return n.count > 1 ? n[1] : nil;
 }
 
+// Of what plays now; never a list of names that belongs to the whole album.
+- (nullable NSString *)displayComposer {
+    if (_seg.hasVideo) return nil;
+    NSString *c = !_tracks.count ? composerNames(_seg.composer) : [self shownTrack] && _composers.count ? _composers[_trackIndex] : nil;
+    return c.length && ![c isEqualToString:[self displayArtist] ?: @""] ? c : nil;
+}
+
 - (void)setupRemoteCommands {
     MPRemoteCommandCenter *cc = MPRemoteCommandCenter.sharedCommandCenter;
     __weak AppDelegate *ws = self;
@@ -1475,6 +1496,7 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
     d[MPMediaItemPropertyTitle] = [self displayTitle];
     if ([self displayArtist]) d[MPMediaItemPropertyArtist] = [self displayArtist];
     if ([self displayAlbum]) d[MPMediaItemPropertyAlbumTitle] = [self displayAlbum];
+    if ([self displayComposer]) d[MPMediaItemPropertyComposer] = [self displayComposer];
     // With tracks, Now Playing's clock runs over the current track, not the whole file.
     MediaTrack *tr = [self shownTrack];
     double end = tr && _trackIndex + 1 < _tracks.count ? _tracks[_trackIndex + 1].start : _seg.duration;

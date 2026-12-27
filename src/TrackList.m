@@ -150,18 +150,11 @@ static NSTextField *label(NSString *s, NSFont *f, NSColor *c) {
     NSColor *gray = NSColor.secondaryLabelColor, *main = r.past || r.item.problem ? gray : NSColor.labelColor;
     NSFont *f = [NSFont systemFontOfSize:13 weight:heading || r.playing ? NSFontWeightSemibold : NSFontWeightRegular];
     NSView *v = [NSView new];
-    v.toolTip = r.item.problem ?: r.kind == ListRowItem ? r.item.url.path : r.title;
+    v.toolTip = r.item.problem ?: r.kind == ListRowItem ? r.item.url.path : [[NSArray arrayWithObjects:r.title, r.note, nil] componentsJoinedByString:@"\n"];
 
     NSTextField *num = label(r.playing ? @"▶" : r.number ?: @"", [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular], r.playing ? NSColor.labelColor : gray);
     num.alignment = NSTextAlignmentRight;
     NSTextField *title = label(r.title, f, main);
-    if (r.note) {
-        NSMutableAttributedString *a = [[NSMutableAttributedString alloc] initWithString:r.title attributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: main }];
-        [a appendAttributedString:[[NSAttributedString alloc] initWithString:[@"   " stringByAppendingString:r.note]
-                                                                  attributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:12], NSForegroundColorAttributeName: gray }]];
-        title.attributedStringValue = a;
-        title.lineBreakMode = NSLineBreakByTruncatingTail;
-    }
     [title setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSView *right;
     if (r.kind == ListRowQueue) {
@@ -182,6 +175,18 @@ static NSTextField *label(NSString *s, NSFont *f, NSColor *c) {
         [right.trailingAnchor constraintEqualToAnchor:v.trailingAnchor constant:-18],
         [title.trailingAnchor constraintLessThanOrEqualToAnchor:right.leadingAnchor constant:-12],
     ]];
+    if (r.note) {   // stays when a long title is cut, but leaves the title some room
+        NSTextField *note = label((NSString *_Nonnull)r.note, [NSFont systemFontOfSize:12], gray);
+        [note setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow + 10 forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [v addSubview:note];
+        NSLayoutConstraint *room = [title.widthAnchor constraintGreaterThanOrEqualToConstant:MIN(ceil(title.intrinsicContentSize.width), 220)];
+        room.priority = NSLayoutPriorityDefaultLow + 20;
+        [NSLayoutConstraint activateConstraints:@[
+            room, [note.leadingAnchor constraintEqualToAnchor:title.trailingAnchor constant:8],
+            [note.firstBaselineAnchor constraintEqualToAnchor:title.firstBaselineAnchor],
+            [note.trailingAnchor constraintLessThanOrEqualToAnchor:right.leadingAnchor constant:-12],
+        ]];
+    }
     return v;
 }
 @end

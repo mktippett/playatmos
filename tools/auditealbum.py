@@ -5,7 +5,8 @@
 
 audite.de publishes one XML per album (https://audite.de/en/download/xml/<EAN>.xml, linked
 from the download page).  This writes <dir>/album.txt for `adm2wv.py -m` (or `atmos2wav.sh -m`):
-ARTIST (the main performers), ALBUM, YEAR (release date), COMPOSER (if the album has only one),
+ARTIST (the main performers), ALBUM, YEAR (release date), GENRE=Classical, COMPOSER (or
+COMPOSER.NN-NN for each stretch of tracks if they differ),
 LABEL, CATALOGNUMBER, BARCODE, and one "NN Work: Movement" line per track, all discs in one
 sequence; and <dir>/Cover.jpg (the largest front-cover image) if <dir> has none yet.  The file
 is a draft: check it before use.
@@ -82,11 +83,12 @@ def main():
     tracks = list(root.iter("Track"))
     if not tracks:
         die("no tracks")
-    artists, composers = [], []
+    artists, composers, by = [], [], []   # by: of each track
     for t in tracks:
         for x in t.iter("Artist"):
             if x.get("maintype", "main") == "main" and name(x) not in artists:
                 artists.append(name(x))
+        by.append("; ".join(dict.fromkeys(name(x) for x in t.iter("Composer") if name(x))))
         for x in t.iter("Composer"):
             if name(x) not in composers:
                 composers.append(name(x))
@@ -98,8 +100,18 @@ def main():
         f"ALBUM={root.findtext('Title', '').strip()}",
         f"YEAR={rel[:4]}",
     ]
-    if len(composers) == 1:
-        lines.append(f"COMPOSER={composers[0]}")
+    lines.append("GENRE=Classical")
+    if by[0] and len(set(by)) == 1:
+        lines.append(f"COMPOSER={by[0]}")
+    else:
+        i = 0
+        while i < len(by):
+            j = i
+            while j + 1 < len(by) and by[j + 1] == by[i]:
+                j += 1
+            nr = f"{i + 1:02d}" + (f"-{j + 1:02d}" if j > i else "")
+            lines.append(f"COMPOSER.{nr}={by[i]}" if by[i] else f"# No composer in the XML for {nr}: add COMPOSER.{nr}=...")
+            i = j + 1
     lines += ["LABEL=audite", f"CATALOGNUMBER={root.findtext('LabelProductId', '')}",
               f"BARCODE={root.findtext('EANCode', '')}"]
     lengths = []

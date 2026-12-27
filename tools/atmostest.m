@@ -38,6 +38,7 @@ int main(int argc, char **argv) { @autoreleasepool {
                    a.duration, a.poster ? "poster" : a.thumb ? "cover" : "-", a.format.UTF8String ?: "-", (unsigned long)a.paths.count, a.paths[0].UTF8String, [l isOffline:a] ? " offline" : "");
             if (argc > 4) for (NSString *t in [a.tracks objectsAtIndexes:[a tracksMatching:@(argv[4])]]) printf("found %s\n", t.UTF8String);
             if (argc > 4) for (NSString *t in [a.tracks objectsAtIndexes:[a allTracksMatching:@(argv[4])]]) printf("marked %s\n", t.UTF8String);
+            for (LibraryAlbum *x in a.discs) printf("composers %s | %s | %s\n", x.paths[0].UTF8String, [x.composers componentsJoinedByString:@"/"].UTF8String, x.composer.UTF8String ?: "-");
             for (LibraryAlbum *x in a.discs) printf("starts %s | %s\n", x.paths[0].UTF8String, [[x.starts valueForKey:@"stringValue"] componentsJoinedByString:@" "].UTF8String);
         }
         for (NSString *p in l.problems) printf("problem %s\n", p.UTF8String);
@@ -62,7 +63,8 @@ int main(int argc, char **argv) { @autoreleasepool {
         printf("audio %s\n", (c ? c.audioPath : p).lastPathComponent.UTF8String);
         if (c) printf("cue %s | %s | %s\n", c.path.lastPathComponent.UTF8String, c.performer.UTF8String ?: "-", c.title.UTF8String ?: "-");
         for (MediaTrack *t in c ? c.tracks : s.chapters)
-            printf("%2d  %10.3f  %s%s%s\n", t.number, t.start, t.title.UTF8String, t.performer ? "  — " : "", t.performer.UTF8String ?: "");
+            printf("%2d  %10.3f  %s%s%s%s%s\n", t.number, t.start, t.title.UTF8String, t.performer ? "  — " : "", t.performer.UTF8String ?: "",
+                   t.composer ? "  composer: " : "", t.composer.UTF8String ?: "");
         return 0;
     }
     NSError *err;

@@ -97,7 +97,8 @@ HOOK = r'''
                 @"albums": _library ? [[_library valueForKey:@"_shown"] valueForKey:@"title"] : @[], @"marked": _library.playingPath.lastPathComponent ?: @"",
                 @"query": _library ? [[_library valueForKey:@"_search"] stringValue] : @"", @"total": _library ? [[_library valueForKey:@"_total"] stringValue] : @"",
                 @"selected": @(_library ? [[[_library valueForKey:@"_grid"] selectionIndexPaths].anyObject item] : -1),
-                @"chosen": [fr isKindOfClass:NSTextView.class] ? [((NSTextView *)fr).string substringWithRange:((NSTextView *)fr).selectedRange] : @"", @"year": _cue.year ?: _seg.year ?: @"" };
+                @"chosen": [fr isKindOfClass:NSTextView.class] ? [((NSTextView *)fr).string substringWithRange:((NSTextView *)fr).selectedRange] : @"", @"year": _cue.year ?: _seg.year ?: @"",
+                @"notes": [[[self listRows] valueForKey:@"note"] componentsJoinedByString:@"|"], @"card": [[_card valueForKey:@"_work"] stringValue], @"composer": MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo[MPMediaItemPropertyComposer] ?: @"" };
             fprintf(stderr, "QT %s\n", [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:s options:0 error:nil] encoding:NSUTF8StringEncoding].UTF8String);
             if ([k isEqual:@"quit"]) [NSApp terminate:nil];
         });
@@ -166,6 +167,16 @@ def media(tmp):
         os.rename(f'{tmp}/long{x}.wv', f'{tmp}/long/{x}/a.wv')
         with open(f'{tmp}/long/{x}/a.cue', 'w') as f:
             f.write(f'TITLE "Long {x}"\nFILE "a.wv" WAVE\n' + ''.join(f'  TRACK {i + 1:02} AUDIO\n    TITLE "T{i + 1}"\n    INDEX 01 00:00:{i:02}\n' for i in range(40)))
+    os.makedirs(f'{tmp}/comp/Mixed')
+    os.makedirs(f'{tmp}/comp/List')
+    for n, (title, who, by) in enumerate((('Trio: I. Allegro', 'Ada Bell', 'P'), ('Trio: II. Largo', 'Ada Bell', 'P'), ('Song', 'Cy Fox', 'Q'), ('Air', 'Cy Fox', 'P')), 1):
+        make714(f'comp/Mixed/{n}.wv', [f'title={title}', f'composer={who}', 'album=Mixed', 'album_artist=P', f'artist={by}', f'track={n}'])
+    make714('comp/List/List.wv', ['composer=Ada Bell; Cy Fox', 'artist=P'])
+    with open(f'{tmp}/comp/List/List.cue', 'w') as f:
+        f.write('PERFORMER "P"\nTITLE "List"\nFILE "List.wv" WAVE\n  TRACK 01 AUDIO\n    TITLE "A"\n    INDEX 01 00:00:00\n'
+                '  TRACK 02 AUDIO\n    TITLE "B"\n    INDEX 01 00:04:00\n')
+    make('comp/One/1.flac', 5, ['title=X', 'composer=Ada Bell (1801-1870)', 'album=One', 'artist=P', 'track=1'])
+    make('comp/One/2.flac', 5, ['title=Y', 'composer=Ada Bell (1801-1870)', 'album=One', 'artist=P', 'track=2'])
     make('a2.flac', 4)
     make('a10.flac', 4)
     make('gone.flac', 8)
@@ -323,6 +334,19 @@ def cases(t):
             (5.6, 'play', [f'{t}/films/Little.Film.2001.1080p.mkv'], {}),
             (8.5, 'state', [], {'title': 'Little.Film.2001.1080p.mkv', 'bar': lambda b: b.startswith('Little Film | 2001 | Mono · AC-3 · ') and 'kb/s' in b}),
             (8.6, 'play', [f'{t}/set/Box/disc1'], {'title': 'Box · disc1'}), (11, 'state', [], {'title': 'Box · disc1', 'names': lambda n: 'Box · disc1' in n})]],
+        'composers': [[
+            (.5, 'library', [f'{t}/comp'], {}), (3, 'state', [], {'albums': ['List', 'Mixed']}),
+            (3.1, 'page', [0], {'page': lambda p: 'Ada Bell' not in p and p.endswith('| A 0:04, B 0:04')}), (3.2, 'page', [-1], {}),
+            (3.3, 'page', [1], {'page': lambda p: p.endswith('| Trio (Ada Bell) 0:16, I. Allegro 0:08, II. Largo 0:08, Song (Cy Fox) 0:08, Air (Cy Fox) 0:08')}),
+            (3.5, 'open', [1, False], {}),
+            (6, 'state', [], {'track': 0, 'rows': 'AWtttt', 'notes': '<null>|Ada Bell|<null>|<null>|Cy Fox · Q|Cy Fox', 'card': 'Trio · Ada Bell', 'composer': 'Ada Bell',
+                              'bar': lambda b: b.startswith('I. Allegro | Trio · Ada Bell · P · Mixed | ')}),
+            (6.2, 'row', [4], {}), (7, 'state', [], {'track': 2, 'card': 'Cy Fox', 'composer': 'Cy Fox'}),
+            (7.2, 'open', [0, False], {}),   # names for the album only: not said of a track
+            (10, 'state', [], {'track': 0, 'notes': lambda n: 'Ada Bell' not in n, 'card': '', 'composer': '', 'bar': lambda b: b.startswith('A | P · List | ')}),
+            (10.2, 'play', [f'{t}/comp/One'], {}), (12.5, 'state', [], {'notes': lambda n: 'Ada Bell|<null>|<null>' in n, 'card': 'Ada Bell', 'composer': 'Ada Bell'}),
+            (12.7, 'page', [-1], {}), (12.8, 'search', ['fox'], {'albums': ['List', 'Mixed'], 'hits': ['', '♪ Cy Fox']}),
+            (13, 'search', ['fox air'], {'albums': ['Mixed'], 'hits': ['♪ Air']})]],
         'accents in file names': [[
             (.5, 'play', [f'{t}/accents/Été.flac'], {}), (3, 'state', [], {'rows': 'Att', 'names': ['Saisons'], 'cover': True}),
             (3.2, 'play', [f'{t}/accents/films/Fête.mkv'], {}), (6, 'state', [], {'playing': True, 'subs': 1})]],
@@ -339,7 +363,9 @@ def shots(t, folder):
              (6.2, 'resize', [700, 480], {}), snap(6.8, 'music-narrow'), (7, 'resize', [980, 640], {}),
              (7.2, 'page', [0], {}), snap(7.8, 'album-page'), (8, 'page', [-1], {}), (8.1, 'search', ['hiv'], {}), snap(8.6, 'search'), (8.8, 'search', [''], {}),
              (9, 'play', [f'{t}/Quartets (1974)'], {}), (9.2, 'add', [f'{t}/a2.flac'], {}), snap(12, 'player', 'player'),
-             (12.2, 'section', [1], {}), (12.3, 'library', [f'{t}/films'], {}), (14.5, 'open', [0, False], {}), snap(17.5, 'movies'), snap(17.7, 'film', 'player')]]
+             (12.2, 'section', [1], {}), (12.3, 'library', [f'{t}/films'], {}), (14.5, 'open', [0, False], {}), snap(17.5, 'movies'), snap(17.7, 'film', 'player'),
+             (18, 'section', [0], {}), (18.2, 'library', [f'{t}/comp'], {}), (20.5, 'search', ['mixed'], {}), (20.7, 'open', [0, False], {}), (20.8, 'page', [0], {}), snap(23.5, 'composers-page'), snap(23.7, 'composers-player', 'player'),
+             (24, 'page', [-1], {}), (24.2, 'search', ['one'], {}), (24.4, 'page', [0], {}), snap(25, 'composers-line')]]
 
 
 def run_case(tmp, name, launches, exe, suite, verbose):

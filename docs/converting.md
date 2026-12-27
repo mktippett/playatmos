@@ -65,7 +65,13 @@ chapter gets the title `-` in `album.txt` (`mbalbum.sh` does this for surplus ch
        tools/mbalbum.sh <release-id-or-url> drafts/<album> <file.mkv>
 
 4. **Check the draft by hand**: in `album.txt` the year, the spelling and the `COMMENT=` naming
-   the source disc; replace `Cover.jpg` if it is small or worn.
+   the source disc; replace `Cover.jpg` if it is small or worn. **Classical music needs a composer
+   for every track:** with `GENRE=Classical` nothing is converted without. Give `COMPOSER=…` if one
+   wrote everything, else a line for each stretch of tracks (`COMPOSER.01-05=…`, `COMPOSER.06=…`;
+   `Traditional` or `Anonymous` if nobody is known). The draft fills in what MusicBrainz knows. An
+   empty `GENRE` is refused for a new conversion, so that this isn't forgotten; other genres need no
+   composers. For tracks bought as WAV files, PlayAtmos reads the same `COMPOSER` lines from an
+   `album.txt` you put in their folder. A list for the album (`COMPOSER=A; B`) isn't enough: it doesn't say who wrote what.
 5. **Convert** (about three minutes per hour of music):
 
        tools/atmos2wav.sh -m drafts/<album>/album.txt <file.mkv> <library-root>

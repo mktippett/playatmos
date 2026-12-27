@@ -156,6 +156,17 @@ inside an `.idx` is its own track.
 - **Films while playing** have the title and year of the library; the window's title is the file name.
 - **Works:** neighboring tracks whose titles share the text before a colon ("Quartet No. 9: I.
   Allegro") are grouped under that work in the track list.
+- **Composers** come from the `COMPOSER` tag, or `SONGWRITER` in a cue sheet (for a track or the album), which
+  wins. Without a tag nothing is shown; the genre isn't guessed. Several names are separated by semicolons (a
+  comma may be part of a name); dates of birth and death in brackets are left out. One composer for the whole
+  album is named once, over the tracks. If they differ, the name stands on the line of each work and
+  single piece (of each movement if those differ), also when it repeats: a gap would look like a missing name. A long
+  title is cut before the name is. A list in the tag of a
+  one-file album doesn't say who wrote which track, so it is only searched and shown in Info; `SONGWRITER` under
+  each `TRACK` of the cue sheet places the names. For a folder of tracks they can stand in its `album.txt` instead
+  of the tags, which saves rewriting large WAVs: `COMPOSER.01-05=…` (tracks counted in playing order; wins over a
+  tag) and `COMPOSER=…` for all without a name.
+  Films show a composer only in Info.
 
 ## What has been verified
 

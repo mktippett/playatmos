@@ -97,7 +97,7 @@ AlbumPart *probePart(NSString *path) {
         p->count = exact && st->duration != AV_NOPTS_VALUE ? st->duration : 0;
         p->title = dictTag(f, "title"); p->artist = dictTag(f, "artist");
         p->album = dictTag(f, "album"); p->albumArtist = dictTag(f, "album_artist");
-        p->year = tagYear(f);
+        p->year = tagYear(f); p->composer = dictTag(f, "composer");
         p->track = dictTag(f, "track").intValue; p->disc = dictTag(f, "disc").intValue;   // "1/21" -> 1
         if (!p->title) {   // "03 - Name" / "1-03 Name" -> "Name"
             NSString *n = path.lastPathComponent.stringByDeletingPathExtension;
@@ -112,6 +112,24 @@ AlbumPart *probePart(NSString *path) {
 @implementation Album {
     // Opened on demand, few at a time: apps have a low open-file limit.
     NSMutableDictionary<NSNumber *, TrackReader *> *_readers;
+}
+
+// Composers from the folder's album.txt (docs/converting.md), for files whose tags lack them: COMPOSER.01-05=… for these
+// tracks, which wins over a tag; COMPOSER=… for those still without, if it is one name (a list doesn't say who wrote which).
+static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
+    NSData *d = [NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:@"album.txt"]];
+    NSString *text = d.length && d.length < 1 << 20 ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+    if (!text) return;
+    NSRegularExpression *line = [NSRegularExpression regularExpressionWithPattern:@"^\\uFEFF?COMPOSER(?:\\.(\\d{1,4})(?:-(\\d{1,4}))?)?=[ \\t]*(\\S.*?)\\s*$" options:NSRegularExpressionAnchorsMatchLines error:nil];
+    NSString *all = nil;
+    for (NSTextCheckingResult *m in [line matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+        NSString *name = [text substringWithRange:[m rangeAtIndex:3]];
+        if ([m rangeAtIndex:1].location == NSNotFound) { all = [name containsString:@";"] ? nil : name; continue; }
+        NSInteger a = [text substringWithRange:[m rangeAtIndex:1]].integerValue;
+        NSInteger b = [m rangeAtIndex:2].location == NSNotFound ? a : [text substringWithRange:[m rangeAtIndex:2]].integerValue;
+        for (NSInteger i = MAX(a, 1); i <= MIN(b, (NSInteger)parts.count); i++) parts[(NSUInteger)i - 1]->composer = name;
+    }
+    for (AlbumPart *p in parts) if (!p->composer.length) p->composer = all;
 }
 
 // A folder may hold an album twice (e.g. one .wv plus WAVs cut from it), so only one
@@ -170,6 +188,7 @@ AlbumPart *probePart(NSString *path) {
         [parts sortUsingComparator:^NSComparisonResult(AlbumPart *a, AlbumPart *b) {
             return [@(a->disc * 10000 + a->track) compare:@(b->disc * 10000 + b->track)];
         }];
+    readComposers(folder, parts);
     Album *s = [[Album alloc] init];
     for (AlbumPart *p in parts) { p->first = s->_samples; s->_samples += p->count; }
     s->_folder = folder;

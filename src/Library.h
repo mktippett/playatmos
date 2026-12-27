@@ -16,6 +16,8 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 @property (readonly, nullable) NSString *artist, *year;
 @property (readonly) NSArray<NSString *> *tracks;   // titles
 @property (readonly) NSArray<NSNumber *> *starts;   // of the tracks, seconds; empty for a set of discs
+@property (readonly) NSArray<NSString *> *composers;   // of the tracks, see trackComposers
+@property (readonly, nullable) NSString *composer;     // names known only for the whole album
 @property (readonly) NSArray<LibraryAlbum *> *discs;   // of a set; else only itself
 @property (readonly) double duration;            // seconds
 @property (readonly, nullable) NSString *format;    // "7.1.4 · 48 kHz"; films: "4K · Atmos"
@@ -24,6 +26,8 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 @property (readonly, nullable) NSString *poster; // likewise, a film's poster from TMDB
 /// The tracks a search found the album by; none if its title, artist, year and format are enough.
 - (NSIndexSet *)tracksMatching:(NSString *)text;
+/// The first of them for the line under the cover: its title, or its composer if that is what fits. nil if none.
+- (nullable NSString *)matchFor:(NSString *)text;
 /// The same, and the tracks that have all the words themselves.
 - (NSIndexSet *)allTracksMatching:(NSString *)text;
 @end
@@ -55,7 +59,7 @@ typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
 /// In a folder that couldn't be reached at the last scan (a share that isn't mounted).
 - (BOOL)isOffline:(LibraryAlbum *)album;
 - (BOOL)isRootOffline:(NSString *)root;
-/// Every word of `text` begins a word of the title, artist, year, format or a track title; accents, case and
+/// Every word of `text` begins a word of the title, artist, composer, year, format or a track title; accents, case and
 /// punctuation don't matter.
 - (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text order:(LibraryOrder)order descending:(BOOL)descending;
 @end

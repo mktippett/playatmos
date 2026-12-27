@@ -5,10 +5,16 @@
 #
 # Writes <dir>/album.txt for `atmos2wav.sh -m`: ARTIST, ALBUM, YEAR (the album's first release),
 # MUSICBRAINZ_ALBUMID, DISCOGS_RELEASE_ID if MusicBrainz links one, COMMENT (the source disc) and
+# GENRE, for classical music the composers (COMPOSER, or COMPOSER.NN-NN for each stretch of tracks), and
 # one "NN Title" line per track (typographic quotes straightened), and <dir>/Cover.jpg (the Cover
 # Art Archive's front image) if there is one and <dir> has no Cover.jpg yet.  The file is a draft:
 # check the comment, spelling and capitalization (MusicBrainz often lacks the Blu-ray itself; a CD
 # or digital release of the same album gives the titles, but not the source disc).
+#
+# GENRE is Classical if MusicBrainz has that genre or credits the tracks to their composers, as it does
+# for classical releases; otherwise it is left empty, with
+# the composers it knows as comments.  atmos2wav.sh refuses an empty GENRE, and Classical
+# with a track that has no composer.  Tracks without one in MusicBrainz are listed in a comment.
 #
 # Tracks: all discs in one sequence.  If some are marked as Atmos mixes, only those are taken and
 # the mark is removed from their titles.
@@ -57,7 +63,7 @@ ua="playatmos-mbalbum/1.0"
 lookup() {      # MusicBrainz answers 503 when busy, often several times in a row
     local i
     for i in 1 2 3 4 5 6 7 8; do
-        curl -fsS -m 20 -A "$ua" "https://musicbrainz.org/ws/2/release/$1?inc=recordings+artist-credits+release-groups+labels+url-rels&fmt=json" 2>/dev/null && return 0
+        curl -fsS -m 20 -A "$ua" "https://musicbrainz.org/ws/2/release/$1?inc=recordings+artist-credits+release-groups+labels+url-rels+genres+tags+recording-level-rels+work-rels+work-level-rels+artist-rels&fmt=json" 2>/dev/null && return 0
         sleep 3
     done
     return 1
@@ -71,7 +77,10 @@ tracks=$(jq -c --argjson disc $disc --argjson from "$from" --argjson to "$to" '
     def atmos: ((.title // "") + " " + (.recording.disambiguation // "")) | test("\\batmos\\b"; "i");
     [.media[] | select($disc == 0 or .position == $disc) | .tracks[]?] |
     if $from > 0 then .[$from - 1:$to] elif any(.[]; atmos) then map(select(atmos)) else . end |
-    map({title: (.title | gsub(" *[(\\[][^()\\[\\]]*\\batmos\\b[^()\\[\\]]*[)\\]]$"; ""; "i")), length: (.length // 0)})' <<<"$json")
+    map({title: (.title | gsub(" *[(\\[][^()\\[\\]]*\\batmos\\b[^()\\[\\]]*[)\\]]$"; ""; "i")), length: (.length // 0),
+         credit: [."artist-credit"[]? | {id: .artist.id, name}],
+         composers: ([.recording.relations[]?.work?.relations[]?, .recording.relations[]? | select(.type == "composer" and .artist) |
+                      {id: .artist.id, name: .artist.name, sort: .artist."sort-name"}] | unique_by(.id))})' <<<"$json")
 n=$(jq length <<<"$tracks")
 [ "$n" -gt 0 ] || die "no tracks taken from release $id"
 isatmos=$(jq -r --argjson disc $disc '[.media[] | select($disc == 0 or .position == $disc) | .tracks[]? |
@@ -90,8 +99,35 @@ if [ -n "$mkv" ]; then
         if (b - a + 1 == n) print a - 1, k - b; else print 0, 0 }')"
 fi
 
+# Classical?  Then each track's composers, named as the release credits them if it does.
+genre=$(jq -r --argjson tracks "$tracks" '
+    ([.genres[]?, .tags[]?, (."release-group" | .genres[]?, .tags[]?)] | any(.[]; .name | test("^(classical|opera|baroque|chamber music|choral|symphony)$|classical$"; "i"))) as $g |
+    ($tracks | map(select(.composers | length > 0)) | length > 0 and all(.[]; (.credit | map(.id)) as $c | any(.composers[]; .id | IN($c[])))
+             and ([.[].composers[].id] | unique | length > 1 or ($tracks | any(.[]; .title | test(": |[Oo]p\\. ")))) ) as $credited |
+    if $g or $credited then "Classical" else "" end' <<<"$json")
+composers=""
+if [ -n "$genre" ] || [ "$(jq 'any(.[]; .composers | length > 0)' <<<"$tracks")" = true ]; then
+    composers=$(jq -r --argjson lead "$lead" '
+        def two: tostring | if length < 2 then "0" + . else . end;
+        def tidy: gsub("[\u2018\u2019]"; "\u0027") | gsub("\u2010"; "-");
+        (map(.credit[] | {(.id): .name}) | add // {}) as $credits |
+        def who: if .name == "[traditional]" then "Traditional" elif .name == "[anonymous]" then "Anonymous"
+                 elif $credits[.id] then $credits[.id]
+                 elif .name | test("[\u0370-\u1dff\u2e80-\uffff]") then .sort | split(", ") | reverse | join(" ")
+                 else .name end | tidy;
+        map(.composers | map(who) | join("; ")) as $c | ($c | length) as $n |
+        if all($c[]; . == $c[0]) and $c[0] != "" then "COMPOSER=\($c[0])" else
+            (range($n) | select($c[.] != "" and (. == 0 or $c[. - 1] != $c[.])) | . as $a |
+             ([range($a; $n) | select($c[.] != $c[$a])][0] // $n) as $b |
+             "COMPOSER.\($a + 1 + $lead | two)\(if $b - $a > 1 then "-\($b + $lead | two)" else "" end)=\($c[$a])"),
+            ([range($n) | select($c[.] == "") | . + 1 + $lead | two] | if length > 0 then "# No composer in MusicBrainz, add COMPOSER.NN=... for: " + join(" ") else empty end)
+        end' <<<"$tracks")
+    # Genre unknown: only offered, as comments.
+    [ -n "$genre" ] || composers=$(printf '# If classical:\n%s\n' "$composers" | sed 's/^COMPOSER/# &/')
+fi
+
 mkdir -p "$dir"
-jq -r --arg q "'" --argjson o "$ojson" --argjson tracks "$tracks" --argjson lead "$lead" --argjson tail "$tail" --arg atmos "$isatmos" '
+jq -r --arg genre "$genre" --arg composers "$composers"  --arg q "'" --argjson o "$ojson" --argjson tracks "$tracks" --argjson lead "$lead" --argjson tail "$tail" --arg atmos "$isatmos" '
     def straight: gsub("[\u2018\u2019]"; $q) | gsub("[\u201c\u201d]"; "\"") | gsub("\u2010"; "-");
     def blank: if . == null or . == "" then null else . end;
     ($o."release-group"."first-release-date" | blank // $o.date | blank // "") as $first |
@@ -104,6 +140,8 @@ jq -r --arg q "'" --argjson o "$ojson" --argjson tracks "$tracks" --argjson lead
     "ARTIST=" + ([."artist-credit"[] | .name + (.joinphrase // "")] | join("") | straight),
     "ALBUM=" + ($o.title | straight),
     "YEAR=" + $first[0:4],
+    "GENRE=\($genre)",
+    (if $composers == "" then empty else $composers end),
     "MUSICBRAINZ_ALBUMID=\(.id)",
     ([.relations[]?.url.resource? // empty | capture("discogs\\.com/release/(?<i>[0-9]+)").i][0] // empty | "DISCOGS_RELEASE_ID=\(.)"),
     (if $atmos == "true" or (.date // "")[0:4] != $first[0:4] then
@@ -121,6 +159,8 @@ jq -r --arg q "'" --argjson o "$ojson" --argjson tracks "$tracks" --argjson lead
 ' <<<"$json" >"$out.part"
 mv "$out.part" "$out"
 echo "mbalbum: wrote $out"
+[ -n "$genre" ] || echo "mbalbum: fill in GENRE (Classical needs composers too)"
+case $composers in *'# No composer'*) echo "mbalbum: some tracks have no composer in MusicBrainz: see album.txt" ;; esac
 
 # --- cover ------------------------------------------------------------------------------------
 cover="$dir/Cover.jpg"

@@ -36,7 +36,7 @@ def scan(idx, arg='', search='', order=0, kind='library', down=0):
     r = subprocess.run([exe, kind, idx, arg, search, str(order), str(down)], capture_output=True, text=True, timeout=60)
     if r.returncode:
         sys.exit(f'atmostest failed ({r.returncode}): {r.stderr[-500:]}')
-    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, found=[], marked=[], raw=r.stdout)
+    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, composers={}, found=[], marked=[], raw=r.stdout)
     for line in r.stdout.splitlines():
         kind, _, rest = line.partition(' ')
         if kind == 'known':
@@ -46,6 +46,9 @@ def scan(idx, arg='', search='', order=0, kind='library', down=0):
         if kind == 'starts':
             p, _, times = rest.partition(' | ')
             d['starts'][p] = [float(x) for x in times.split()]
+        if kind == 'composers':
+            p, names, album = rest.split(' | ')
+            d['composers'][os.path.basename(p)] = (names, album)
         if kind in ('found', 'marked'):
             d[kind].append(rest)
         if kind == 'root':
@@ -180,6 +183,50 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     check('WavPack rather than the same in WAV', s['albums'][3][8].endswith('a.wv'), True)
     shutil.rmtree(f'{sets}/Box/disc2')
     check('a disc removed', [a[7] for a in scan(f'{t}/idx2')['albums']][0], '2')
+
+    # Composers: of each track, of all, or names that only the album has.
+    c, ci = f'{t}/composers', f'{t}/idx_composers'
+    for n, (title, who) in enumerate((('Trio: I. Allegro', 'Ada Bell (1801-1870)'), ('Trio: II. Largo', 'Ada Bell (1801-1870)'),
+                                      ('Song', 'Zoë Ray; Cy Fox'), ('Air', 'Anonymous (Sigr. Opus)')), 1):
+        make(f'{c}/mixed/{n}.wv', title=title, composer=who, album='Mixed', artist='P', track=n)
+    make(f'{c}/none/1.wv', title='X', album='None', artist='P', track=1)
+    make(f'{c}/none/2.wv', title='Y', album='None', artist='P', track=2)
+    picture(f'{c}/none/Cover.jpg', 'red')
+    for name, tag, cue in (('one', 'Ada Bell (b. 1977)', ('', '')), ('list', 'Ada Bell; Cy Fox', ('', '')), ('sheet', 'Ada Bell; Cy Fox', ('Cy Fox', 'Ada Bell'))):
+        make(f'{c}/{name}/{name}.wv', secs=2, composer=tag)
+        with open(f'{c}/{name}/{name}.cue', 'w') as f:
+            f.write(f'PERFORMER "P"\nTITLE "{name}"\nFILE "{name}.wv" WAVE\n' + ''.join(
+                f'  TRACK 0{i + 1} AUDIO\n    TITLE "T{i + 1}"\n' + (f'    SONGWRITER "{w}"\n' if w else '') + f'    INDEX 01 00:0{i}:00\n' for i, w in enumerate(cue)))
+    for d, who in ((1, 'Ada Bell'), (2, 'Cy Fox')):
+        for n in (1, 2):
+            make(f'{c}/Set/disc{d}/{n}.wv', title=f'D{d} T{n}', composer=who, album='Set', artist='P', track=n)
+    for n, who in ((1, 'Ada Bell'), (2, None), (3, None), (4, 'Wrong')):   # named in album.txt
+        make(f'{c}/text/{n}.wv', title=f'X{n}', album='Text', artist='P', track=n, **({'composer': who} if who else {}))
+    with open(f'{c}/text/album.txt', 'w') as f:
+        f.write('# COMPOSER.01=No\r\nGENRE=Classical\r\nCOMPOSER=Dot Lee\r\nCOMPOSER.03-04=Cy Fox (b. 1950); Ada Bell\r\nCOMPOSER.09=Nobody\r\n01 COMPOSER=No\r\n')
+    s = scan(ci, c)
+    want = {'mixed': ('Ada Bell/Ada Bell/Zoë Ray, Cy Fox/Anonymous (Sigr. Opus)', '-'), 'none': ('', '-'), 'one.wv': ('Ada Bell/Ada Bell', '-'),
+            'list.wv': ('', 'Ada Bell, Cy Fox'), 'sheet.wv': ('Cy Fox/Ada Bell', '-'), 'text': ('Ada Bell/Dot Lee/Cy Fox, Ada Bell/Cy Fox, Ada Bell', '-'), 'disc1': ('Ada Bell/Ada Bell', '-'), 'disc2': ('Cy Fox/Cy Fox', '-')}
+    check('composers: tags, cue sheet, album only', s['composers'], want)
+    for q, titles, marked in (('bell', ['list', 'Mixed', 'one', 'Set', 'sheet', 'Text'], ['Trio: I. Allegro', 'Trio: II. Largo', 'D1 T1', 'D1 T2', 'T2', 'X1', 'X3', 'X4']),
+                              ('zoe fox', ['Mixed'], ['Song']), ('bell largo', ['Mixed'], ['Trio: II. Largo'])):
+        r = scan(ci, search=q)
+        check(f'composers: search {q!r}', (sorted(r['titles'], key=str.lower), sorted(r['marked'])), (titles, sorted(marked)))
+    stamp = lambda: {x: os.stat(f'{ci}/covers/{x}').st_mtime_ns for x in os.listdir(f'{ci}/covers')}   # written when an album is read
+    was = stamp()
+    scan(ci)
+    check('composers: an album without any is not read again', (len(was), stamp()), (1, was))
+    with open(f'{ci}/index.plist', 'rb') as f:
+        d = plistlib.load(f)
+    for a in d['albums']:
+        a.pop('composers', None), a.pop('composer', None)
+    with open(f'{ci}/index.plist', 'wb') as f:
+        plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
+    n = scan(ci)
+    check('composers: older index', (n['composers'], n['albums'], stamp() != was), (want, s['albums'], True))
+    with open(f'{c}/text/album.txt', 'w') as f:
+        f.write('COMPOSER=Ada Bell; Cy Fox\n')   # a list: doesn't say who wrote which
+    check('composers: album.txt changed', scan(ci)['composers']['text'], ('Ada Bell///Wrong', '-'))
 
     m, mi = f'{t}/films', f'{t}/idx3'
     film(f'{m}/Blue.Train.2049.2017.1080p.BluRay.x264-GRP.mkv')

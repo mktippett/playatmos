@@ -10,6 +10,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) NSString *title;
 @property (readonly, nullable) NSString *performer;   // nil: same as the album's
 @property (readonly) double start;                    // seconds, player time
+@property (copy, nullable) NSString *composer;         // as in the tag or cue sheet; for people: trackComposers
 - (instancetype)initWithNumber:(int)number title:(NSString *)title performer:(nullable NSString *)performer start:(double)start;
 @end
 
@@ -19,6 +20,17 @@ NSUInteger trackIndexAt(NSArray<MediaTrack *> *tracks, double t);
 /// For each track the work it belongs to, @"" if none: the longest text before a ": " that it shares
 /// with a neighbor ("Quartet No. 9: I. Allegro", "Quartet No. 9: II. Andante").
 NSArray<NSString *> *trackWorks(NSArray<MediaTrack *> *tracks);
+
+/// A composer tag as shown: "A; B" -> "A, B", without dates of birth and death; nil if there is nothing in it.
+NSString *_Nullable composerNames(NSString *_Nullable tag);
+/// For each track its composer as shown, @"" if unknown; empty if none is known. The album's tag counts for all
+/// tracks only if it is a single name: a list doesn't say who wrote which.
+NSArray<NSString *> *trackComposers(NSArray<MediaTrack *> *tracks, NSString *_Nullable albumTag);
+/// The one composer of all tracks, else `albumNames` if nothing is known for single tracks, else nil.
+NSString *_Nullable commonComposer(NSArray<NSString *> *composers, NSString *_Nullable albumNames);
+/// What a list says of composers that differ, @"" for nothing: at each track, and in `headings` at the first track
+/// of each work for the work. From trackComposers and trackWorks.
+NSArray<NSString *> *composerNotes(NSArray<NSString *> *composers, NSArray<NSString *> *works, NSArray<NSString *> *_Nonnull *_Nonnull headings);
 
 /// A folder for one disc of a set, by its name: "disc1", "CD 2", "02".
 BOOL isDiscFolder(NSString *folder);
@@ -32,7 +44,7 @@ NSString *_Nullable yearIn(NSString *_Nullable date);
 @interface CueSheet : NSObject
 @property (readonly) NSString *path;        // the .cue
 @property (readonly) NSString *audioPath;
-@property (readonly, nullable) NSString *title, *performer, *year;   // year: REM DATE
+@property (readonly, nullable) NSString *title, *performer, *year, *composer;   // year: REM DATE; composer: SONGWRITER
 @property (readonly) NSArray<MediaTrack *> *tracks;
 
 /// Open a .cue. The audio file is looked up by name in the cue's own folder; fails if it
