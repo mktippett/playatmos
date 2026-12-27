@@ -116,18 +116,25 @@ AlbumPart *probePart(NSString *path) {
 
 // Composers from the folder's album.txt (docs/converting.md), for files whose tags lack them: COMPOSER.01-05=… for these
 // tracks, which wins over a tag; COMPOSER=… for those still without, if it is one name (a list doesn't say who wrote which).
+// atmos2wav's numbers count the disc's chapters: the first ones titled "-" were left out, and have no file here.
 static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
     NSData *d = [NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:@"album.txt"]];
     NSString *text = d.length && d.length < 1 << 20 ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
     if (!text) return;
     NSRegularExpression *line = [NSRegularExpression regularExpressionWithPattern:@"^\\uFEFF?COMPOSER(?:\\.(\\d{1,4})(?:-(\\d{1,4}))?)?=[ \\t]*(\\S.*?)\\s*$" options:NSRegularExpressionAnchorsMatchLines error:nil];
+    NSRegularExpression *leftOut = [NSRegularExpression regularExpressionWithPattern:@"^\\uFEFF?(\\d{1,4}) -\\r?$" options:NSRegularExpressionAnchorsMatchLines error:nil];
+    NSMutableIndexSet *out = [NSMutableIndexSet indexSet];
+    for (NSTextCheckingResult *m in [leftOut matchesInString:text options:0 range:NSMakeRange(0, text.length)])
+        [out addIndex:(NSUInteger)[text substringWithRange:[m rangeAtIndex:1]].integerValue];
+    NSInteger lead = 0;
+    while ([out containsIndex:(NSUInteger)lead + 1]) lead++;
     NSString *all = nil;
     for (NSTextCheckingResult *m in [line matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
         NSString *name = [text substringWithRange:[m rangeAtIndex:3]];
         if ([m rangeAtIndex:1].location == NSNotFound) { all = [name containsString:@";"] ? nil : name; continue; }
         NSInteger a = [text substringWithRange:[m rangeAtIndex:1]].integerValue;
         NSInteger b = [m rangeAtIndex:2].location == NSNotFound ? a : [text substringWithRange:[m rangeAtIndex:2]].integerValue;
-        for (NSInteger i = MAX(a, 1); i <= MIN(b, (NSInteger)parts.count); i++) parts[(NSUInteger)i - 1]->composer = name;
+        for (NSInteger i = MAX(a - lead, 1); i <= MIN(b - lead, (NSInteger)parts.count); i++) parts[(NSUInteger)i - 1]->composer = name;
     }
     for (AlbumPart *p in parts) if (!p->composer.length) p->composer = all;
 }

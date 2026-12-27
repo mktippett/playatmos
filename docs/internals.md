@@ -164,8 +164,8 @@ inside an `.idx` is its own track.
   title is cut before the name is. A list in the tag of a
   one-file album doesn't say who wrote which track, so it is only searched and shown in Info; `SONGWRITER` under
   each `TRACK` of the cue sheet places the names. For a folder of tracks they can stand in its `album.txt` instead
-  of the tags, which saves rewriting large WAVs: `COMPOSER.01-05=…` (tracks counted in playing order; wins over a
-  tag) and `COMPOSER=…` for all without a name.
+  of the tags, which saves rewriting large WAVs: `COMPOSER.01-05=…` (tracks counted in playing order, or as the
+  disc's chapters if the file lists the first ones as left out, `01 -`; wins over a tag) and `COMPOSER=…` for all without a name.
   Films show a composer only in Info.
 
 ## What has been verified

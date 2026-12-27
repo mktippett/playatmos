@@ -121,7 +121,10 @@ for i in $(seq $first $last); do
         case "; $names; " in *"; $p; "*) ;; *) names="$names${names:+; }$p" ;; esac
     done <<<"$(printf '%s\n' "$c" | sed 's/ *; */;/g' | tr ';' '\n')"
 done
-if [ ${#composers[@]} -gt 0 ] && [ -z "$composer" ]; then extra+=("COMPOSER=$names"); fi
+# The album's tag: all the names.  One name there counts for every track, so not if some have none.
+if [ ${#composers[@]} -gt 0 ] && [ -z "$composer" ] && [ -n "$names" ]; then
+    case "$missing/$names" in /*|*';'*) extra+=("COMPOSER=$names") ;; esac
+fi
 case $(printf %s "$genre" | tr '[:upper:]' '[:lower:]') in *classical*)
     [ -z "$missing" ] || die "$meta: classical music needs a composer for every track (COMPOSER=… or COMPOSER.01-04=…); missing for:$missing" ;;
 esac

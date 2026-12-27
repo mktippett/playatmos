@@ -204,9 +204,14 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
         make(f'{c}/text/{n}.wv', title=f'X{n}', album='Text', artist='P', track=n, **({'composer': who} if who else {}))
     with open(f'{c}/text/album.txt', 'w') as f:
         f.write('# COMPOSER.01=No\r\nGENRE=Classical\r\nCOMPOSER=Dot Lee\r\nCOMPOSER.03-04=Cy Fox (b. 1950); Ada Bell\r\nCOMPOSER.09=Nobody\r\n01 COMPOSER=No\r\n')
+    for n in (1, 2, 3):   # atmos2wav's numbers count chapters, and it left out the first two
+        make(f'{c}/stubs/{n}.wv', title=f'S{n}', album='Stubs', artist='P', track=n)
+    with open(f'{c}/stubs/album.txt', 'w') as f:
+        f.write('COMPOSER.03-04=Eve Low\r\nCOMPOSER.05=Gus Orr\r\n01 -\r\n02 -\r\n03 S1\r\n04 S2\r\n05 S3\r\n06 -\r\n')
     s = scan(ci, c)
     want = {'mixed': ('Ada Bell/Ada Bell/Zoë Ray, Cy Fox/Anonymous (Sigr. Opus)', '-'), 'none': ('', '-'), 'one.wv': ('Ada Bell/Ada Bell', '-'),
-            'list.wv': ('', 'Ada Bell, Cy Fox'), 'sheet.wv': ('Cy Fox/Ada Bell', '-'), 'text': ('Ada Bell/Dot Lee/Cy Fox, Ada Bell/Cy Fox, Ada Bell', '-'), 'disc1': ('Ada Bell/Ada Bell', '-'), 'disc2': ('Cy Fox/Cy Fox', '-')}
+            'list.wv': ('', 'Ada Bell, Cy Fox'), 'sheet.wv': ('Cy Fox/Ada Bell', '-'), 'text': ('Ada Bell/Dot Lee/Cy Fox, Ada Bell/Cy Fox, Ada Bell', '-'), 'stubs': ('Eve Low/Eve Low/Gus Orr', '-'),
+            'disc1': ('Ada Bell/Ada Bell', '-'), 'disc2': ('Cy Fox/Cy Fox', '-')}
     check('composers: tags, cue sheet, album only', s['composers'], want)
     for q, titles, marked in (('bell', ['list', 'Mixed', 'one', 'Set', 'sheet', 'Text'], ['Trio: I. Allegro', 'Trio: II. Largo', 'D1 T1', 'D1 T2', 'T2', 'X1', 'X3', 'X4']),
                               ('zoe fox', ['Mixed'], ['Song']), ('bell largo', ['Mixed'], ['Trio: II. Largo'])):

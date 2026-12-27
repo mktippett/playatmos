@@ -101,7 +101,7 @@ def main():
         f"YEAR={rel[:4]}",
     ]
     lines.append("GENRE=Classical")
-    if by[0] and len(set(by)) == 1:
+    if by[0] and len(set(by)) == 1 and ";" not in by[0]:   # several names for the album don't say who wrote what
         lines.append(f"COMPOSER={by[0]}")
     else:
         i = 0

@@ -21,7 +21,8 @@
 #
 # With file.mkv it prints each track's MusicBrainz length next to the MKV chapter's and flags
 # differences over 2 s or a different count: a wrong release, or chapters that aren't tracks.
-# Surplus chapters under 15 s at the start or end get the title "-", which atmos2wav leaves out.
+# Surplus chapters under 15 s at the start or end get the title "-", which atmos2wav leaves out;
+# the tracks' lengths decide which end they are taken from.
 #
 #   -f   overwrite an existing album.txt
 #   -d   take only this disc of the release (box sets)
@@ -92,11 +93,20 @@ if [ -n "$mkv" ]; then
     command -v ffprobe >/dev/null || die "ffprobe not found"
     ch=$(ffprobe -v error -show_entries chapter=start_time,end_time -of csv=p=0 "$mkv" |
          awk -F, '{ printf "%.1f ", $2 - $1 }')
-    read -r lead tail <<<"$(awk -v ch="$ch" -v n="$n" 'BEGIN {
-        k = split(ch, c, " "); a = 1; b = k
-        while (b - a + 1 > n && c[a] < 15) a++
-        while (b - a + 1 > n && c[b] < 15) b--
-        if (b - a + 1 == n) print a - 1, k - b; else print 0, 0 }')"
+    # Of the possible splits, the one whose chapters fit the tracks' lengths best (each counted up to
+    # 30 s, so that one odd track doesn't decide); if equal, the one with most at the start.
+    len=$(jq -r 'map(.length / 1000 | tostring) | join(" ")' <<<"$tracks")
+    read -r lead tail <<<"$(awk -v ch="$ch" -v len="$len" -v n="$n" 'BEGIN {
+        k = split(ch, c, " "); split(len, t, " "); best = -1; lead = tail = 0
+        for (a = k - n; a >= 0; a--) {
+            ok = 1; off = 0
+            for (i = 1; i <= k; i++) {
+                if (i <= a || i > a + n) { if (c[i] >= 15) ok = 0; continue }
+                if (t[i - a] > 0) { d = c[i] - t[i - a]; if (d < 0) d = -d; off += d > 30 ? 30 : d }
+            }
+            if (ok && (best < 0 || off < best)) { best = off; lead = a; tail = k - n - a }
+        }
+        print lead, tail }')"
 fi
 
 # Classical?  Then each track's composers, named as the release credits them if it does.
@@ -116,7 +126,7 @@ if [ -n "$genre" ] || [ "$(jq 'any(.[]; .composers | length > 0)' <<<"$tracks")"
                  elif .name | test("[\u0370-\u1dff\u2e80-\uffff]") then .sort | split(", ") | reverse | join(" ")
                  else .name end | tidy;
         map(.composers | map(who) | join("; ")) as $c | ($c | length) as $n |
-        if all($c[]; . == $c[0]) and $c[0] != "" then "COMPOSER=\($c[0])" else
+        if all($c[]; . == $c[0]) and $c[0] != "" and ($c[0] | contains(";") | not) then "COMPOSER=\($c[0])" else
             (range($n) | select($c[.] != "" and (. == 0 or $c[. - 1] != $c[.])) | . as $a |
              ([range($a; $n) | select($c[.] != $c[$a])][0] // $n) as $b |
              "COMPOSER.\($a + 1 + $lead | two)\(if $b - $a > 1 then "-\($b + $lead | two)" else "" end)=\($c[$a])"),
@@ -127,9 +137,10 @@ if [ -n "$genre" ] || [ "$(jq 'any(.[]; .composers | length > 0)' <<<"$tracks")"
 fi
 
 mkdir -p "$dir"
-jq -r --arg genre "$genre" --arg composers "$composers"  --arg q "'" --argjson o "$ojson" --argjson tracks "$tracks" --argjson lead "$lead" --argjson tail "$tail" --arg atmos "$isatmos" '
+jq -r --arg genre "$genre" --arg composers "$composers"  --arg q "'" --slurpfile orig <(printf '%s\n' "$ojson") --argjson tracks "$tracks" --argjson lead "$lead" --argjson tail "$tail" --arg atmos "$isatmos" '
     def straight: gsub("[\u2018\u2019]"; $q) | gsub("[\u201c\u201d]"; "\"") | gsub("\u2010"; "-");
     def blank: if . == null or . == "" then null else . end;
+    $orig[0] as $o |      # from a file: a big box is too long for an argument
     ($o."release-group"."first-release-date" | blank // $o.date | blank // "") as $first |
     def two: tostring | if length < 2 then "0" + . else . end;
     "# Draft from MusicBrainz release \(.id): check before use",
