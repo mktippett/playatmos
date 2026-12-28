@@ -3,6 +3,7 @@
 #import <Cocoa/Cocoa.h>
 #import "Library.h"
 #import "PlayerBar.h"
+#import "TrackList.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -20,6 +21,14 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) BOOL hasFolders;    // in either section
 @property (nonatomic, copy, nullable) NSString *playingPath;    // of the open item; its album is marked
 @property (nonatomic) NSUInteger playingTrack;                  // in it, NSNotFound: none
+/// Whether the open item is an album listed under Music, so that it has a page.
+@property (readonly) BOOL playingHasPage;
+/// To the page of the playing album, and from there back to what was shown before. NO if it has none.
+- (BOOL)togglePlayingPage;
+/// What the bar's queue button lists.
+@property (nonatomic, copy) NSArray<ListRow *> *queueRows;
+@property (copy, nullable) void (^onQueueRow)(ListRow *);
+@property (copy, nullable) void (^onClearQueue)(void);
 /// How much of a film has been watched, 0 to 1; asked when the grid is drawn.
 @property (copy, nullable) double (^watched)(NSString *path);
 - (void)show;            // and look for changes

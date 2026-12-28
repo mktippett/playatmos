@@ -54,6 +54,9 @@ HOOK = r'''
                 for (NSString *p in [(LibraryAlbum *)[[_library valueForKey:@"_shown"] objectAtIndex:[c[@"args"][0] unsignedIntegerValue]] paths]) [a addObject:[NSURL fileURLWithPath:p]];
                 _library.onPlay(a, [c[@"args"][1] boolValue], [[_library valueForKey:@"_section"] selectedSegment] == 1); }
             if ([k isEqual:@"bar"]) { PlayerBar *b = _library.bar; void (^h)(void) = [@{@"play": b.onPlayPause, @"next": b.onNext, @"prev": b.onPrevious, @"open": b.onOpen} objectForKey:c[@"args"][0]]; h(); }
+            if ([k isEqual:@"queue"]) [(NSButton *)[_library.bar valueForKey:@"_open"] performClick:nil];
+            if ([k isEqual:@"qrow"] || [k isEqual:@"qclear"]) { TrackListView *l = (TrackListView *)((NSPopover *)[_library valueForKey:@"_queueList"]).contentViewController.view;
+                if ([k isEqual:@"qclear"]) l.onClear(); else l.onPlay(l.rows[[c[@"args"][0] unsignedIntegerValue]]); }
             if ([k isEqual:@"resize"]) [_library.window setContentSize:NSMakeSize([c[@"args"][0] doubleValue], [c[@"args"][1] doubleValue])];
             if ([k isEqual:@"edit"])   // the Edit menu's command for ⌘ and this key; given to the window itself, since only the front app has a key window
                 for (NSMenuItem *m in [[NSApp.mainMenu.itemArray filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"submenu.title == 'Edit'"]].firstObject submenu].itemArray)
@@ -144,7 +147,11 @@ HOOK = r'''
             NSPopover *vl = [_library valueForKey:@"_versionList"];
             NSButton *vb = _library ? [[_library valueForKey:@"_page"] valueForKey:@"_versionsButton"] : nil;
             NSButton *fb = [_library valueForKey:@"_filterButton"], *bb = [_library valueForKey:@"_back"];
-            NSDictionary *s = @{ @"vbutton": !vb || vb.hidden ? @"" : vb.title, @"vlist": vl.shown ? ((VersionList *)vl.contentViewController).summary : @"", @"filter": !fb || fb.hidden ? @"" : fb.title, @"back": @(bb && !bb.hidden), @"backs": @([[_library valueForKey:@"_backs"] count]), @"problems": !pb || pb.hidden ? @"" : pb.title, @"listed": pl.shown ? @([(NSTableView *)((NSScrollView *)pl.contentViewController.view).documentView numberOfRows]) : @0, @"panel": asked ? asked.directoryURL.lastPathComponent ?: @"?" : @"", @"asks": asked.message ?: @"", @"problem": [self openItem].problem ?: @"", @"hits": hits, @"focus": !_library ? @"" : fr == hg ? @"grid" : [fr isKindOfClass:NSText.class] ? @"search" : fr == ((AlbumPage *)[_library valueForKey:@"_page"]).keyView ? @"page" : @"?",
+            NSPopover *ql = [_library valueForKey:@"_queueList"];
+            NSMutableArray *queued = [NSMutableArray array];
+            if (ql.shown) for (ListRow *r in ((TrackListView *)ql.contentViewController.view).rows) [queued addObject:[NSString stringWithFormat:@"%@%@", r.playing ? @">" : @"", r.title]];
+            NSDictionary *s = @{ @"queued": queued, @"backtitle": _library ? ((AlbumPage *)[_library valueForKey:@"_page"]).backTitle : @"", @"section": @([[_library valueForKey:@"_section"] selectedSegment]),
+                @"vbutton": !vb || vb.hidden ? @"" : vb.title, @"vlist": vl.shown ? ((VersionList *)vl.contentViewController).summary : @"", @"filter": !fb || fb.hidden ? @"" : fb.title, @"back": @(bb && !bb.hidden), @"backs": @([[_library valueForKey:@"_backs"] count]), @"problems": !pb || pb.hidden ? @"" : pb.title, @"listed": pl.shown ? @([(NSTableView *)((NSScrollView *)pl.contentViewController.view).documentView numberOfRows]) : @0, @"panel": asked ? asked.directoryURL.lastPathComponent ?: @"?" : @"", @"asks": asked.message ?: @"", @"problem": [self openItem].problem ?: @"", @"hits": hits, @"focus": !_library ? @"" : fr == hg ? @"grid" : [fr isKindOfClass:NSText.class] ? @"search" : fr == ((AlbumPage *)[_library valueForKey:@"_page"]).keyView ? @"page" : @"?",
                 @"caret": @([fr isKindOfClass:NSTextView.class] ? (NSInteger)((NSTextView *)fr).selectedRange.location : -1), @"n": c[@"n"], @"items": names, @"bad": bad, @"cur": @(_cur), @"track": _trackIndex == NSNotFound ? @(-1) : @(_trackIndex),
                 @"pos": @([self position]), @"playing": @(_player.rate != 0), @"opening": @(_opening), @"restored": @(_restored), @"rows": rows,
                 @"list": @(!_list.hidden), @"button": @(!_listButton.hidden), @"left": _listButton.title, @"height": @(_win.contentView.frame.size.height),
@@ -317,7 +324,7 @@ def cases(t):
             (6, 'state', [], {'window': False, 'playing': True, 'bar': 'Été | Zoë · One | 7.1.4 · WavPack · 48 kHz · 32-bit | 0:04 | playing'}),
             (6.2, 'bar', ['play'], {'playing': False}), (6.4, 'bar', ['next'], {'track': 1, 'bar': 'Hiver | Zoë · One | 7.1.4 · WavPack · 48 kHz · 32-bit | 0:04 | paused'}),
             (6.8, 'seek', [1], {'pos': lambda p: 4.9 < p < 5.1}),   # in the track
-            (7, 'volume', [.01], {'volume': 1}), (7.2, 'bar', ['open'], {'window': True}), (7.6, 'bar', ['open'], {'window': False, 'library': True}),
+            (7, 'volume', [.01], {'volume': 1}), (7.2, 'bar', ['open'], {'window': False, 'page': lambda p: p.startswith('One') and '>Hiver' in p}), (7.6, 'bar', ['open'], {'window': False, 'library': True, 'page': ''}),
             (7.8, 'add', [film], {}), (8, 'bar', ['next'], {'cur': 1, 'opening': True}),
             (11, 'state', [], {'window': True, 'playing': True}),   # a film needs the player
             (11.2, 'closeplayer', [], {'window': False, 'playing': False}),
@@ -326,6 +333,23 @@ def cases(t):
             (14.4, 'open', [0, False], {}), (16.5, 'state', [], {'playing': True, 'window': False}),
             (16.7, 'closelibrary', [], {'library': False, 'window': True, 'playing': True})], [   # else the music would stop
             (3, 'state', [], {'library': False, 'window': True, 'restored': True})]],
+        'bar: page and queue': [[
+            (.5, 'library', [f'{t}/lib'], {}), (.6, 'closeplayer', [], {}), (.7, 'section', [1], {}), (.8, 'library', [f'{t}/films'], {}), (1, 'section', [0], {}),
+            (3, 'open', [1, False], {}), (5, 'bar', ['play'], {'playing': False}),
+            (5.2, 'search', ['two'], {'albums': ['Two']}), (5.4, 'bar', ['open'], {'page': lambda p: p.startswith('One'), 'backtitle': 'Albums', 'window': False}),   # not among what the search found
+            (5.6, 'key', ['\x1b'], {'page': '', 'query': 'two', 'albums': ['Two']}),
+            (5.8, 'page', [0], {'page': lambda p: p.startswith('Two')}), (6, 'bar', ['open'], {'page': lambda p: p.startswith('One'), 'backtitle': 'Back'}),
+            (6.2, 'bar', ['open'], {'page': lambda p: p.startswith('Two'), 'backtitle': 'Albums', 'query': 'two'}), (6.4, 'page', [-1], {}), (6.5, 'search', [''], {}),
+            (6.6, 'page', [1], {'page': lambda p: p.startswith('One')}), (6.8, 'bar', ['open'], {'page': lambda p: p.startswith('One')}), (7, 'key', ['\x1b'], {'page': ''}),   # opened by hand: stays
+            (7.2, 'section', [1], {}), (7.3, 'search', ['film'], {'albums': ['Little Film']}), (7.5, 'bar', ['open'], {'section': 0, 'page': lambda p: p.startswith('One'), 'backtitle': 'Movies'}),
+            (7.7, 'name', [0, 1], {'filter': 'Zoë', 'page': ''}), (8, 'goback', [], {'page': lambda p: p.startswith('One'), 'backtitle': 'Movies'}),   # over the artist and back
+            (8.2, 'bar', ['open'], {'section': 1, 'page': '', 'query': 'film', 'albums': ['Little Film']}), (8.4, 'section', [0], {}),
+            (8.6, 'queue', [], {}), (9.4, 'state', [], {'queued': ['Now Playing', '>One', 'Nothing queued']}),
+            (9.5, 'add', [a2, a10], {'queued': ['Now Playing', '>One', 'Queue', 'a2.flac', 'a10.flac']}),
+            (9.7, 'qrow', [1], {'cur': 0, 'playing': False}),   # what is open doesn't start again
+            (9.9, 'qrow', [4], {'cur': 2, 'opening': True}), (12, 'state', [], {'playing': True, 'window': False, 'queued': lambda r: r[0] == 'Now Playing' and r[2] == 'Nothing queued'}),
+            (12.2, 'add', [a2], {}), (12.4, 'qclear', [], {'items': ['One.wv', 'a2.flac', 'a10.flac']}), (12.6, 'queue', [], {}), (13.4, 'state', [], {'queued': []}),
+            (13.6, 'bar', ['open'], {'window': True, 'page': ''})]],   # not in the library: the player
         'search': [[
             (.5, 'library', [f'{t}/lib'], {}), (3, 'key', ['f', 'cmd'], {'focus': 'search', 'hits': ['', '']}),
             (3.2, 'type', ['hiv'], {'albums': ['One'], 'hits': ['♪ Hiver'], 'focus': 'search', 'caret': 3}),
@@ -486,7 +510,8 @@ def shots(t, folder):
              (28.6, 'name', [0, 1], {}), snap(29.4, 'artist-filter'), (29.5, 'resize', [700, 480], {}), snap(30.2, 'artist-filter-narrow'), (30.3, 'page', [1], {}), snap(31, 'artist-page-narrow'), (31.1, 'resize', [980, 640], {}), (31.2, 'page', [-1], {}), (31.3, 'all', [], {}),
              (31.32, 'library', [f'{t}/vers'], {}), (31.34, 'search', ['same'], {}), (33.4, 'page', [0], {}), (33.5, 'versions', [], {}), (34.2, 'snaplist', [f'{folder}/versions.tiff', '_versionList'], {}), snap(34.3, 'versions-page'),
              (34.4, 'versions', [], {}), (34.5, 'resize', [700, 480], {}), snap(35, 'versions-page-narrow'), (35.1, 'resize', [980, 640], {}), (35.2, 'page', [-1], {}),
-             (35.4, 'search', [''], {}), (35.6, 'problems', [], {}), (36.6, 'snaplist', [f'{folder}/problems.tiff'], {}), snap(36.8, 'problems-window')]]
+             (35.4, 'search', [''], {}), (35.6, 'problems', [], {}), (36.6, 'snaplist', [f'{folder}/problems.tiff'], {}), snap(36.8, 'problems-window'),
+             (37, 'problems', [], {}), (37.2, 'add', [f'{t}/a2.flac', f'{t}/a10.flac'], {}), (37.4, 'queue', [], {}), (38.2, 'snaplist', [f'{folder}/queue.tiff', '_queueList'], {})]]
 
 
 def run_case(tmp, name, launches, exe, suite, verbose):

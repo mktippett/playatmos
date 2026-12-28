@@ -38,6 +38,8 @@ typedef NS_ENUM(NSInteger, ListRowKind) {
 @property (nonatomic, copy) NSArray<ListRow *> *rows;
 @property (readonly) NSView *keyView;            // takes the keyboard
 - (void)selectFirstFound;                        // and scroll there
+- (void)scrollToPlaying;
+@property (nonatomic) BOOL playsOnClick;         // a single click plays, too
 @property (readonly) CGFloat naturalHeight;      // enough for every row
 @end
 

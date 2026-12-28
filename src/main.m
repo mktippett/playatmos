@@ -622,7 +622,13 @@ static NSArray<NSURL *> *askForFiles(NSString *prompt) {
     bar.onPlayPause = ^{ [ws togglePlay:nil]; };
     bar.onPrevious = ^{ [ws previousTrack:nil]; };
     bar.onNext = ^{ [ws nextTrack:nil]; };
-    bar.onOpen = ^{ [ws togglePlayer]; };
+    // Music in the library has a page there; films, and music from elsewhere, have only the player.
+    bar.onOpen = ^{ AppDelegate *s = ws; if (s && ![s->_library togglePlayingPage]) [s togglePlayer]; };
+    _library.onQueueRow = ^(ListRow *r) {
+        AppDelegate *s = ws;
+        if (r.item != [s openItem] || r.item.problem) [s playRow:r andPlay:YES];   // a click on what plays must not start it again
+    };
+    _library.onClearQueue = ^{ [ws clearUpcoming:nil]; };
     bar.onSeek = ^(double t) { AppDelegate *s = ws; [s seekTo:t + [s shownTrack].start]; };
     bar.onVolume = ^(float v) { AppDelegate *s = ws; if (s) s->_volume = s->_player.volume = v; };   // also while nothing is open yet
     // Closing the last window quits, and the library is there again next time; but music goes on, in the player.
@@ -667,7 +673,9 @@ static NSArray<NSURL *> *askForFiles(NSString *prompt) {
     if (!_library) return;
     _library.barShown = [self openItem] != nil;
     _library.playingTrack = _tracks.count ? _trackIndex : 0;
+    _library.queueRows = [self queueRows];
     if (!_library.barShown) return;
+    _library.bar.opensAlbum = _library.playingHasPage;
     BOOL ready = _seg && !_opening;
     NSString *work = [self shownTrack] ? _works[_trackIndex] : nil;
     NSMutableArray *d = [NSMutableArray array];
@@ -882,6 +890,25 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
             r.playing = k == _trackIndex;
         }
     }
+    return rows;
+}
+// For the library's bar: what plays and what follows; the tracks are on the album's page.
+- (NSArray<ListRow *> *)queueRows {
+    NSMutableArray<ListRow *> *rows = [NSMutableArray array];
+    if (_cur < 0) return rows;
+    ListRow *(^add)(ListRowKind, QueueItem *, NSString *) = ^(ListRowKind kind, QueueItem *it, NSString *title) {
+        ListRow *r = [ListRow new];
+        r.kind = kind; r.item = it; r.title = title; r.note = it.problem;
+        [rows addObject:r];
+        return r;
+    };
+    add(ListRowWork, nil, @"Now Playing");
+    ListRow *now = add(ListRowItem, [self openItem], [self openItem].name);
+    now.playing = ![self openItem].problem;
+    if (now.playing && [self shownTrack]) now.note = [self shortTitle:_trackIndex];
+    if (![self upcoming]) { add(ListRowWork, nil, @"Nothing queued").past = YES; return rows; }
+    add(ListRowQueue, nil, @"Queue");
+    for (NSUInteger i = (NSUInteger)(_cur + 1); i < _items.count; i++) add(ListRowItem, _items[i], _items[i].name);
     return rows;
 }
 - (double)endOfTrack:(NSUInteger)k { return k + 1 < _tracks.count ? _tracks[k + 1].start : _seg.duration; }

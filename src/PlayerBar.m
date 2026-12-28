@@ -7,6 +7,7 @@
     NSButton *_previous, *_play, *_next, *_open;
     NSSlider *_time, *_volume;
     double _seconds;
+    BOOL _film;
 }
 
 static NSImage *symbol(NSString *name, NSString *what, CGFloat size) {
@@ -32,7 +33,6 @@ static NSTextField *label(CGFloat size, NSColor *color) {
     if (!(self = [super initWithFrame:r])) return nil;
     self.wantsLayer = YES;
     self.layer.backgroundColor = [NSColor colorWithWhite:0.15 alpha:1].CGColor;
-    self.toolTip = @"Show or hide the player";
     _cover = [NSImageView new];
     _cover.imageScaling = NSImageScaleProportionallyUpOrDown;
     _cover.contentTintColor = NSColor.secondaryLabelColor;
@@ -51,7 +51,8 @@ static NSTextField *label(CGFloat size, NSColor *color) {
     _previous = [self button:@"backward.end.fill" tip:@"Previous (⌘←)" size:14 action:@selector(previous:)];
     _play = [self button:@"play.fill" tip:@"Play or Pause (Space)" size:22 action:@selector(playPause:)];
     _next = [self button:@"forward.end.fill" tip:@"Next (⌘→)" size:14 action:@selector(next:)];
-    _open = [self button:@"rectangle.expand.vertical" tip:@"Show or hide the player" size:14 action:@selector(open:)];
+    _open = [self button:@"list.bullet" tip:@"Queue" size:14 action:@selector(pressed:)];
+    self.opensAlbum = NO;
     _time = [NSSlider sliderWithValue:0 minValue:0 maxValue:1 target:self action:@selector(seek:)];
     _time.continuous = NO;           // seeks once, where it is let go
     _volume = [NSSlider sliderWithValue:1 minValue:0 maxValue:1 target:self action:@selector(volume:)];
@@ -91,6 +92,12 @@ static NSTextField *label(CGFloat size, NSColor *color) {
     _detail.stringValue = detail;
     _format.stringValue = format ?: @"";
     for (NSTextField *l in @[_title, _detail, _format]) { l.hidden = !l.stringValue.length; l.toolTip = l.stringValue; }   // they may be cut off
+    if (film != _film) {
+        _film = film;
+        NSString *tip = film ? @"Show or hide the player" : @"Queue";
+        _open.image = symbol(film ? @"rectangle.expand.vertical" : @"list.bullet", tip, 14);
+        _open.toolTip = tip;
+    }
     _cover.image = cover ?: symbol(film ? @"film" : @"music.note", @"No cover", 24);
 }
 - (void)showTime:(double)t of:(double)length playing:(BOOL)playing volume:(float)volume {
@@ -111,6 +118,8 @@ static NSTextField *label(CGFloat size, NSColor *color) {
 - (void)previous:(id)s { if (_onPrevious) _onPrevious(); }
 - (void)next:(id)s { if (_onNext) _onNext(); }
 - (void)open:(id)s { if (_onOpen) _onOpen(); }
+- (void)pressed:(id)s { if (_film) [self open:s]; else if (_onQueue) _onQueue(_open); }
+- (void)setOpensAlbum:(BOOL)b { _opensAlbum = b; self.toolTip = b ? @"Show the album, or go back" : @"Show or hide the player"; }
 - (void)seek:(id)s { if (_onSeek) _onSeek(_time.doubleValue * _seconds); }
 - (void)volume:(id)s { if (_onVolume) _onVolume(_volume.floatValue); }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
@@ -120,5 +129,5 @@ static NSTextField *label(CGFloat size, NSColor *color) {
     return !v || [v isKindOfClass:NSButton.class] || [v isKindOfClass:NSSlider.class] ? v : self;
 }
 - (void)mouseDown:(NSEvent *)e {}
-- (void)mouseUp:(NSEvent *)e { if (NSPointInRect([self convertPoint:e.locationInWindow fromView:nil], self.bounds)) [self open:nil]; }
+- (void)mouseUp:(NSEvent *)e { if (e.clickCount < 2 && NSPointInRect([self convertPoint:e.locationInWindow fromView:nil], self.bounds)) [self open:nil]; }
 @end

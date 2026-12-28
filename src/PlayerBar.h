@@ -10,7 +10,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)showTime:(double)t of:(double)length playing:(BOOL)playing volume:(float)volume;
 - (void)enablePrevious:(BOOL)previous next:(BOOL)next;
 @property (copy, nullable) void (^onPlayPause)(void), (^onPrevious)(void), (^onNext)(void);
-@property (copy, nullable) void (^onOpen)(void);          // a click anywhere else: show or hide the player
+@property (copy, nullable) void (^onOpen)(void);          // a click anywhere else: the album's page, or the player
+@property (copy, nullable) void (^onQueue)(NSView *button);   // not for films: their button does the same as a click on the bar
+@property (nonatomic) BOOL opensAlbum;                    // what the click does, for the tooltip
 @property (copy, nullable) void (^onSeek)(double t);
 @property (copy, nullable) void (^onVolume)(float v);
 @property (readonly) NSString *summary;                   // for tests

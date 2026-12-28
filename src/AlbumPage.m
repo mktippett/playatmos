@@ -100,7 +100,7 @@
     ArtistLine *_artist;
     NSImageView *_cover;
     NSTextField *_title, *_facts, *_composer;   // _composer: over the tracks, if it is the same for all
-    NSButton *_versionsButton;
+    NSButton *_versionsButton, *_back;
     NSLayoutConstraint *_listUnderCover, *_listUnderComposer;
     TrackListView *_list;
 }
@@ -163,6 +163,7 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     __weak AlbumPage *ws = self;
     _artist.onClick = ^(LibraryFilter *f) { AlbumPage *s = ws; if (s.onArtist) s.onArtist(f); };
     _list.onPlay = ^(ListRow *r) { AlbumPage *s = ws; if (s.onTrack) s.onTrack(r.disc, r.track); };
+    _back = back;
     for (NSView *v in @[back, _cover, words, _composer, _list]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self addSubview:v]; }
     NSLayoutConstraint *size = [_cover.heightAnchor constraintEqualToConstant:200];
     size.priority = NSLayoutPriorityDefaultHigh;   // smaller in a low window
@@ -260,6 +261,12 @@ static NSString *_Nullable composerOf(LibraryAlbum *d) { return commonComposer(d
 }
 - (NSView *)keyView { return _list.keyView; }
 - (void)selectFirstFound { [_list selectFirstFound]; }
+- (void)scrollToPlaying { [_list scrollToPlaying]; }
+- (NSString *)backTitle { return _back.title; }
+- (void)setBackTitle:(NSString *)t {
+    _back.title = t ?: @"Albums";
+    _back.toolTip = t ? @"Back (Esc)" : @"Back to the albums (Esc)";
+}
 - (NSString *)summary {
     NSMutableArray *r = [NSMutableArray array];
     for (ListRow *x in _list.rows) {

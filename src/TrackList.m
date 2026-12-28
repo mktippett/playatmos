@@ -26,7 +26,7 @@
 @end
 @implementation ListTable
 - (void)keyDown:(NSEvent *)e {
-    if (e.keyCode == 36 || e.keyCode == 76) { [NSApp sendAction:self.doubleAction to:self.target from:self]; return; }   // Return, Enter
+    if (e.keyCode == 36 || e.keyCode == 76) { [NSApp sendAction:@selector(play:) to:self.target from:self]; return; }   // Return, Enter
     if (![NSApp.mainMenu performKeyEquivalent:e]) [super keyDown:e];
 }
 @end
@@ -111,6 +111,15 @@ static CGFloat rowHeight(ListRow *r) { return r.kind == ListRowItem || r.kind ==
         return;
     }
 }
+- (void)scrollToPlaying {
+    ListRow *now = [self playingRow];
+    if (now) [_table scrollRowToVisible:(NSInteger)[_rows indexOfObjectIdenticalTo:now]];
+}
+- (void)setPlaysOnClick:(BOOL)b {
+    _playsOnClick = b;
+    _table.action = b ? @selector(clicked:) : NULL;
+    _table.doubleAction = b ? NULL : @selector(play:);   // else a double click would play twice
+}
 - (CGFloat)naturalHeight {
     CGFloat h = 2 * kPad;
     for (ListRow *r in _rows) h += rowHeight(r);
@@ -120,6 +129,11 @@ static CGFloat rowHeight(ListRow *r) { return r.kind == ListRowItem || r.kind ==
 - (void)play:(id)s {
     NSInteger k = _table.clickedRow >= 0 ? _table.clickedRow : _table.selectedRow;
     if (k >= 0 && k < (NSInteger)_rows.count && [self tableView:_table shouldSelectRow:k] && self.onPlay) self.onPlay(_rows[(NSUInteger)k]);
+}
+- (void)clicked:(id)s {
+    NSEvent *e = NSApp.currentEvent;
+    if (e.type == NSEventTypeLeftMouseUp && e.clickCount > 1) return;   // the rows may have moved since the first
+    if (_table.clickedRow >= 0) [self play:s];
 }
 - (void)clear:(id)s { if (self.onClear) self.onClear(); }
 

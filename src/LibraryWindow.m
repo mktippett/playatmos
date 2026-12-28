@@ -240,7 +240,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     NSScrollView *_scroll;
     NSSearchField *_search;
     NSButton *_problems;            // their number; opens the list
-    NSPopover *_problemList, *_versionList;
+    NSPopover *_problemList, *_versionList, *_queueList;
     NSPopover *_closed;             // the one closed last,
     NSTimeInterval _closedAt, _pressedAt;   // when, and when the mouse was last pressed
     NSPopUpButton *_order, *_folders;
@@ -258,6 +258,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     NSButton *_filterButton;     // its name; a click shows all albums again
     NSButton *_back;             // to the page where the filter was clicked
     NSMutableArray<dispatch_block_t> *_backs;   // what the button does, the last one next
+    dispatch_block_t _leave;     // the page was opened from the bar: what to do after closing it, to show what was there before
 }
 
 - (instancetype)initWithMusic:(Library *)music movies:(Library *)movies prefs:(NSUserDefaults *)prefs tokenFile:(NSString *)tokenFile {
@@ -367,7 +368,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _grid.onClick = ^(NSIndexPath *p) { [ws showPage:p]; };
     _page = [AlbumPage new];
     _page.hidden = YES;
-    _page.onBack = ^{ [ws closePage]; };
+    _page.onBack = ^{ [ws leavePage]; };
     _page.onArtist = ^(LibraryFilter *f) { [ws showOnly:f]; };
     _page.onPlay = ^(BOOL add) { LibraryWindow *s = ws; if (s) [s openAlbum:s->_page.album add:add]; };
     _page.onFinder = ^{ LibraryWindow *s = ws; if (s) [s reveal:s->_page.album]; };
@@ -376,6 +377,8 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _playingTrack = NSNotFound;
     _bar = [PlayerBar new];
     _bar.hidden = YES;
+    _bar.onQueue = ^(NSView *b) { [ws showQueue:b]; };
+    _queueRows = @[];
     _barHeight = [_bar.heightAnchor constraintEqualToConstant:0];
     for (NSView *v in @[_bar, _scroll, _page, _section, find, counts, _folders, empty]) { v.translatesAutoresizingMaskIntoConstraints = NO; [root addSubview:v]; }
     [NSLayoutConstraint activateConstraints:@[
@@ -412,7 +415,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
         LibraryWindow *s = ws;
         if (s && !s->_page.hidden && e.window == s->_window && ![s->_window.firstResponder isKindOfClass:NSText.class] &&
-            (e.keyCode == 53 || (e.keyCode == 126 && e.modifierFlags & NSEventModifierFlagCommand))) { [s closePage]; return nil; }   // Esc, ⌘↑
+            (e.keyCode == 53 || (e.keyCode == 126 && e.modifierFlags & NSEventModifierFlagCommand))) { [s leavePage]; return nil; }   // Esc, ⌘↑
         unichar c = e.charactersIgnoringModifiers.length ? [e.charactersIgnoringModifiers characterAtIndex:0] : 0;
         BOOL arrow = c >= NSUpArrowFunctionKey && c <= NSRightArrowFunctionKey && !(e.modifierFlags & NSEventModifierFlagCommand);
         if (!s || e.window != s->_window) return e;
@@ -446,7 +449,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     return nil;
 }
 - (BOOL)hasFolders { return _music.roots.count || _movies.roots.count; }
-- (void)setBarShown:(BOOL)b { _barShown = b; _bar.hidden = !b; _barHeight.constant = b ? 76 : 0; }
+- (void)setBarShown:(BOOL)b { _barShown = b; _bar.hidden = !b; _barHeight.constant = b ? 76 : 0; if (!b) [_queueList close]; }
 - (BOOL)films { return _lib == _movies; }
 /// Height / width of the pictures: posters are upright, stills wide.
 - (CGFloat)shape { return ![self films] ? 1 : _lib.findsPosters ? 1.5 : 9.0 / 16; }
@@ -535,10 +538,102 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
 - (void)closePage {
     if (_page.hidden) return;
     [_versionList close];
+    [self setLeave:nil title:nil];
     _page.hidden = YES;
     _scroll.hidden = NO;
     [self updateFilter];
     if (![_window.firstResponder isKindOfClass:NSText.class]) [_window makeFirstResponder:_grid];   // not while typing
+}
+- (void)setLeave:(nullable dispatch_block_t)b title:(nullable NSString *)title { _leave = b; _page.backTitle = title; }
+- (void)leavePage {
+    dispatch_block_t then = _leave;
+    [self closePage];
+    if (then) then();
+}
+
+// --- The playing album's page, from the bar ---
+- (nullable LibraryAlbum *)playingAlbum {
+    if (_playingPath) for (LibraryAlbum *a in _music.albums) for (NSString *p in a.paths) if (samePath(p, _playingPath)) return a;
+    return nil;
+}
+- (BOOL)playingHasPage { return [self playingAlbum] != nil; }
+- (BOOL)togglePlayingPage {
+    LibraryAlbum *a = [self playingAlbum];
+    if (!a) return NO;
+    if (!_page.hidden && samePath(_page.album.paths[0], a.paths[0])) {
+        if (_leave) [self leavePage]; else [_page scrollToPlaying];
+        return YES;
+    }
+    __weak LibraryWindow *ws = self;
+    dispatch_block_t back = ^{};   // the grid lies under the page as it was
+    NSString *title = nil;
+    if ([self films]) {
+        NSString *search = _search.stringValue;
+        NSPoint at = _scroll.contentView.bounds.origin;
+        title = @"Movies";
+        back = ^{ [ws showMovies:search at:at]; };
+        _section.selectedSegment = 0;
+        [self sectionChanged:nil];
+    } else if (!_page.hidden) {
+        NSString *path = _page.album.paths[0], *beforeTitle = _leave ? _page.backTitle : nil;
+        NSPoint at = _page.keyView.enclosingScrollView.contentView.bounds.origin;
+        dispatch_block_t before = _leave;
+        title = @"Back";
+        back = ^{ [ws reopen:path at:at leave:before title:beforeTitle]; };
+    }
+    [self showPageOf:a];
+    [self setLeave:back title:title];
+    _pageOpened = 0;   // a double click plays only what was clicked in the grid
+    [_window.contentView layoutSubtreeIfNeeded];
+    [_page scrollToPlaying];
+    return YES;
+}
+- (void)showMovies:(NSString *)search at:(NSPoint)at {
+    _section.selectedSegment = 1;
+    [self sectionChanged:nil];
+    _search.stringValue = search;
+    [self refresh];
+    [_window.contentView layoutSubtreeIfNeeded];
+    [_grid scrollPoint:at];
+}
+- (void)reopen:(NSString *)path at:(NSPoint)at leave:(nullable dispatch_block_t)leave title:(nullable NSString *)title {
+    for (LibraryAlbum *a in _lib.albums) if ([a.paths[0] isEqualToString:path]) {
+        [self showPageOf:a];
+        [self setLeave:leave title:title];
+        [_window.contentView layoutSubtreeIfNeeded];
+        [_page.keyView scrollPoint:at];
+        break;
+    }
+    _pageOpened = 0;
+}
+
+// --- The queue, from the bar ---
+- (void)setQueueRows:(NSArray<ListRow *> *)rows {
+    _queueRows = [rows copy];
+    if (_queueList.shown) [self fillQueue];
+}
+- (void)fillQueue {
+    TrackListView *l = (TrackListView *)_queueList.contentViewController.view;
+    l.rows = _queueRows;
+    _queueList.contentSize = NSMakeSize(440, MIN(l.naturalHeight, 380));
+}
+- (void)showQueue:(NSView *)button {
+    if (_queueList.shown) { [_queueList close]; _closed = nil; return; }
+    if ([self justClosed:_queueList]) return;
+    __weak LibraryWindow *ws = self;
+    TrackListView *l = [[TrackListView alloc] initWithFrame:NSMakeRect(0, 0, 440, 200)];
+    l.layer.backgroundColor = nil;   // the popover has its own
+    l.playsOnClick = YES;
+    l.onPlay = ^(ListRow *r) { LibraryWindow *s = ws; if (s.onQueueRow) s.onQueueRow(r); };
+    l.onClear = ^{ LibraryWindow *s = ws; if (s.onClearQueue) s.onClearQueue(); };
+    NSViewController *c = [NSViewController new];
+    c.view = l;
+    _queueList = [NSPopover new];
+    _queueList.delegate = self;
+    _queueList.behavior = NSPopoverBehaviorTransient;
+    _queueList.contentViewController = c;
+    [self fillQueue];
+    [_queueList showRelativeToRect:button.bounds ofView:button preferredEdge:NSRectEdgeMaxY];
 }
 - (void)fillPage:(LibraryAlbum *)a {
     NSUInteger n = [_lib versionsOf:a].count;
@@ -591,8 +686,10 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
 - (void)showOnly:(LibraryFilter *)f {
     NSString *path = _page.album.paths[0], *search = _search.stringValue;
     LibraryFilter *before = _filter;
+    dispatch_block_t leave = _leave;
+    NSString *title = leave ? _page.backTitle : nil;
     __weak LibraryWindow *ws = self;
-    [_backs addObject:^{ [ws restore:before search:search page:path]; }];
+    [_backs addObject:^{ LibraryWindow *s = ws; [s restore:before search:search page:path]; if (s && !s->_page.hidden) [s setLeave:leave title:title]; }];
     _filter = f;
     _search.stringValue = @"";
     [self showGrid];

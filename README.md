@@ -135,8 +135,10 @@ Search finds albums, artists, composers, years, track titles and films, by the b
 The menu beside the search field sorts; "By Date" means when the files were last changed.
 
 The bar along the bottom shows what is playing and in which format, such as
-`7.1.4 · WavPack · 96 kHz · 24-bit` (`7.1 → 5.1` means mixed down to 5.1), and has the playback controls; click elsewhere
-on it to show or hide the player window. Music goes on when that window is closed; films pause.
+`7.1.4 · WavPack · 96 kHz · 24-bit` (`7.1 → 5.1` means mixed down to 5.1), and has the playback controls. The button at its right end lists the queue. Click elsewhere on the bar to go
+to the playing album's page, and again to go back to where you were. For films, and for music that isn't in
+the library, a click shows or hides the player window instead (**View ▸ Show Player**, ⇧⌘P, always shows
+it). Music goes on when that window is closed; films pause.
 
 **Film posters** come from an image beside the film or embedded in it, otherwise a still is used.
 Posters can also come from [The Movie Database](https://www.themoviedb.org) (TMDB). This is off, and

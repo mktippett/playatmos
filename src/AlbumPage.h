@@ -14,6 +14,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (copy, nullable) void (^onVersions)(NSView *button);
 @property (copy, nullable) NSString *search;     // marks the tracks it finds; set before showAlbum:
 - (void)selectFirstFound;                       // so that Return plays it
+- (void)scrollToPlaying;
+@property (nonatomic, copy, null_resettable) NSString *backTitle;   // where the button at the top leads; nil: "Albums"
 @property (copy, nullable) void (^onBack)(void), (^onFinder)(void);
 @property (copy, nullable) void (^onArtist)(LibraryFilter *);
 @property (copy, nullable) void (^onPlay)(BOOL add);
