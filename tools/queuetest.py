@@ -346,10 +346,19 @@ def cases(t):
             (8.2, 'bar', ['open'], {'section': 1, 'page': '', 'query': 'film', 'albums': ['Little Film']}), (8.4, 'section', [0], {}),
             (8.6, 'queue', [], {}), (9.4, 'state', [], {'queued': ['Now Playing', '>One', 'Nothing queued']}),
             (9.5, 'add', [a2, a10], {'queued': ['Now Playing', '>One', 'Queue', 'a2.flac', 'a10.flac']}),
-            (9.7, 'qrow', [1], {'cur': 0, 'playing': False}),   # what is open doesn't start again
+            (9.7, 'qrow', [1], {'cur': 0, 'playing': True, 'opening': False}),   # paused: goes on
             (9.9, 'qrow', [4], {'cur': 2, 'opening': True}), (12, 'state', [], {'playing': True, 'window': False, 'queued': lambda r: r[0] == 'Now Playing' and r[2] == 'Nothing queued'}),
             (12.2, 'add', [a2], {}), (12.4, 'qclear', [], {'items': ['One.wv', 'a2.flac', 'a10.flac']}), (12.6, 'queue', [], {}), (13.4, 'state', [], {'queued': []}),
             (13.6, 'bar', ['open'], {'window': True, 'page': ''})]],   # not in the library: the player
+        'bar: opened by folder or cue sheet': [[
+            (.5, 'library', [f'{t}/lib'], {}), (3, 'play', [f'{t}/lib/Zoë - One (1990)'], {}), (5.5, 'closeplayer', [], {'playing': True, 'marked': 'One.wv'}),
+            (5.7, 'bar', ['open'], {'window': False, 'page': lambda p: p.startswith('One') and '>' in p}),
+            (5.9, 'track', [0, 1], {'items': lambda i: len(i) == 1, 'opening': False}), (6.4, 'state', [], {'track': 1, 'playing': True}),   # a jump, not opened again
+            (6.5, 'queue', [], {}), (7.1, 'qrow', [1], {'pos': lambda p: p > 4, 'playing': True}),   # playing: left alone
+            (7.3, 'seek', [3.5], {}), (9.5, 'state', [], {'playing': False, 'pos': lambda p: p > 7}),
+            (9.7, 'qrow', [1], {'opening': False}), (10.5, 'state', [], {'playing': True, 'pos': lambda p: p < 3, 'cur': 0}),   # at its end: again
+            (10.7, 'play', [f'{t}/lib/Zoë - One (1990)/One.cue'], {}), (13, 'closeplayer', [], {'marked': 'One.wv'}),
+            (13.2, 'bar', ['open'], {'window': False, 'page': ''}), (13.4, 'bar', ['open'], {'window': False, 'page': lambda p: p.startswith('One')})]],
         'search': [[
             (.5, 'library', [f'{t}/lib'], {}), (3, 'key', ['f', 'cmd'], {'focus': 'search', 'hits': ['', '']}),
             (3.2, 'type', ['hiv'], {'albums': ['One'], 'hits': ['♪ Hiver'], 'focus': 'search', 'caret': 3}),

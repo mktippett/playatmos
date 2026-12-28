@@ -626,7 +626,11 @@ static NSArray<NSURL *> *askForFiles(NSString *prompt) {
     bar.onOpen = ^{ AppDelegate *s = ws; if (s && ![s->_library togglePlayingPage]) [s togglePlayer]; };
     _library.onQueueRow = ^(ListRow *r) {
         AppDelegate *s = ws;
-        if (r.item != [s openItem] || r.item.problem) [s playRow:r andPlay:YES];   // a click on what plays must not start it again
+        if (!s) return;
+        // A click on what plays must not start it again; if it is paused, it goes on.
+        BOOL done = r.item.problem || [s isIdle];
+        if (r.item != [s openItem] || done) [s playRow:r andPlay:YES];
+        else if (!s->_opening && s->_player.rate == 0) [s resume];
     };
     _library.onClearQueue = ^{ [ws clearUpcoming:nil]; };
     bar.onSeek = ^(double t) { AppDelegate *s = ws; [s seekTo:t + [s shownTrack].start]; };
@@ -654,7 +658,7 @@ static NSArray<NSURL *> *askForFiles(NSString *prompt) {
 }
 - (void)showLibrary:(id)s {
     [[self library] show];
-    _library.playingPath = [self openItem].url.path;
+    _library.playingPath = [self playingPath];
     [self updateBar];
     [_prefs setBool:YES forKey:kLibraryKey];
 }
@@ -747,7 +751,7 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
 // The discs after the first follow, as when the whole set is played.
 - (void)playAlbum:(NSArray<NSURL *> *)urls fromTrack:(NSUInteger)k {
     [self dropWaiting:urls];
-    if (_player && !_opening && _player.currentItem.status != AVPlayerItemStatusFailed && samePath([self openItem].url.path, urls[0].path) && (k < _tracks.count || !k)) {
+    if (_player && !_opening && _player.currentItem.status != AVPlayerItemStatusFailed && samePath([self playingPath], urls[0].path) && (k < _tracks.count || !k)) {
         NSArray *rest = queueItems([urls subarrayWithRange:NSMakeRange(1, urls.count - 1)]);
         [_items insertObjects:rest atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange((NSUInteger)(_cur + 1), rest.count)]];
         [self updateCommands];
@@ -767,6 +771,8 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
     if ([self isIdle]) [self playNext]; else [self updateCommands];
 }
 - (NSUInteger)upcoming { return _items.count - (NSUInteger)(_cur + 1); }
+// As the library lists it: an album of one file by that file, also if its folder or cue sheet was opened.
+- (nullable NSString *)playingPath { return [self openItem] ? _url.path : nil; }
 - (nullable QueueItem *)openItem { return _cur >= 0 ? _items[(NSUInteger)_cur] : nil; }
 // The last earlier item that could be opened, -1 if there is none.
 - (NSInteger)earlierItem {
@@ -847,7 +853,7 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
     cc.nextTrackCommand.enabled = [self hasNext];
     cc.previousTrackCommand.enabled = [self hasPrevious];
     cc.skipForwardCommand.enabled = cc.skipBackwardCommand.enabled = !music;
-    _library.playingPath = [self openItem].url.path;
+    _library.playingPath = [self playingPath];
     [self refreshList];
     [self updateBar];
 }
