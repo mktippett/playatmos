@@ -3,7 +3,7 @@
 A small native macOS player that plays Dolby Atmos on your own speakers. It renders the Atmos
 objects in MKV files to the speaker layout of a Core Audio output device, e.g. 7.1.4 speakers driven
 directly by an audio interface, with no AV receiver, HDMI passthrough or offline conversion. It also
-plays 7.1.4 music files and albums, and has a library for albums and films.
+plays music albums from stereo to 7.1.4, and has a library for albums and films.
 
 <img src="docs/images/library.jpg" width="900" alt="The library: covers of 7.1.4 albums, and along the bottom the bar with the playing track and its format, 7.1.4 WavPack at 48 kHz">
 
@@ -56,9 +56,10 @@ AVI files work too.
 
 **TrueHD Atmos** needs the
 [Dolby Reference Player](https://professional.dolby.com/product/media-processing-and-delivery/drp---dolby-reference-player),
-which is optional and not included. Its license terms for this use are not established. The first
-file opened after installing it takes about 15 s to start. After a jump ahead you hear the 7.1 bed,
-without heights, until the decoder catches up: about 45 s for a 10-minute jump.
+which is optional and not included. It is an Intel program, so Apple Silicon Macs also need Rosetta.
+Its license terms for this use are not established. The first file opened after installing it takes
+about 15 s to start. After a jump ahead you hear the 7.1 bed, without heights, until the decoder
+catches up: about 45 s for a 10-minute jump.
 
 ## Using it
 
@@ -95,7 +96,8 @@ the Atmos. With `mediainfo` installed (`brew install media-info`), a button adds
   types, the one with the most files is played.
 
 Playback is gapless in both cases. The window shows the cover, the current track and a track list;
-double-click a track to play it. Composers are shown if the files are tagged with them. The **Tracks** menu has the same list, and the chapters of films.
+double-click a track to play it. Composers are shown if the files are tagged with them. The **Tracks**
+menu has the same list, and the chapters of films.
 
 ### Queue
 
@@ -107,31 +109,34 @@ There is a short gap between items. The queue can't be reordered and is forgotte
 
 ### Library
 
-Add folders with **Folders ▸ Add Folder…** or drop them on the library window; folders inside them are
-searched too. The library looks for new and changed files whenever it is opened, and opens at launch
-until you close it. What is on a share
-that isn't mounted stays listed, grayed out. Nothing is written to your folders: the index and small
-copies of the pictures are in `~/Library/Application Support/PlayAtmos`. What could not be added is listed
-under **problems** at the top of the window. To remove a folder, open its submenu in **Folders**.
+Add folders with **Folders ▸ Add Folder…** or drop them on the library window; folders inside them
+are searched too. The library looks for new and changed files whenever it is opened, and opens at
+launch until you close it. What is on a share that isn't mounted stays listed, grayed out. Nothing
+is written to your folders: the index and small copies of the pictures are in
+`~/Library/Application Support/PlayAtmos`. What could not be added is listed under **problems** at
+the top of the window. To remove a folder, open its submenu in **Folders**.
 
-- **Music** lists WavPack, FLAC and WAV albums, from stereo to 7.1.4; search for `7.1.4` to see only those.
-  The first look through a large folder on a share takes a few minutes. The discs of a set, in folders such as `disc1` and `disc2` side by side, appear as one album.
-  Click a cover to see its tracks, double-click it to play the album, or ⌥-double-click to queue it.
-  Click an artist's name above the tracks to see only their albums; Esc shows all again.
-  An album in several formats or editions appears once, as the version with the most channels, then the highest
-  sample rate and bit depth. **Versions** on its page lists the others; there you can make another one primary, or remove one from the group (**…** or a right click).
+- **Music** lists WavPack, FLAC and WAV albums, from stereo to 7.1.4; search for `7.1.4` to see only
+  those. The first look through a large folder on a share takes a few minutes.
+  - Click a cover to see its tracks, double-click it to play the album, or ⌥-double-click to queue it.
+  - Click an artist's name above the tracks to see only their albums; Esc shows all again.
+  - The discs of a set, in folders such as `disc1` and `disc2` side by side, appear as one album.
+  - An album in several formats or editions appears once, as the version with the most channels, then
+    the highest sample rate and bit depth. **Versions** on its page lists the others; there you can make
+    another one primary, or remove one from the group (**…** or a right click). A removed one stays in
+    that list, where **Return to Group** brings it back.
 
   <img src="docs/images/album.png" width="700" alt="An album's page: cover, artist, format, a button for its 3 versions, and the tracks with the playing one marked">
 
 - **Movies** lists films with their year and length, and how far each was watched. Double-click one to
   play it.
 
-Search finds albums, artists, composers, years, track titles and films, by the beginnings of words. The menu
-beside the search field sorts; "By Date" means when the files were last changed.
+Search finds albums, artists, composers, years, track titles and films, by the beginnings of words.
+The menu beside the search field sorts; "By Date" means when the files were last changed.
 
-The bar along the bottom shows what is playing and in which format, such as `7.1.4 · WavPack · 96 kHz ·
-24-bit` (`7.1 → 5.1` means mixed down to 5.1), and has the playback controls; click elsewhere on it to show or hide the player
-window. Music goes on when that window is closed; films pause.
+The bar along the bottom shows what is playing and in which format, such as
+`7.1.4 · WavPack · 96 kHz · 24-bit` (`7.1 → 5.1` means mixed down to 5.1), and has the playback controls; click elsewhere
+on it to show or hide the player window. Music goes on when that window is closed; films pause.
 
 **Film posters** come from an image beside the film or embedded in it, otherwise a still is used.
 Posters can also come from [The Movie Database](https://www.themoviedb.org) (TMDB). This is off, and
@@ -188,6 +193,8 @@ E-AC-3 Atmos passes through untouched. Details, other formats and test results a
 
 - Without the Dolby Reference Player, TrueHD Atmos plays without its objects. With it, rendering is
   always to 7.1.4, whatever the output device.
+- 7.1.4 and 5.1.4 files, and TrueHD Atmos with the Dolby Reference Player, need a 7.1.4 output device.
+  Most others refuse them; they are not mixed down.
 - DTS:X objects are not rendered; the DTS bed plays.
 - 7.1 without heights plays as 5.1 when PlayAtmos has to decode it (see the table above).
 - Height layouts other than 7.1.4 and 5.1.4 (e.g. 7.1.2) lose their heights. A file with wrong channel
