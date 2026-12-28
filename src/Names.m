@@ -85,7 +85,7 @@ static BOOL isPlainWord(NSString *s) { return wordsOf(s).count == 1 && [s isEqua
             }
             NSString *name = [tag substringWithRange:range], *key = keyOf(name);
             if ([key isEqualToString:@"artists various"] || [key isEqualToString:@"various"]) continue;
-            if (i > 0 && isPlainWord(name)) continue;
+            if (i > 0 && isPlainWord(name) && ![_whole containsObject:key]) continue;   // else "deadmau5"
             [r addObject:[[NameLink alloc] initWithRange:range of:tag keys:[NSSet setWithObject:key]]];
         }
     }
@@ -105,6 +105,15 @@ static BOOL isPlainWord(NSString *s) { return wordsOf(s).count == 1 && [s isEqua
         else [r addObject:n];
     }
     return r;
+}
+
+- (NSSet<NSString *> *)keysOf:(NSString *)name before:(NSSet<NSString *> *)keys {
+    BOOL known = YES;
+    for (NSString *k in keys) known &= _where[k] != nil;
+    if (known) return keys;
+    NSMutableSet *now = [NSMutableSet set];
+    for (NameLink *n in [self namesIn:name]) [now unionSet:n.keys];
+    return now.count ? now : keys;
 }
 
 - (BOOL)tag:(NSString *)tag hasAll:(NSSet<NSString *> *)keys {

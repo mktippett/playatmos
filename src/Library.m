@@ -208,6 +208,48 @@ static NSString *withoutDisc(NSString *title) {
     return r.location == NSNotFound || r.location == 0 ? title : [title substringToIndex:r.location];
 }
 
+// Of a disc's folder: "Album (5.1) CD 2" -> 2, and "album (5.1) " in `rest`.
+static NSInteger discNumber(NSString *folder, NSString **rest) {
+    NSString *n = folder.lastPathComponent;
+    NSRegularExpression *e = [NSRegularExpression regularExpressionWithPattern:@"(?:\\b|_)(?:disc|disk|cd)[ _.-]*(\\d+)|^(\\d{1,2})$" options:NSRegularExpressionCaseInsensitive error:nil];
+    NSTextCheckingResult *m = [e firstMatchInString:n options:0 range:NSMakeRange(0, n.length)];
+    *rest = m ? [n stringByReplacingCharactersInRange:m.range withString:@""].lowercaseString : n.lowercaseString;
+    if (!m) return 0;
+    NSRange r = [m rangeAtIndex:1].location != NSNotFound ? [m rangeAtIndex:1] : [m rangeAtIndex:2];
+    return [n substringWithRange:r].integerValue;
+}
+static BOOL repeatsDisc(NSArray<LibraryAlbum *> *set) {
+    NSMutableSet *seen = [NSMutableSet set];
+    for (LibraryAlbum *a in set) {
+        NSString *rest;
+        NSNumber *n = @(discNumber(a.folder, &rest));
+        if ([seen containsObject:n]) return YES;
+        [seen addObject:n];
+    }
+    return NO;
+}
+// Two discs 1 are two editions side by side: told apart by format, else by what else is in the folders' names.
+static NSArray<NSArray<LibraryAlbum *> *> *editionsOf(NSArray<LibraryAlbum *> *set) {
+    NSArray<NSArray<LibraryAlbum *> *> *r = @[set];
+    for (int by = 0; by < 2; by++) {
+        NSMutableArray *next = [NSMutableArray array];
+        for (NSArray<LibraryAlbum *> *s in r) {
+            if (!repeatsDisc(s)) { [next addObject:s]; continue; }
+            NSMutableDictionary<NSString *, NSMutableArray *> *parts = [NSMutableDictionary dictionary];
+            for (LibraryAlbum *a in s) {
+                NSString *rest;
+                discNumber(a.folder, &rest);
+                NSString *key = by ? rest : a.format ?: @"";
+                if (!parts[key]) parts[key] = [NSMutableArray array];
+                [parts[key] addObject:a];
+            }
+            [next addObjectsFromArray:parts.allValues];
+        }
+        r = next;
+    }
+    return r;
+}
+
 // The discs of a set lie in folders of their own, side by side, with the same album title: shown as one.
 // They stay separate in the index, so that a scan reads only a disc that changed.
 static NSArray<LibraryAlbum *> *joinDiscs(NSArray<LibraryAlbum *> *all) {
@@ -219,7 +261,7 @@ static NSArray<LibraryAlbum *> *joinDiscs(NSArray<LibraryAlbum *> *all) {
         if (!sets[key]) sets[key] = [NSMutableArray array];
         [sets[key] addObject:a];
     }
-    for (NSArray<LibraryAlbum *> *set in sets.allValues) {
+    for (NSArray<LibraryAlbum *> *discsFound in sets.allValues) for (NSArray<LibraryAlbum *> *set in editionsOf(discsFound)) {
         if (set.count == 1) { [r addObject:set[0]]; continue; }
         NSArray<LibraryAlbum *> *discs = [set sortedArrayUsingComparator:^NSComparisonResult(LibraryAlbum *x, LibraryAlbum *y) { return [x.path localizedStandardCompare:y.path]; }];
         NSMutableDictionary *d = [discs[0].dictionary mutableCopy];
@@ -470,7 +512,11 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
     }
     // Files with a cue sheet are albums of their own; otherwise the files are the tracks of one.
     // Different types side by side are taken to be the same music (as in albumInFolder:).
-    if (!wvs.count) wvs = wavs.count > flacs.count ? wavs : flacs;
+    // The type with the most files, as there; but a WavPack file with a cue sheet is the album, whatever lies beside it.
+    BOOL sheet = NO;
+    for (NSString *n in wvs) sheet |= [cues containsObject:n.stringByDeletingPathExtension];
+    if (!sheet && flacs.count > wvs.count) wvs = flacs;
+    if (!sheet && wavs.count > wvs.count) wvs = wavs;
     BOOL own = wvs.count == 1;
     for (NSString *n in wvs) if ([cues containsObject:n.stringByDeletingPathExtension]) own = YES;
     if (!own) [sig appendString:text];   // composers; not read for single files
@@ -769,7 +815,7 @@ static NSString *detailsOf(AlbumPart *p) {
 - (BOOL)filter:(nullable LibraryFilter *)f takes:(LibraryAlbum *)a {
     if (!f) return YES;
     switch (f.kind) {
-        case LibraryFilterArtist: return [[self artists] tag:a.artist hasAll:f.keys];
+        case LibraryFilterArtist: return [[self artists] tag:a.artist hasAll:[[self artists] keysOf:f.name before:f.keys]];
     }
 }
 - (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text within:(LibraryFilter *)filter order:(LibraryOrder)order descending:(BOOL)descending {
@@ -777,7 +823,14 @@ static NSString *detailsOf(AlbumPart *p) {
     NSArray *words = searchWords(text);
     [self findVersions];
     for (NSArray<LibraryAlbum *> *versions in _covers)
-        for (LibraryAlbum *a in versions) if ([self filter:filter takes:a] && [a matches:words]) { [r addObject:a]; break; }
+    {
+        LibraryAlbum *first = nil;   // rather one that can be played now
+        for (LibraryAlbum *a in versions) if ([self filter:filter takes:a] && [a matches:words] && (!first || ![self isOffline:a])) {
+            first = a;
+            if (versions.count == 1 || ![self isOffline:a]) break;
+        }
+        if (first) [r addObject:first];
+    }
     return sorted(r, order, descending);
 }
 
@@ -818,7 +871,7 @@ static NSString *detailsOf(AlbumPart *p) {
         BOOL (^match)(LibraryAlbum *, LibraryAlbum *) = ^BOOL(LibraryAlbum *x, LibraryAlbum *y) {
             NSSet *n = names[x.path], *m = names[y.path];
             return MAX(x.tracks.count, 1u) == MAX(y.tracks.count, 1u) && fabs(x.duration - y.duration) <= kVersionSeconds
-                && (n.count || m.count ? [n intersectsSet:m] : YES);   // no names: "Various Artists"
+                && (n.count || m.count ? [n intersectsSet:m] : x.artist.length && y.artist.length);   // no names in a tag: "Various Artists"
         };
         NSMutableArray<NSMutableArray<LibraryAlbum *> *> *groups = [NSMutableArray array];
         for (LibraryAlbum *a in same) {

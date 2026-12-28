@@ -227,7 +227,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
 @end
 
 // ---------------------------------------------------------------------------
-@interface LibraryWindow () <NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout, NSSearchFieldDelegate, NSMenuDelegate>
+@interface LibraryWindow () <NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout, NSSearchFieldDelegate, NSMenuDelegate, NSPopoverDelegate>
 @end
 
 @implementation LibraryWindow {
@@ -241,6 +241,8 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     NSSearchField *_search;
     NSButton *_problems;            // their number; opens the list
     NSPopover *_problemList, *_versionList;
+    NSPopover *_closed;             // the one closed last,
+    NSTimeInterval _closedAt, _pressedAt;   // when, and when the mouse was last pressed
     NSPopUpButton *_order, *_folders;
     LibraryOrder _by;
     NSMutableDictionary<NSString *, NSNumber *> *_descending;   // for each section and order the user changed
@@ -424,6 +426,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     // A click opens the album's page at once; if it was the first of a double click, the second one plays the album.
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
         LibraryWindow *s = ws;
+        if (s) s->_pressedAt = e.timestamp;
         if (!s || e.window != s->_window || s->_page.hidden || e.clickCount != 2 || e.timestamp - s->_pageOpened > NSEvent.doubleClickInterval) return e;
         s->_pageOpened = 0;
         [s openAlbum:s->_page.album add:NO];
@@ -549,8 +552,16 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     __weak LibraryWindow *ws = self;
     [l showVersionsOf:_page.album in:_lib picture:^NSImage *(LibraryAlbum *a) { return [ws pictureOf:a]; }];
 }
+// A press outside a popover closes it. If that was on the button that opened it, the click must not open it again.
+- (void)popoverWillClose:(NSNotification *)n { _closed = n.object; _closedAt = NSProcessInfo.processInfo.systemUptime; }
+- (BOOL)justClosed:(nullable NSPopover *)p {
+    BOOL yes = p && _closed == p && _closedAt >= _pressedAt - 0.05 && NSApp.currentEvent.type == NSEventTypeLeftMouseUp;
+    _closed = nil;
+    return yes;
+}
 - (void)showVersions:(NSView *)button {
-    if (_versionList.shown) { [_versionList close]; return; }
+    if (_versionList.shown) { [_versionList close]; _closed = nil; return; }
+    if ([self justClosed:_versionList]) return;
     VersionList *l = [VersionList new];
     __weak LibraryWindow *ws = self;
     l.onFinder = ^(LibraryAlbum *a) { [ws reveal:a]; };
@@ -563,6 +574,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     };
     [self fillVersions:l];
     _versionList = [NSPopover new];
+    _versionList.delegate = self;
     _versionList.behavior = NSPopoverBehaviorTransient;
     _versionList.contentViewController = l;
     [_versionList showRelativeToRect:button.bounds ofView:button preferredEdge:NSRectEdgeMinY];
@@ -690,10 +702,12 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
 }
 static void showFile(NSString *path) { [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]]; }
 - (void)showProblems:(id)s {
-    if (_problemList.shown) { [_problemList close]; return; }
+    if (_problemList.shown) { [_problemList close]; _closed = nil; return; }
+    if ([self justClosed:_problemList]) return;
     ProblemList *l = [[ProblemList alloc] initWithProblems:_lib.problems];
     l.onFinder = ^(NSString *p) { showFile(p); };
     _problemList = [NSPopover new];
+    _problemList.delegate = self;
     _problemList.behavior = NSPopoverBehaviorTransient;
     _problemList.contentViewController = l;
     [_problemList showRelativeToRect:_problems.bounds ofView:_problems preferredEdge:NSRectEdgeMinY];

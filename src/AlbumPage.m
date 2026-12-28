@@ -91,7 +91,8 @@
 - (void)mouseUp:(NSEvent *)e {
     LibraryFilter *l = _pressed;
     _pressed = nil;
-    if (l && [self linkAt:[self convertPoint:e.locationInWindow fromView:nil]] == l && _onClick) _onClick(l);
+    LibraryFilter *now = [self linkAt:[self convertPoint:e.locationInWindow fromView:nil]];   // another object if the page was filled again meanwhile
+    if (l && now && [now.name isEqualToString:l.name] && NSEqualRanges(now.range, l.range) && _onClick) _onClick(now);
 }
 @end
 

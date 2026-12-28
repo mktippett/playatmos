@@ -17,6 +17,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithTags:(NSArray<NSString *> *)tags;
 /// In the order of the tag, which should be one of those above. Not all text is a name: none for "Various Artists".
 - (NSArray<NameLink *> *)linksIn:(nullable NSString *)tag;
+/// Keys of a link made with an earlier index, whose tags may have been split otherwise.
+- (NSSet<NSString *> *)keysOf:(NSString *)name before:(NSSet<NSString *> *)keys;
 - (BOOL)tag:(nullable NSString *)tag hasAll:(NSSet<NSString *> *)keys;
 @end
 

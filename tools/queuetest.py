@@ -93,6 +93,12 @@ HOOK = r'''
                 if ([c[@"args"][1] intValue] > 1) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{   // when the grid has been drawn
                     [NSApp postEvent:mouse(YES, 2) atStart:YES]; [NSApp sendEvent:mouse(NO, 2)]; });   // the grid waits for the release
             }
+            if ([k isEqual:@"namehold"]) {   // the page is filled again between press and release, as during a scan
+                NSView *v = [[_library valueForKey:@"_page"] valueForKey:@"_artist"]; [_library.window layoutIfNeeded];
+                NSRect f = [(id)v rectOf:[[v valueForKey:@"_links"] objectAtIndex:0]];
+                NSEvent *(^mouse)(NSEventType) = ^(NSEventType y) { return [NSEvent mouseEventWithType:y location:[v convertPoint:NSMakePoint(NSMidX(f), NSMidY(f)) toView:nil] modifierFlags:0
+                    timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:_library.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1]; };
+                [v mouseDown:mouse(NSEventTypeLeftMouseDown)]; [_library performSelector:@selector(refresh)]; [v mouseUp:mouse(NSEventTypeLeftMouseUp)]; }
             if ([k isEqual:@"back"]) {   // a double click on the button in the toolbar
                 NSView *v = [_library valueForKey:@"_back"]; [_library.window makeKeyAndOrderFront:nil]; [_library.window layoutIfNeeded];
                 NSPoint at = [v convertPoint:NSMakePoint(NSMidX(v.bounds), NSMidY(v.bounds)) toView:nil];
@@ -231,6 +237,8 @@ def media(tmp):
         for n in (1, 2):
             sh('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'anoisesrc=r=48000:d=5:a=0.01,pan={layout}|' + '|'.join(f'c{i}=c0' for i in range({'stereo': 2, '5.1': 6}[layout])),
                '-metadata', 'album=Same', '-metadata', f'artist={artist}', '-metadata', f'title=S{n}', '-metadata', f'track={n}', f'{tmp}/vers/{d}/{n}.flac')
+    make('filt/a/Solo/1.flac', 5, ['album=Solo', 'artist=Moe, Kit', 'track=1'])
+    make('filt/b/Kit/1.flac', 5, ['album=Kit', 'artist=Kit', 'track=1'])   # splits the other's name
     make('comp/One/1.flac', 5, ['title=X', 'composer=Ada Bell (1801-1870)', 'album=One', 'artist=P', 'track=1'])
     make('comp/One/2.flac', 5, ['title=Y', 'composer=Ada Bell (1801-1870)', 'album=One', 'artist=P', 'track=2'])
     make('probs/Fine/1.flac', 1, ['album=Fine'])
@@ -365,6 +373,9 @@ def cases(t):
             (8.6, 'page', [0], {}), (8.8, 'name', [0, 1], {'filter': 'Berg, Ida'}), (9.4, 'all', [], {'filter': '', 'back': False}),
             (9.6, 'page', [0], {}), (9.8, 'name', [0, 1], {'filter': 'Berg, Ida'}), (10.4, 'section', [1], {'filter': '', 'back': False}), (10.6, 'section', [0], {'filter': '', 'items': [], 'albums': ['Solo', 'Duo', 'Trio', 'Mix']}),
             (10.8, 'page', [0], {}), (11, 'name', [0, 1], {'filter': 'Berg, Ida'}), (11.8, 'back', [], {}), (12.2, 'state', [], {'filter': '', 'page': lambda p: p.startswith('Solo'), 'items': []})]],
+        'filter while scanning': [[
+            (.5, 'library', [f'{t}/filt/a'], {}), (3, 'page', [0], {}), (3.3, 'namehold', [], {'albums': ['Solo'], 'filter': 'Moe, Kit', 'page': ''}),
+            (3.6, 'library', [f'{t}/filt/b'], {}), (6, 'state', [], {'albums': ['Solo'], 'filter': 'Moe, Kit'}), (6.2, 'all', [], {'albums': ['Kit', 'Solo']})]],
         'versions': [[
             (.5, 'library', [f'{t}/vers'], {}), (3, 'page', [0], {'albums': ['Same'], 'total': '1 album · 2 tracks · 0 min', 'vbutton': '2 Versions', 'page': lambda p: '5.1 · 48 kHz' in p}),
             (3.2, 'versions', [], {}), (4, 'state', [], {'vlist': lambda v: re.sub(r' · \d\d-bit', '', v) == 'Same (5.1) | 5.1 · FLAC · 48 kHz · 2 tracks · 0:10 | Viewing · ✓ Primary\nSame (stereo) | Stereo · FLAC · 48 kHz · 2 tracks · 0:10 | '}),

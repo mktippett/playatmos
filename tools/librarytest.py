@@ -202,11 +202,14 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
         make(f'{m}/mixed/{n}.flac', layout=('5.1', 'stereo')[n - 1], album='Mixed')
     make(f'{m}/both/1.wav', layout='stereo', album='Both')   # fewer: a leftover
     make(f'{m}/high/1.wv', album='High', artist='C')
+    for n in (1, 2, 3):   # the tracks, not the one file of another type
+        make(f'{m}/stray/{n}.flac', layout='stereo', title=f'X{n}', album='Stray', artist='D', track=n)
+    make(f'{m}/stray/bonus.wv', layout='stereo', album='Bonus', artist='D')
     os.makedirs(f'{m}/locked')
     os.chmod(f'{m}/locked', 0)
     s = scan(mi, m)
     check('formats', [(a[1], a[3], a[4], a[5], a[6]) for a in s['albums']],
-          [('Flac', '2', '2.0', 'cover', '5.1 · 48 kHz'), ('Both', '2', '2.0', '-', 'Stereo · 48 kHz'), ('High', '0', '1.0', '-', '7.1.4 · 48 kHz')])
+          [('Flac', '2', '2.0', 'cover', '5.1 · 48 kHz'), ('Both', '2', '2.0', '-', 'Stereo · 48 kHz'), ('High', '0', '1.0', '-', '7.1.4 · 48 kHz'), ('Stray', '3', '3.0', '-', 'Stereo · 48 kHz')])
     check('formats: problems', sorted(p.split(' (')[0] for p in s['problems']),
           ["locked: the folder can't be read", "mixed: 5.1 at 48 kHz and Stereo at 48 kHz can't be played as one album"])
     os.chmod(f'{m}/locked', 0o755)
@@ -267,7 +270,7 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     n, ni = f'{t}/names', f'{t}/idx_names'
     tags = dict(A='Ada Bell;Norse Orchestra', B='Bell, Ada', C='Norse Orchestra, Zoë Ray', D='Ray, Zoe;Fox, Cy', E='Salt, Fog & Rain', F='Tom Low & The Pips', G='Tom Low',
                 H='Choir of the Hill, Oxbridge, Eve Orr', I='Choir of the Hill, Oxbridge;Gus Lee', J='Various Artists', K='Meta4;Eve Orr', L='Meta4, Dot Lee', M='Duo Alt/Neu',
-                N='Hill Band / Orr / Lee', O='Una Voss, soprano, Max Dorn, conductor', P='Pia Holm, conductor', Q='Norse Orchestra, The', R='!!!')
+                N='Hill Band / Orr / Lee', O='Una Voss, soprano, Max Dorn, conductor', P='Pia Holm, conductor', Q='Norse Orchestra, The', R='!!!', T='lowcase5', U='Kas & lowcase5', V='lowcase')
     for title, artist in tags.items():
         make(f'{n}/{title}/1.wv', artist=artist, album=title)
     make(f'{n}/S/1.wv', album='S')
@@ -275,7 +278,7 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
         A='Ada Bell (2) + Norse Orchestra (3)', B='Bell, Ada (2)', C='Norse Orchestra (3) + Zoë Ray (2)', D='Ray, Zoe (2) + Fox, Cy (1)',
         E='Salt, Fog & Rain (1)', F='Tom Low (2) + The Pips (1)', G='Tom Low (2)', H='Choir of the Hill, Oxbridge (2) + Eve Orr (2)',
         I='Choir of the Hill, Oxbridge (2) + Gus Lee (1)', J='', K='Meta4 (2) + Eve Orr (2)', L='Meta4 (2) + Dot Lee (1)', M='Duo Alt/Neu (1)',
-        N='Hill Band / Orr / Lee (1)', O='Una Voss (1) + Max Dorn (1)', P='Pia Holm (1)', Q='Norse Orchestra, The (3)', R='!!! (1)', S=''))
+        N='Hill Band / Orr / Lee (1)', O='Una Voss (1) + Max Dorn (1)', P='Pia Holm (1)', Q='Norse Orchestra, The (3)', R='!!! (1)', S='', T='lowcase5 (2)', U='Kas (1) + lowcase5 (2)', V='lowcase (1)'))
 
     # Versions of an album: one of them is listed, the others with it.
     v, vi = f'{t}/versions', f'{t}/idx_versions'
@@ -346,6 +349,32 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     with open(f'{vi}/versions.plist', 'w') as f:
         f.write('garbage')
     check('versions: damaged choices are ignored', first(scan(vi, arg0=v)), names5)
+
+    # Two editions of a set side by side; a set whose folders have names of their own; albums without tags.
+    e, ei = f'{t}/editions', f'{t}/idx_editions'
+    jobs = [(f'{e}/one/Ed ({x}) CD{d}/{k}.flac', dict(layout=x, album='Ed', artist='Q', title=f'D{d}T{k}', track=k)) for x in ('stereo', '5.1') for d in (1, 2) for k in (1, 2)]
+    jobs += [(f'{e}/two/{x} Disc {d}/{k}.flac', dict(layout='stereo', album='Yr', artist='Q', title=f'D{d}T{k}', track=k)) for x in (2011, 2023) for d in (1, 2) for k in (1, 2)]
+    jobs += [(f'{e}/three/{x} (Disc {d})/{k}.flac', dict(layout=lay, album='Own', artist='Q', title=f'{x}{k}', track=k)) for x, d, lay in (('Ann', 1, 'stereo'), ('Ben', 2, '5.1')) for k in (1, 2)]
+    jobs += [(f'{e}/{x}/CD1/{k}.wav', dict(layout='stereo')) for x in ('Album A', 'Album B') for k in (1, 2)]
+    with ThreadPoolExecutor(4) as ex:
+        list(ex.map(lambda j: make(j[0], **j[1]), jobs))
+    s = scan(ei, e, arg0=e)
+    check('editions: sets, and albums without tags', sorted((a[1], a[7], a[3]) for a in s['albums']), [('CD1', '1', '2'), ('CD1', '1', '2'), ('Ed', '2', '4'), ('Own', '2', '4'), ('Yr', '2', '4')])
+    check('editions: they are versions', sorted(sorted(os.path.dirname(x[0]) for x in g) for g in s['versions'].values()), [['one', 'one'], ['two', 'two']])
+
+    # A version that can't be reached doesn't stand before one that can.
+    o, oi = f'{t}/away', f'{t}/idx_away'
+    for x, lay in (('share', '7.1.4'), ('mac', 'stereo')):
+        for k in (1, 2):
+            make(f'{o}/{x}/A/{k}.wv', layout=lay, album='A', artist='Q', title=f'T{k}', track=k)
+    scan(oi, f'{o}/share')
+    where = lambda s: [os.path.relpath(a[8], o) for a in s['albums']]
+    check('offline: the best version, reachable', where(scan(oi, f'{o}/mac')), ['share/A'])
+    os.rename(f'{o}/share', f'{o}/gone')
+    s = scan(oi, arg0=o)
+    check('offline: another one stands in, the order stays', (where(s), [x[0] for x in list(s['versions'].values())[0]]), (['mac/A'], ['share/A', 'mac/A']))
+    os.rename(f'{o}/gone', f'{o}/share')
+    check('offline: back again', where(scan(oi)), ['share/A'])
 
     m, mi = f'{t}/films', f'{t}/idx3'
     film(f'{m}/Blue.Train.2049.2017.1080p.BluRay.x264-GRP.mkv')

@@ -68,6 +68,7 @@ static NSString *facts(LibraryAlbum *a) {
     if (samePath(a.paths[0], _viewed.paths[0])) [s addObject:@"Viewing"];
     if ([self isPrimary:a]) [s addObject:@"✓ Primary"];
     if ([_library isTakenOut:a]) [s addObject:@"Not in the group"];
+    if ([_library isOffline:a]) [s addObject:@"Offline"];
     return [s componentsJoinedByString:@" · "];
 }
 
