@@ -38,7 +38,8 @@ drafts that `album.txt` and `Cover.jpg` from a MusicBrainz release (curl + jq; t
 from the Cover Art Archive) and, given the MKV, lists track lengths against chapter lengths
 to catch a wrong release. From a disc with several mixes it takes the tracks marked as Atmos;
 `-d` picks one disc of a box, `-t A-B` a range of tracks, and `-o <release>` takes album title,
-year and cover from the original release. The recipe below shows both commands in use.
+year and cover from the original release. `ARTIST` gets the performers only; composers have their
+own lines (`COMPOSER`). The recipe below shows both commands in use.
 
 Some discs have a short, near-silent chapter before the first or after the last track. Such a
 chapter gets the title `-` in `album.txt` (`mbalbum.sh` does this for surplus chapters under

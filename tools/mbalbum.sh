@@ -15,6 +15,9 @@
 # for classical releases; otherwise it is left empty, with
 # the composers it knows as comments.  atmos2wav.sh refuses an empty GENRE, and Classical
 # with a track that has no composer.  Tracks without one in MusicBrainz are listed in a comment.
+# ARTIST is the performers only: of a "composers; performers" credit, usual for classical releases,
+# the first part is left out.  Without the semicolon the credit is kept, and for classical music a
+# message says so if it names a composer.
 #
 # Tracks: all discs in one sequence.  If some are marked as Atmos mixes, only those are taken and
 # the mark is removed from their titles.
@@ -136,8 +139,20 @@ if [ -n "$genre" ] || [ "$(jq 'any(.[]; .composers | length > 0)' <<<"$tracks")"
     [ -n "$genre" ] || composers=$(printf '# If classical:\n%s\n' "$composers" | sed 's/^COMPOSER/# &/')
 fi
 
+# The performers.  Classical releases are credited as "composers; performers": the composers are left
+# out, since they have a tag of their own.  One who also performs is named again after the semicolon.
+artist=$(jq -r --arg genre "$genre" '
+    ([.media[].tracks[]?.recording.relations[]? | (.work?.relations[]?, .) | select(.type == "composer" and .artist) | .artist.id] | unique) as $composers |
+    ."artist-credit" as $c |
+    ([$c | to_entries[] | select(.value.joinphrase // "" | contains(";")) | .key][0]) as $semi |
+    (if $semi != null and $semi + 1 < ($c | length) and all($c[:$semi + 1][]; .artist.id | IN($composers[]))
+     then $c[$semi + 1:] else $c end) as $kept |
+    ($kept | map(.name + (.joinphrase // "")) | join("")),
+    ($genre != "" and ($kept | length) == ($c | length) and any($c[]; .artist.id | IN($composers[])))' <<<"$json")
+mixed=${artist##*$'\n'}; artist=${artist%$'\n'*}
+
 mkdir -p "$dir"
-jq -r --arg genre "$genre" --arg composers "$composers"  --arg q "'" --slurpfile orig <(printf '%s\n' "$ojson") --argjson tracks "$tracks" --argjson lead "$lead" --argjson tail "$tail" --arg atmos "$isatmos" '
+jq -r --arg genre "$genre" --arg artist "$artist" --arg composers "$composers"  --arg q "'" --slurpfile orig <(printf '%s\n' "$ojson") --argjson tracks "$tracks" --argjson lead "$lead" --argjson tail "$tail" --arg atmos "$isatmos" '
     def straight: gsub("[\u2018\u2019]"; $q) | gsub("[\u201c\u201d]"; "\"") | gsub("\u2010"; "-");
     def blank: if . == null or . == "" then null else . end;
     $orig[0] as $o |      # from a file: a big box is too long for an argument
@@ -148,7 +163,7 @@ jq -r --arg genre "$genre" --arg composers "$composers"  --arg q "'" --slurpfile
       ([.media[] | "\(.format // "?") \(."track-count")"] | join(" + ")) + " | " +
       ([."label-info"[]? | .label.name? // empty] | join(", ")) +
       " | first released \(."release-group"."first-release-date" // "?")",
-    "ARTIST=" + ([."artist-credit"[] | .name + (.joinphrase // "")] | join("") | straight),
+    "ARTIST=" + ($artist | straight),
     "ALBUM=" + ($o.title | straight),
     "YEAR=" + $first[0:4],
     "GENRE=\($genre)",
@@ -171,6 +186,7 @@ jq -r --arg genre "$genre" --arg composers "$composers"  --arg q "'" --slurpfile
 mv "$out.part" "$out"
 echo "mbalbum: wrote $out"
 [ -n "$genre" ] || echo "mbalbum: fill in GENRE (Classical needs composers too)"
+[ "$mixed" = false ] || echo "mbalbum: ARTIST names a composer: leave them in only if they also perform"
 case $composers in *'# No composer'*) echo "mbalbum: some tracks have no composer in MusicBrainz: see album.txt" ;; esac
 
 # --- cover ------------------------------------------------------------------------------------
