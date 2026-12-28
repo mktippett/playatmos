@@ -7,6 +7,7 @@ Makes a small library of noise in a temporary folder, changes it step by step, a
 `atmostest library` lists. Exit status 1 if a check fails. Needs ffmpeg.
 """
 import http.server, json, os, plistlib, shutil, subprocess, sys, tempfile, threading, urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 
 exe = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'build/atmostest')
 failed = 0
@@ -16,11 +17,11 @@ def ff(*a):
     subprocess.run(['ffmpeg', '-v', 'error', '-y', *a], check=True)
 
 
-def make(path, layout='7.1.4', secs=1, **tags):
+def make(path, layout='7.1.4', secs=1, rate=48000, bits=None, **tags):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     n = {'7.1.4': 12, '5.1': 6, '5.1(side)': 6, 'stereo': 2}[layout]
-    ff('-f', 'lavfi', '-i', f'anoisesrc=r=48000:d={secs}:a=0.1,pan={layout}|' + '|'.join(f'c{i}=c0' for i in range(n)),
-       *(x for k, v in tags.items() for x in ('-metadata', f'{k}={v}')), '-c:a', {'wv': 'wavpack', 'flac': 'flac', 'wav': 'pcm_s24le'}[path.rsplit('.', 1)[1]], path)
+    ff('-f', 'lavfi', '-i', f'anoisesrc=r={rate}:d={secs}:a=0.1,pan={layout}|' + '|'.join(f'c{i}=c0' for i in range(n)),
+       *(x for k, v in tags.items() for x in ('-metadata', f'{k}={v}')), *(['-sample_fmt', {16: 's16', 24: 's32'}[bits]] if bits else []), '-c:a', {'wv': 'wavpack', 'flac': 'flac', 'wav': 'pcm_s24le'}[path.rsplit('.', 1)[1]], path)
 
 
 def picture(path, color):
@@ -32,11 +33,11 @@ def film(path, secs=20, src='testsrc2=s=640x360:r=24', *more):
     ff('-f', 'lavfi', '-i', f'{src}:d={secs}', '-f', 'lavfi', '-i', f'sine=300:r=48000:d={secs}', *more, '-c:v', 'libx264', '-g', '24', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', path)
 
 
-def scan(idx, arg='', search='', order=0, kind='library', down=0):
+def scan(idx, arg='', search='', order=0, kind='library', down=0, arg0='/'):
     r = subprocess.run([exe, kind, idx, arg, search, str(order), str(down)], capture_output=True, text=True, timeout=60)
     if r.returncode:
         sys.exit(f'atmostest failed ({r.returncode}): {r.stderr[-500:]}')
-    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, composers={}, names={}, found=[], marked=[], raw=r.stdout)
+    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, composers={}, names={}, versions={}, found=[], marked=[], raw=r.stdout)
     for line in r.stdout.splitlines():
         kind, _, rest = line.partition(' ')
         if kind == 'known':
@@ -52,6 +53,9 @@ def scan(idx, arg='', search='', order=0, kind='library', down=0):
         if kind == 'names':
             title, _, links = rest.partition(' | ')
             d['names'][title] = links
+        if kind == 'version':
+            shown, p, *more = rest.split(' | ')
+            d['versions'].setdefault(shown, []).append((os.path.relpath(p, arg0), *more))
         if kind in ('found', 'marked'):
             d[kind].append(rest)
         if kind == 'root':
@@ -272,6 +276,76 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
         E='Salt, Fog & Rain (1)', F='Tom Low (2) + The Pips (1)', G='Tom Low (2)', H='Choir of the Hill, Oxbridge (2) + Eve Orr (2)',
         I='Choir of the Hill, Oxbridge (2) + Gus Lee (1)', J='', K='Meta4 (2) + Eve Orr (2)', L='Meta4 (2) + Dot Lee (1)', M='Duo Alt/Neu (1)',
         N='Hill Band / Orr / Lee (1)', O='Una Voss (1) + Max Dorn (1)', P='Pia Holm (1)', Q='Norse Orchestra, The (3)', R='!!! (1)', S=''))
+
+    # Versions of an album: one of them is listed, the others with it.
+    v, vi = f'{t}/versions', f'{t}/idx_versions'
+    jobs = []
+
+    def album(name, layout='stereo', secs=1, n=2, ext='flac', title='Same', artist='Ada Bell', **more):
+        for k in range(1, n + 1):
+            jobs.append((f'{v}/{name}/{k}.{ext}', layout, secs, dict(more, album=title, artist=artist, title=f'T{k}', track=k)))
+    album('stereo')
+    album('six', '5.1', artist='Norse Orchestra;Bell, Ada', title='SAME!')   # one name in common, written otherwise
+    album('six-hi', '5.1', rate=96000, bits=16)
+    album('six-hi24', '5.1', rate=96000, bits=24, year='1999')
+    album('twelve', '7.1.4', ext='wv')
+    album('three', n=3)                              # another number of tracks
+    album('long', secs=22)                           # 44 s in all, 42 more
+    album('near', secs=20, title='Near')
+    album('near2', title='Near')                     # 38 s less
+    album('other', artist='Cy Fox')                  # nobody in common
+    album('va1', title='Mix', artist='Various Artists')
+    album('va2', '5.1', title='Mix', artist='Various')
+    album('va3', title='Mix', artist='Dot Lee')
+    album('Set/disc1', title='Set')                  # alike, but a set
+    album('Set/disc2', title='Set')
+    album('whole', n=4, title='Set', layout='5.1')   # the same on one disc
+    with ThreadPoolExecutor(4) as ex:
+        list(ex.map(lambda j: make(j[0], j[1], j[2], **j[3]), jobs))
+    for k in (1, 2):
+        os.utime(f'{v}/near/{k}.flac', (1.6e9, 1.6e9))
+    short = lambda s: {os.path.relpath(p, v): [' | '.join(x) for x in g] for p, g in s['versions'].items()}
+    listed = lambda s: sorted(os.path.relpath(a[8], v) for a in s['albums'])
+    s = scan(vi, v, arg0=v)
+    best = ['twelve | 7.1.4 · WavPack · 48 kHz', 'six-hi24 | 5.1 · FLAC · 96 kHz · 24-bit', 'six-hi | 5.1 · FLAC · 96 kHz · 16-bit', 'six | 5.1 · FLAC · 48 kHz', 'stereo | Stereo · FLAC · 48 kHz']
+    cut = lambda g: [x if '96 kHz' in x else x.rsplit(' · ', 1)[0] for x in g]   # the depth of the others is up to FFmpeg
+    check('versions: which are listed', listed(s), sorted(['twelve', 'three', 'long', 'near2', 'other', 'va2', 'va3', 'whole']))   # near2: the newer files
+    got = short(s)
+    check('versions: the best first', cut(got.get('twelve', [])), best)
+    check('versions: groups', sorted(sorted(x.split(' | ')[0] for x in g) for g in got.values()),
+          sorted([sorted(x.split(' | ')[0] for x in best), ['near', 'near2'], ['va1', 'va2'], ['Set/disc1', 'whole']]))
+    for q, want in (('5.1 same', 'six-hi24'), ('norse', 'six'), ('stereo same', 'stereo'), ('same bell', 'twelve')):
+        check(f'versions: search {q!r} shows one that fits', want in listed(scan(vi, search=q)), True)
+    check('versions: no more than one of them', [x for x in listed(scan(vi, search='same bell')) if x.startswith(('six', 'st', 'tw'))], ['twelve'])
+    first = lambda s: [x.split(' | ')[0] for g in short(s).values() for x in g if any('six-hi24' in y for y in g)]
+    names5 = [x.split(' | ')[0] for x in best]
+    scan(vi, f'primary={v}/six')
+    s = scan(vi, arg0=v)
+    check('versions: the chosen one first, remembered', (first(s), 'six' in listed(s), 'twelve' in listed(s)), (['six', 'twelve', 'six-hi24', 'six-hi', 'stereo'], True, False))
+    scan(vi, f'primary={v}/stereo')
+    check('versions: another choice replaces it', first(scan(vi, arg0=v))[:3], ['stereo', 'twelve', 'six-hi24'])
+    scan(vi, f'out={v}/stereo')
+    s = scan(vi, arg0=v)
+    g = short(s)
+    check('versions: one taken out is listed by itself', ('stereo' in listed(s), 'twelve' in listed(s), 'six' in listed(s), g['twelve'][-1].endswith('| out'), g['stereo'] == g['twelve']), (True, True, False, True, True))
+    os.remove(f'{vi}/index.plist')
+    s = scan(vi, v, arg0=v)
+    check('versions: choices outlive the index', 'stereo' in listed(s), True)
+    scan(vi, f'back={v}/stereo')
+    s = scan(vi, arg0=v)
+    check('versions: put back, the choice of the primary one is gone', (first(s), 'stereo' in listed(s)), (names5, False))
+    with open(f'{vi}/index.plist', 'rb') as f:
+        d = plistlib.load(f)
+    for a in d['albums']:
+        for k in ('details', 'channels', 'rate', 'bits'):
+            a.pop(k)
+    with open(f'{vi}/index.plist', 'wb') as f:
+        plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
+    n = scan(vi, arg0=v)
+    check('versions: older index', (n['known'], n['versions']), (len(s['albums']) + 4 + 3, s['versions']))
+    with open(f'{vi}/versions.plist', 'w') as f:
+        f.write('garbage')
+    check('versions: damaged choices are ignored', first(scan(vi, arg0=v)), names5)
 
     m, mi = f'{t}/films', f'{t}/idx3'
     film(f'{m}/Blue.Train.2049.2017.1080p.BluRay.x264-GRP.mkv')

@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ANCHOR = '    if (_pendingOpen) { [self playURLs'
-HOOK_IMPORT = '#import "AlbumPage.h"\n#import <objc/runtime.h>\n@interface NSObject (QueueTest)\n- (NSRect)rectOf:(id)link;\n@end\n'
+HOOK_IMPORT = '#import "AlbumPage.h"\n#import "VersionList.h"\n#import <objc/runtime.h>\n@interface NSObject (QueueTest)\n- (NSRect)rectOf:(id)link;\n@end\n'
 HOOK = r'''
     for (NSDictionary *c in [NSJSONSerialization JSONObjectWithData:[@(getenv("QUEUETEST") ?: "[]") dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([c[@"at"] doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -36,7 +36,7 @@ HOOK = r'''
                 method_setImplementation(class_getInstanceMethod(NSOpenPanel.class, @selector(URLs)), imp_implementationWithBlock(^(id p) { return chosen; }));
                 [NSApp stopModalWithCode:u.count ? NSModalResponseOK : NSModalResponseCancel]; }
             if ([k isEqual:@"problems"]) [(NSButton *)[_library valueForKey:@"_problems"] performClick:nil];
-            if ([k isEqual:@"snaplist"]) { NSView *v = ((NSPopover *)[_library valueForKey:@"_problemList"]).contentViewController.view; NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+            if ([k isEqual:@"snaplist"]) { NSView *v = ((NSPopover *)[_library valueForKey:[c[@"args"] count] > 1 ? c[@"args"][1] : @"_problemList"]).contentViewController.view; NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
                 [v cacheDisplayInRect:v.bounds toBitmapImageRep:r];
                 NSImage *im = [NSImage imageWithSize:v.bounds.size flipped:NO drawingHandler:^BOOL(NSRect b) { [[NSColor colorWithWhite:0.15 alpha:1] setFill]; NSRectFill(b); return [r drawInRect:b fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:NO hints:nil]; }];
                 [im.TIFFRepresentation writeToFile:c[@"args"][0] atomically:YES]; }   // on dark gray: it has no background of its own
@@ -63,6 +63,16 @@ HOOK = r'''
                 if (n < 0) [_library performSelector:@selector(closePage)]; else [_library performSelector:@selector(showPage:) withObject:[NSIndexPath indexPathForItem:n inSection:0]]; }
             if ([k isEqual:@"pick"]) { NSTableView *v = (NSTableView *)((AlbumPage *)[_library valueForKey:@"_page"]).keyView; NSInteger r = [c[@"args"][0] integerValue];   // a row of the page, as the arrow keys do
                 [v selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)r] byExtendingSelection:NO]; [v scrollRowToVisible:r]; }
+            if ([k isEqual:@"versions"]) [(NSButton *)[[_library valueForKey:@"_page"] valueForKey:@"_versionsButton"] performClick:nil];
+            if ([k isEqual:@"vpress"]) {   // the button in a row of the list; args: row, its title
+                NSTableView *v = [((NSPopover *)[_library valueForKey:@"_versionList"]).contentViewController valueForKey:@"_table"];
+                NSMutableArray *look = [NSMutableArray arrayWithObject:[v viewAtColumn:0 row:[c[@"args"][0] integerValue] makeIfNecessary:YES]];
+                for (NSUInteger i = 0; i < look.count; i++) { NSView *x = look[i]; [look addObjectsFromArray:x.subviews];
+                    if ([x isKindOfClass:NSButton.class] && !x.hidden && [((NSButton *)x).title isEqual:c[@"args"][1]]) { [(NSButton *)x performClick:nil]; break; } } }
+            if ([k isEqual:@"version"]) {   // args: row of the list, and an entry of its menu (none: a click on the row)
+                VersionList *l = (VersionList *)((NSPopover *)[_library valueForKey:@"_versionList"]).contentViewController; NSInteger r = [c[@"args"][0] integerValue];
+                if ([c[@"args"] count] < 2) l.onShow([[l valueForKey:@"_versions"] objectAtIndex:(NSUInteger)r]);
+                else { NSMenu *m = [l menuFor:r]; NSInteger i = [m indexOfItemWithTitle:c[@"args"][1]]; if (i >= 0 && [m itemAtIndex:i].enabled) [m performActionForItemAtIndex:i]; } }
             if ([k isEqual:@"track"]) ((AlbumPage *)[_library valueForKey:@"_page"]).onTrack([c[@"args"][0] unsignedIntegerValue], [c[@"args"][1] unsignedIntegerValue]);
             if ([k isEqual:@"click"]) {   // the mouse, on the middle of an album; args: album, times
                 NSCollectionView *g = [_library valueForKey:@"_grid"]; [_library.window makeKeyAndOrderFront:nil]; [g layoutSubtreeIfNeeded];
@@ -125,8 +135,10 @@ HOOK = r'''
             NSOpenPanel *asked = [NSApp.modalWindow isKindOfClass:NSOpenPanel.class] ? (NSOpenPanel *)NSApp.modalWindow : nil;
             NSButton *pb = [_library valueForKey:@"_problems"];
             NSPopover *pl = [_library valueForKey:@"_problemList"];
+            NSPopover *vl = [_library valueForKey:@"_versionList"];
+            NSButton *vb = _library ? [[_library valueForKey:@"_page"] valueForKey:@"_versionsButton"] : nil;
             NSButton *fb = [_library valueForKey:@"_filterButton"], *bb = [_library valueForKey:@"_back"];
-            NSDictionary *s = @{ @"filter": !fb || fb.hidden ? @"" : fb.title, @"back": @(bb && !bb.hidden), @"backs": @([[_library valueForKey:@"_backs"] count]), @"problems": !pb || pb.hidden ? @"" : pb.title, @"listed": pl.shown ? @([(NSTableView *)((NSScrollView *)pl.contentViewController.view).documentView numberOfRows]) : @0, @"panel": asked ? asked.directoryURL.lastPathComponent ?: @"?" : @"", @"asks": asked.message ?: @"", @"problem": [self openItem].problem ?: @"", @"hits": hits, @"focus": !_library ? @"" : fr == hg ? @"grid" : [fr isKindOfClass:NSText.class] ? @"search" : fr == ((AlbumPage *)[_library valueForKey:@"_page"]).keyView ? @"page" : @"?",
+            NSDictionary *s = @{ @"vbutton": !vb || vb.hidden ? @"" : vb.title, @"vlist": vl.shown ? ((VersionList *)vl.contentViewController).summary : @"", @"filter": !fb || fb.hidden ? @"" : fb.title, @"back": @(bb && !bb.hidden), @"backs": @([[_library valueForKey:@"_backs"] count]), @"problems": !pb || pb.hidden ? @"" : pb.title, @"listed": pl.shown ? @([(NSTableView *)((NSScrollView *)pl.contentViewController.view).documentView numberOfRows]) : @0, @"panel": asked ? asked.directoryURL.lastPathComponent ?: @"?" : @"", @"asks": asked.message ?: @"", @"problem": [self openItem].problem ?: @"", @"hits": hits, @"focus": !_library ? @"" : fr == hg ? @"grid" : [fr isKindOfClass:NSText.class] ? @"search" : fr == ((AlbumPage *)[_library valueForKey:@"_page"]).keyView ? @"page" : @"?",
                 @"caret": @([fr isKindOfClass:NSTextView.class] ? (NSInteger)((NSTextView *)fr).selectedRange.location : -1), @"n": c[@"n"], @"items": names, @"bad": bad, @"cur": @(_cur), @"track": _trackIndex == NSNotFound ? @(-1) : @(_trackIndex),
                 @"pos": @([self position]), @"playing": @(_player.rate != 0), @"opening": @(_opening), @"restored": @(_restored), @"rows": rows,
                 @"list": @(!_list.hidden), @"button": @(!_listButton.hidden), @"left": _listButton.title, @"height": @(_win.contentView.frame.size.height),
@@ -159,7 +171,7 @@ def build(tmp, main, tsan):
     with open(patched, 'w') as f:
         f.write(HOOK_IMPORT + src.replace(ANCHOR, HOOK + ANCHOR))
     files = re.search(r'^SRC=\((.*)\)', open(f'{ROOT}/build.sh').read(), re.M)[1].split()
-    files += ['src/LibraryWindow.m', 'src/PlayerBar.m', 'src/AlbumPage.m', 'src/ProblemList.m']
+    files += ['src/LibraryWindow.m', 'src/PlayerBar.m', 'src/AlbumPage.m', 'src/ProblemList.m', 'src/VersionList.m']
     brew = sh('brew', '--prefix')
     cmd = ['clang', '-fobjc-arc', '-Wno-deprecated-declarations', '-Wno-four-char-constants', f'-I{ROOT}/src', f'-I{brew}/include', patched,
            *(f'{ROOT}/{f}' for f in files), f'-L{brew}/lib', '-lavformat', '-lavcodec', '-lavutil', '-lswresample', '-lswscale', f'-Wl,-rpath,{brew}/lib']
@@ -214,6 +226,11 @@ def media(tmp):
                 '  TRACK 02 AUDIO\n    TITLE "B"\n    INDEX 01 00:04:00\n')
     for title, artist in (('Duo', 'Ida Berg;Olaf Lind'), ('Solo', 'Berg, Ida'), ('Trio', 'Olaf Lind & Una Voss'), ('Mix', 'Various Artists')):
         make(f'names/{title}/1.flac', 5, [f'album={title}', f'artist={artist}', 'track=1'])
+    for d, layout, artist in (('Same (stereo)', 'stereo', 'Ida Berg'), ('Same (5.1)', '5.1', 'Ida Berg;Olaf Lind')):
+        os.makedirs(f'{tmp}/vers/{d}')
+        for n in (1, 2):
+            sh('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'anoisesrc=r=48000:d=5:a=0.01,pan={layout}|' + '|'.join(f'c{i}=c0' for i in range({'stereo': 2, '5.1': 6}[layout])),
+               '-metadata', 'album=Same', '-metadata', f'artist={artist}', '-metadata', f'title=S{n}', '-metadata', f'track={n}', f'{tmp}/vers/{d}/{n}.flac')
     make('comp/One/1.flac', 5, ['title=X', 'composer=Ada Bell (1801-1870)', 'album=One', 'artist=P', 'track=1'])
     make('comp/One/2.flac', 5, ['title=Y', 'composer=Ada Bell (1801-1870)', 'album=One', 'artist=P', 'track=2'])
     make('probs/Fine/1.flac', 1, ['album=Fine'])
@@ -348,6 +365,19 @@ def cases(t):
             (8.6, 'page', [0], {}), (8.8, 'name', [0, 1], {'filter': 'Berg, Ida'}), (9.4, 'all', [], {'filter': '', 'back': False}),
             (9.6, 'page', [0], {}), (9.8, 'name', [0, 1], {'filter': 'Berg, Ida'}), (10.4, 'section', [1], {'filter': '', 'back': False}), (10.6, 'section', [0], {'filter': '', 'items': [], 'albums': ['Solo', 'Duo', 'Trio', 'Mix']}),
             (10.8, 'page', [0], {}), (11, 'name', [0, 1], {'filter': 'Berg, Ida'}), (11.8, 'back', [], {}), (12.2, 'state', [], {'filter': '', 'page': lambda p: p.startswith('Solo'), 'items': []})]],
+        'versions': [[
+            (.5, 'library', [f'{t}/vers'], {}), (3, 'page', [0], {'albums': ['Same'], 'total': '1 album · 2 tracks · 0 min', 'vbutton': '2 Versions', 'page': lambda p: '5.1 · 48 kHz' in p}),
+            (3.2, 'versions', [], {}), (4, 'state', [], {'vlist': lambda v: re.sub(r' · \d\d-bit', '', v) == 'Same (5.1) | 5.1 · FLAC · 48 kHz · 2 tracks · 0:10 | Viewing · ✓ Primary\nSame (stereo) | Stereo · FLAC · 48 kHz · 2 tracks · 0:10 | '}),
+            (4.1, 'version', [1], {}), (5, 'state', [], {'vlist': '', 'page': lambda p: 'Stereo · 48 kHz' in p}),   # its page
+            (5.1, 'track', [0, 1], {'items': ['Same (stereo)']}), (7.5, 'state', [], {'playing': True, 'track': 1, 'page': lambda p: '>S2' in p}),
+            (7.6, 'versions', [], {}), (8.2, 'vpress', [1, 'Make Primary'], {}),
+            (8.4, 'state', [], {'albums': ['Same'], 'vlist': lambda v: v.startswith('Same (stereo)') and 'Viewing · ✓ Primary' in v.split('\n')[0]}),   # the list stays, in its new order
+            (8.5, 'version', [1, 'Remove from Group'], {'albums': ['Same', 'Same'], 'vbutton': 'Versions', 'vlist': lambda v: v.endswith('Not in the group') and '✓' not in v}),
+            (8.7, 'vpress', [1, 'Return to Group'], {'albums': ['Same'], 'vbutton': '2 Versions'}), (8.8, 'key', ['\x1b'], {}),
+            (9.4, 'page', [-1], {'page': '', 'vlist': ''}), (9.5, 'search', ['5.1'], {'albums': ['Same']}), (9.6, 'page', [0], {'page': lambda p: '5.1 · 48 kHz' in p}),   # what the search fits
+            (9.8, 'name', [1, 1], {'albums': ['Same'], 'filter': 'Olaf Lind', 'query': ''}), (10.6, 'page', [0], {'page': lambda p: '5.1 · 48 kHz' in p}),
+            (10.8, 'page', [-1], {}), (10.9, 'all', [], {}), (11, 'page', [0], {'page': lambda p: 'Stereo · 48 kHz' in p})], [   # chosen above
+            (3, 'page', [0], {'vbutton': '2 Versions', 'page': lambda p: 'Stereo · 48 kHz' in p})]],
         'album page: a set of discs': [[
             (.5, 'library', [f'{t}/set'], {}), (3, 'page', [0], {'albums': ['Box'], 'page': lambda p: p.startswith('Box') and '2 discs' in p}),
             (3.2, 'track', [0, 1], {'items': ['disc1', 'disc2'], 'cur': 0}), (6, 'state', [], {'playing': True, 'track': 1}),
@@ -443,7 +473,9 @@ def shots(t, folder):
              (23.8, 'library', [f'{t}/probs'], {}), (24, 'page', [-1], {}), (24.2, 'search', ['one'], {}), (24.4, 'page', [0], {}), snap(25, 'composers-line'),
              (25.02, 'library', [f'{t}/names'], {}), (25.04, 'page', [-1], {}), (25.06, 'search', ['duo'], {}), (28, 'page', [0], {}), snap(28.5, 'artist-page'),
              (28.6, 'name', [0, 1], {}), snap(29.4, 'artist-filter'), (29.5, 'resize', [700, 480], {}), snap(30.2, 'artist-filter-narrow'), (30.3, 'page', [1], {}), snap(31, 'artist-page-narrow'), (31.1, 'resize', [980, 640], {}), (31.2, 'page', [-1], {}), (31.3, 'all', [], {}),
-             (31.4, 'search', [''], {}), (31.6, 'problems', [], {}), (32.6, 'snaplist', [f'{folder}/problems.tiff'], {}), snap(32.8, 'problems-window')]]
+             (31.32, 'library', [f'{t}/vers'], {}), (31.34, 'search', ['same'], {}), (33.4, 'page', [0], {}), (33.5, 'versions', [], {}), (34.2, 'snaplist', [f'{folder}/versions.tiff', '_versionList'], {}), snap(34.3, 'versions-page'),
+             (34.4, 'versions', [], {}), (34.5, 'resize', [700, 480], {}), snap(35, 'versions-page-narrow'), (35.1, 'resize', [980, 640], {}), (35.2, 'page', [-1], {}),
+             (35.4, 'search', [''], {}), (35.6, 'problems', [], {}), (36.6, 'snaplist', [f'{folder}/problems.tiff'], {}), snap(36.8, 'problems-window')]]
 
 
 def run_case(tmp, name, launches, exe, suite, verbose):

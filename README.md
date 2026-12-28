@@ -116,6 +116,8 @@ under **problems** at the top of the window. To remove a folder, open its submen
   The first look through a large folder on a share takes a few minutes. The discs of a set, in folders such as `disc1` and `disc2` side by side, appear as one album.
   Click a cover to see its tracks, double-click it to play the album, or ⌥-double-click to queue it.
   Click an artist's name above the tracks to see only their albums; Esc shows all again.
+  An album in several formats or editions appears once, as the version with the most channels, then the highest
+  sample rate and bit depth. **Versions** on its page lists the others; there you can make another one primary, or remove one from the group (**…** or a right click).
 - **Movies** lists films with their year and length, and how far each was watched. Double-click one to
   play it.
 

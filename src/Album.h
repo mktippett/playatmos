@@ -12,7 +12,7 @@ NS_ASSUME_NONNULL_BEGIN
     NSString *path, *title, *artist, *album, *albumArtist, *year, *composer;
     int disc, track;
     enum AVCodecID codec;
-    int rate;
+    int rate, bits;           // bits: 0 if the header doesn't say
     AVChannelLayout layout;   // of what plays (heightLayout), else the file's own
     BOOL heights;             // plays as 7.1.4
     int64_t first, count;     // samples

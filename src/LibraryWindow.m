@@ -1,6 +1,7 @@
 #import "LibraryWindow.h"
 #import "AlbumPage.h"
 #import "ProblemList.h"
+#import "VersionList.h"
 
 static const CGFloat kMargin = 24, kGap = 22, kMinCover = 160, kMinStill = 230, kMinPoster = 150, kTextHeight = 62;
 static NSString *const kOrderKey = @"libraryOrder", *const kMovieOrderKey = @"moviesOrder", *const kDescendingKey = @"libraryDescending", *const kSectionKey = @"librarySection";
@@ -239,7 +240,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     NSScrollView *_scroll;
     NSSearchField *_search;
     NSButton *_problems;            // their number; opens the list
-    NSPopover *_problemList;
+    NSPopover *_problemList, *_versionList;
     NSPopUpButton *_order, *_folders;
     LibraryOrder _by;
     NSMutableDictionary<NSString *, NSNumber *> *_descending;   // for each section and order the user changed
@@ -369,6 +370,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _page.onPlay = ^(BOOL add) { LibraryWindow *s = ws; if (s) [s openAlbum:s->_page.album add:add]; };
     _page.onFinder = ^{ LibraryWindow *s = ws; if (s) [s reveal:s->_page.album]; };
     _page.onTrack = ^(NSUInteger disc, NSUInteger track) { [ws playDisc:disc track:track]; };
+    _page.onVersions = ^(NSView *b) { [ws showVersions:b]; };
     _playingTrack = NSNotFound;
     _bar = [PlayerBar new];
     _bar.hidden = YES;
@@ -491,7 +493,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     if (matches != _showsMatches) { _showsMatches = matches; [_grid.collectionViewLayout invalidateLayout]; }
     [_grid reloadData];
     for (NSUInteger i = 0; sel && i < _shown.count; i++)
-        if ([_shown[i].paths[0] isEqualToString:sel]) _grid.selectionIndexPaths = [NSSet setWithObject:[NSIndexPath indexPathForItem:(NSInteger)i inSection:0]];
+        if ([self isPath:sel in:_shown[i]]) _grid.selectionIndexPaths = [NSSet setWithObject:[NSIndexPath indexPathForItem:(NSInteger)i inSection:0]];
 
     NSUInteger tracks = 0; double secs = 0;
     for (LibraryAlbum *a in _shown) { tracks += MAX(a.tracks.count, 1u); secs += a.duration; }
@@ -529,12 +531,42 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
 }
 - (void)closePage {
     if (_page.hidden) return;
+    [_versionList close];
     _page.hidden = YES;
     _scroll.hidden = NO;
     [self updateFilter];
     if (![_window.firstResponder isKindOfClass:NSText.class]) [_window makeFirstResponder:_grid];   // not while typing
 }
-- (void)fillPage:(LibraryAlbum *)a { _page.search = _search.stringValue; [_page showAlbum:a artists:[_lib artistsOf:a] cover:[self pictureOf:a] playing:_playingPath track:_playingTrack]; }
+- (void)fillPage:(LibraryAlbum *)a {
+    NSUInteger n = [_lib versionsOf:a].count;
+    _page.versions = n > 1 ? plural(n, @"Version") : [_lib allVersionsOf:a].count > 1 ? @"Versions" : nil;   // the latter: some were taken out
+    _page.search = _search.stringValue;
+    [_page showAlbum:a artists:[_lib artistsOf:a] cover:[self pictureOf:a] playing:_playingPath track:_playingTrack];
+    if (!_versionList.shown) return;
+    if (_page.versions) [self fillVersions:(VersionList *)_versionList.contentViewController]; else [_versionList close];
+}
+- (void)fillVersions:(VersionList *)l {
+    __weak LibraryWindow *ws = self;
+    [l showVersionsOf:_page.album in:_lib picture:^NSImage *(LibraryAlbum *a) { return [ws pictureOf:a]; }];
+}
+- (void)showVersions:(NSView *)button {
+    if (_versionList.shown) { [_versionList close]; return; }
+    VersionList *l = [VersionList new];
+    __weak LibraryWindow *ws = self;
+    l.onFinder = ^(LibraryAlbum *a) { [ws reveal:a]; };
+    l.onShow = ^(LibraryAlbum *a) {
+        LibraryWindow *s = ws;
+        if (!s) return;
+        [s->_versionList close];
+        [s showPageOf:a];
+        s->_pageOpened = 0;   // a double click plays only what was clicked in the grid
+    };
+    [self fillVersions:l];
+    _versionList = [NSPopover new];
+    _versionList.behavior = NSPopoverBehaviorTransient;
+    _versionList.contentViewController = l;
+    [_versionList showRelativeToRect:button.bounds ofView:button preferredEdge:NSRectEdgeMinY];
+}
 
 // --- Only the albums of one artist ---
 - (void)updateFilter {
@@ -715,8 +747,9 @@ static NSMenuItem *entry(NSMenu *m, NSString *title, id target, SEL action, id o
     }
 }
 
-- (BOOL)isPlaying:(LibraryAlbum *)a {
-    for (NSString *p in a.paths) if (samePath(p, _playingPath)) return YES;
+// Of this album or another version of it.
+- (BOOL)isPath:(nullable NSString *)path in:(LibraryAlbum *)a {
+    for (LibraryAlbum *v in [_lib versionsOf:a]) for (NSString *p in v.paths) if (samePath(p, path)) return YES;
     return NO;
 }
 - (nullable NSImage *)pictureOf:(LibraryAlbum *)a {
@@ -731,8 +764,10 @@ static NSMenuItem *entry(NSMenu *m, NSString *title, id target, SEL action, id o
 - (NSCollectionViewItem *)collectionView:(NSCollectionView *)v itemForRepresentedObjectAtIndexPath:(NSIndexPath *)p {
     AlbumItem *it = [v makeItemWithIdentifier:kItemID forIndexPath:p];
     LibraryAlbum *a = [self albumAt:p];
-    [it showAlbum:a image:[self pictureOf:a] playing:[self isPlaying:a] offline:[_lib isOffline:a]
+    [it showAlbum:a image:[self pictureOf:a] playing:[self isPath:_playingPath in:a] offline:[_lib isOffline:a]
               shape:[self shape] film:[self films] watched:[self films] && self.watched ? self.watched(a.paths[0]) : 0];
+    NSUInteger versions = [_lib versionsOf:a].count;
+    if (versions > 1) it.view.toolTip = [it.view.toolTip stringByAppendingFormat:@"\n%@", plural(versions, @"version")];
     NSString *match = [a matchFor:_search.stringValue];
     it.match = match ? [@"♪ " stringByAppendingString:match] : @"";
     __weak LibraryWindow *ws = self;

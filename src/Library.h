@@ -28,6 +28,7 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 @property (readonly) NSArray<LibraryAlbum *> *discs;   // of a set; else only itself
 @property (readonly) double duration;            // seconds
 @property (readonly, nullable) NSString *format;    // "7.1.4 · 48 kHz"; films: "4K · Atmos"
+@property (readonly, nullable) NSString *details;   // "7.1.4 · WavPack · 48 kHz · 24-bit"; nil for films
 @property (readonly) NSDate *date;               // of its newest audio file
 @property (readonly, nullable) NSString *thumb;  // small copy of the cover, on this Mac
 @property (readonly, nullable) NSString *poster; // likewise, a film's poster from TMDB
@@ -62,7 +63,7 @@ typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
 @property (copy, nullable) NSString *tokenFile;
 @property (readonly) BOOL findsPosters;
 @property (readonly) NSArray<NSString *> *roots;            // the folders added, in the order added
-@property (readonly) NSArray<LibraryAlbum *> *albums;       // by artist, year, title
+@property (readonly) NSArray<LibraryAlbum *> *albums;       // by artist, year, title; every version
 @property (readonly) BOOL scanning;
 /// Albums found but not listed because they couldn't be read, with the reason.
 @property (readonly) NSArray<LibraryProblem *> *problems;
@@ -78,10 +79,23 @@ typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
 - (BOOL)isOffline:(LibraryAlbum *)album;
 - (BOOL)isRootOffline:(NSString *)root;
 /// Every word of `text` begins a word of the title, artist, composer, year, format or a track title; accents, case and
-/// punctuation don't matter.
+/// punctuation don't matter. Of several versions of an album only the first that fits.
 - (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text within:(nullable LibraryFilter *)filter order:(LibraryOrder)order descending:(BOOL)descending;
 /// One for each name in the album's artist; names that never occur without each other share one.
 - (NSArray<LibraryFilter *> *)artistsOf:(LibraryAlbum *)album;
+
+/// Versions of an album: the same title, a name in common in the artist, as many tracks and nearly the same length. The
+/// first is the primary one, shown for all: the user's choice, else the one with the most channels, then the highest
+/// sample rate and bit depth. Those the user took out are albums of their own.
+/// Those shown as one album with this one, itself included.
+- (NSArray<LibraryAlbum *> *)versionsOf:(LibraryAlbum *)album;
+/// Also those taken out, at the end.
+- (NSArray<LibraryAlbum *> *)allVersionsOf:(LibraryAlbum *)album;
+- (BOOL)isTakenOut:(LibraryAlbum *)album;
+/// Remembered beside the index, by path.
+- (void)makePrimary:(LibraryAlbum *)album;
+- (void)takeOut:(LibraryAlbum *)album;
+- (void)putBack:(LibraryAlbum *)album;
 @end
 
 NS_ASSUME_NONNULL_END

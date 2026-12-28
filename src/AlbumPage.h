@@ -10,6 +10,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// artists: the names in the album's artist that can be clicked.
 - (void)showAlbum:(LibraryAlbum *)a artists:(NSArray<LibraryFilter *> *)artists cover:(nullable NSImage *)cover playing:(nullable NSString *)path track:(NSUInteger)track;
 @property (readonly, nullable) LibraryAlbum *album;
+@property (copy, nullable) NSString *versions;   // title of the button that lists them, nil: no button; set before showAlbum:
+@property (copy, nullable) void (^onVersions)(NSView *button);
 @property (copy, nullable) NSString *search;     // marks the tracks it finds; set before showAlbum:
 - (void)selectFirstFound;                       // so that Return plays it
 @property (copy, nullable) void (^onBack)(void), (^onFinder)(void);

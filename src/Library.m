@@ -15,6 +15,7 @@
 static const int kIndexVersion = 2;      // other versions: the albums are read again
 static const int kThumbPixels = 400, kStillPixels = 640;
 static const double kAskAgain = 30 * 86400;   // seconds until a film without a poster is looked up again
+static const double kVersionSeconds = 40; // versions of an album may differ by this in length: other gaps, trimmed ends
 static const double kSaveEvery = 15;     // seconds, while a scan finds new things: a long one may be interrupted
 
 @implementation LibraryProblem
@@ -33,6 +34,7 @@ static const double kSaveEvery = 15;     // seconds, while a scan finds new thin
 @property (readwrite) NSArray<LibraryAlbum *> *discs;
 @property (readonly) BOOL readComposers;    // NO in an index from before they were kept
 @property (readonly, nullable) NSDate *asked;   // when a poster was looked for
+@property (readonly) NSInteger channels, rate, bits;   // 0 in an index from before they were kept
 @end
 
 // For searching: small letters without accents, and one space before each word: "Don't Stop!" -> " dont stop".
@@ -139,7 +141,8 @@ static BOOL has(NSString *plainText, NSString *word) { return [plainText rangeOf
     _path = str(@"path"); _folder = str(@"folder"); _title = str(@"title"); _signature = str(@"signature");
     if (!_path || !_folder || !_title || !_signature) return nil;
     _paths = [d[@"paths"] isKindOfClass:NSArray.class] ? d[@"paths"] : @[_path];
-    _format = str(@"format");
+    _format = str(@"format"); _details = str(@"details");
+    _channels = [d[@"channels"] integerValue]; _rate = [d[@"rate"] integerValue]; _bits = [d[@"bits"] integerValue];
     _artist = str(@"artist"); _year = str(@"year"); _thumb = str(@"thumb"); _poster = str(@"poster");
     _asked = [d[@"asked"] isKindOfClass:NSDate.class] ? d[@"asked"] : nil;
     _tracks = [d[@"tracks"] isKindOfClass:NSArray.class] ? d[@"tracks"] : @[];
@@ -158,6 +161,7 @@ static BOOL has(NSString *plainText, NSString *word) { return [plainText rangeOf
     if (_starts.count) d[@"starts"] = _starts;
     if (_readComposers) d[@"composers"] = _composers;   // also if none were found: not to be read again
     d[@"composer"] = _composer;
+    if (_details) { d[@"details"] = _details; d[@"channels"] = @(_channels); d[@"rate"] = @(_rate); d[@"bits"] = @(_bits); }
     return d;
 }
 @end
@@ -479,7 +483,7 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
         LibraryAlbum *old = nil;
         for (LibraryAlbum *a in _knownIn[folder]) if ([a.path isEqualToString:p]) old = a;
         BOOL thumbThere = !old.thumb || access(old.thumb.fileSystemRepresentation, R_OK) == 0;
-        if ([old.signature isEqualToString:signature] && thumbThere && old.starts.count == old.tracks.count && old.readComposers) { result[p] = old; continue; }
+        if ([old.signature isEqualToString:signature] && thumbThere && old.starts.count == old.tracks.count && old.readComposers && old.details) { result[p] = old; continue; }
         dispatch_block_t job = ^{
             NSString *problem = nil;
             LibraryAlbum *a = own ? [self readFile:p folder:folder date:newest signature:signature problem:&problem]
@@ -502,6 +506,13 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
 static NSString *formatOf(AlbumPart *p) {
     return [NSString stringWithFormat:@"%@ · %.4g kHz", !p->heights ? layoutBrief(&p->layout) : p->layout.nb_channels == 10 ? @"5.1.4" : @"7.1.4", p->rate / 1000.0];
 }
+// In the order of the player's format line (describeBrief in Segmenter.m).
+static NSString *detailsOf(AlbumPart *p) {
+    NSString *codec = p->codec == AV_CODEC_ID_WAVPACK ? @"WavPack" : p->codec == AV_CODEC_ID_FLAC ? @"FLAC" : @"WAV", *f = formatOf(p);
+    NSUInteger i = [f rangeOfString:@" · "].location;
+    NSString *s = [NSString stringWithFormat:@"%@ · %@%@", [f substringToIndex:i], codec, [f substringFromIndex:i]];
+    return p->bits > 0 ? [s stringByAppendingFormat:@" · %d-bit", p->bits] : s;
+}
 
 - (nullable LibraryAlbum *)readFile:(NSString *)path folder:(NSString *)folder date:(NSDate *)newest signature:(NSString *)signature problem:(NSString **)problem {
     AlbumPart *p = probePart(path);
@@ -516,7 +527,7 @@ static NSString *formatOf(AlbumPart *p) {
         NSArray<NSString *> *composers = trackComposers(c.tracks ?: @[], tag);
         r = [self albumWith:path folder:folder date:newest title:c.title ?: t.album ?: t.title ?: path.lastPathComponent.stringByDeletingPathExtension
                      artist:c.performer ?: t.artist year:c.year ?: t.year
-                     tracks:[c.tracks valueForKey:@"title"] ?: @[] starts:[c.tracks valueForKey:@"start"] ?: @[] composers:composers composer:composers.count ? nil : composerNames(tag) duration:secs format:formatOf(p) cover:t.coverArt signature:signature];
+                     tracks:[c.tracks valueForKey:@"title"] ?: @[] starts:[c.tracks valueForKey:@"start"] ?: @[] composers:composers composer:composers.count ? nil : composerNames(tag) duration:secs part:p cover:t.coverArt signature:signature];
     }
     avformat_close_input(&f);
     return r;
@@ -547,13 +558,14 @@ static NSString *formatOf(AlbumPart *p) {
     return [self albumWith:folder folder:folder date:newest title:p->album ?: folder.lastPathComponent
                     artist:artists.count > 1 ? @"Various Artists" : artists.anyObject
                       year:years.count == 1 ? years.anyObject : nil
-                    tracks:titles starts:starts composers:composed ? composers : @[] composer:nil duration:al.samples / (double)al.rate format:formatOf(p) cover:cover signature:signature];
+                    tracks:titles starts:starts composers:composed ? composers : @[] composer:nil duration:al.samples / (double)al.rate part:p cover:cover signature:signature];
 }
 
 - (nullable LibraryAlbum *)albumWith:(NSString *)path folder:(NSString *)folder date:(NSDate *)newest title:(NSString *)title artist:(nullable NSString *)artist
                                 year:(nullable NSString *)year tracks:(NSArray *)tracks starts:(NSArray<NSNumber *> *)starts
-                           composers:(NSArray<NSString *> *)composers composer:(nullable NSString *)composer duration:(double)secs format:(NSString *)format cover:(nullable NSData *)cover signature:(NSString *)signature {
-    NSMutableDictionary *d = [@{ @"path": path, @"folder": folder, @"title": title, @"tracks": tracks, @"starts": starts, @"composers": composers, @"duration": @(secs), @"date": newest, @"format": format, @"signature": signature } mutableCopy];
+                           composers:(NSArray<NSString *> *)composers composer:(nullable NSString *)composer duration:(double)secs part:(AlbumPart *)p cover:(nullable NSData *)cover signature:(NSString *)signature {
+    NSMutableDictionary *d = [@{ @"path": path, @"folder": folder, @"title": title, @"tracks": tracks, @"starts": starts, @"composers": composers, @"duration": @(secs), @"date": newest, @"signature": signature,
+                                 @"format": formatOf(p), @"details": detailsOf(p), @"channels": @(p->layout.nb_channels), @"rate": @(p->rate), @"bits": @(p->bits) } mutableCopy];
     NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     d[@"title"] = [title stringByTrimmingCharactersInSet:space];
     d[@"artist"] = [artist stringByTrimmingCharactersInSet:space];
@@ -604,6 +616,9 @@ static NSString *formatOf(AlbumPart *p) {
     NSMutableDictionary<NSString *, LibraryAlbum *> *_found;   // by path; not shown yet
     BOOL _again;                     // asked to scan while scanning
     NameIndex *_artists;             // of _albums, made when first needed
+    NSArray<NSArray<LibraryAlbum *> *> *_covers;   // what is shown as one album: its versions, the primary one first; likewise
+    NSDictionary<NSString *, NSArray<LibraryAlbum *> *> *_versions;   // by path, for albums with several: these, then those taken out
+    NSMutableSet<NSString *> *_primary, *_takenOut;   // the user's choices, by path
 }
 
 - (instancetype)initWithDirectory:(NSString *)dir kind:(LibraryKind)kind {
@@ -612,6 +627,9 @@ static NSString *formatOf(AlbumPart *p) {
     _dir = dir;
     _queue = dispatch_queue_create("playatmos.library", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     _roots = @[]; _albums = @[]; _entries = @[]; _problems = @[]; _offline = [NSSet set];
+    NSDictionary *v = [NSDictionary dictionaryWithContentsOfFile:[self choicesPath]];
+    NSMutableSet *(^chosen)(NSString *) = ^(NSString *k) { return [NSMutableSet setWithArray:[v[k] isKindOfClass:NSArray.class] ? v[k] : @[]]; };
+    _primary = chosen(@"primary"); _takenOut = chosen(@"takenOut");
     NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:[self indexPath]];
     if ([d[@"roots"] isKindOfClass:NSArray.class]) _roots = d[@"roots"];
     if ([d[@"version"] intValue] == kIndexVersion && [d[@"albums"] isKindOfClass:NSArray.class]) {
@@ -624,8 +642,9 @@ static NSString *formatOf(AlbumPart *p) {
     }
     return self;
 }
-- (void)setEntries:(NSArray<LibraryAlbum *> *)e { _entries = e; _artists = nil; _albums = sorted(_kind == LibraryMovies ? e : joinDiscs(e), LibraryByArtist, NO); }
+- (void)setEntries:(NSArray<LibraryAlbum *> *)e { _entries = e; _artists = nil; _covers = nil; _versions = nil; _albums = sorted(_kind == LibraryMovies ? e : joinDiscs(e), LibraryByArtist, NO); }
 - (NSString *)indexPath { return [_dir stringByAppendingPathComponent:@"index.plist"]; }
+- (NSString *)choicesPath { return [_dir stringByAppendingPathComponent:@"versions.plist"]; }   // not in the index, which can be made anew
 - (NSString *)thumbDir { return [_dir stringByAppendingPathComponent:@"covers"]; }
 
 - (void)save {
@@ -756,7 +775,100 @@ static NSString *formatOf(AlbumPart *p) {
 - (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text within:(LibraryFilter *)filter order:(LibraryOrder)order descending:(BOOL)descending {
     NSMutableArray *r = [NSMutableArray array];
     NSArray *words = searchWords(text);
-    for (LibraryAlbum *a in _albums) if ([self filter:filter takes:a] && [a matches:words]) [r addObject:a];
+    [self findVersions];
+    for (NSArray<LibraryAlbum *> *versions in _covers)
+        for (LibraryAlbum *a in versions) if ([self filter:filter takes:a] && [a matches:words]) { [r addObject:a]; break; }
     return sorted(r, order, descending);
+}
+
+// --- Versions ---
+// The better one first, if the user has not chosen.
+- (NSArray<LibraryAlbum *> *)inOrder:(NSArray<LibraryAlbum *> *)versions {
+    return [versions sortedArrayUsingComparator:^NSComparisonResult(LibraryAlbum *x, LibraryAlbum *y) {
+        NSInteger d = [self isTakenOut:x] - [self isTakenOut:y];
+        if (!d) d = [self->_primary containsObject:y.path] - [self->_primary containsObject:x.path];
+        if (!d) d = y.channels - x.channels;
+        if (!d) d = y.rate - x.rate;
+        if (!d) d = y.bits - x.bits;
+        if (d) return d < 0 ? NSOrderedAscending : NSOrderedDescending;
+        NSComparisonResult r = [y.date compare:x.date];   // no more than a hint: the newer files
+        return r ?: [x.path compare:y.path];
+    }];
+}
+- (void)findVersions {
+    if (_covers) return;
+    NSMutableArray<NSArray<LibraryAlbum *> *> *covers = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSArray<LibraryAlbum *> *> *all = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSMutableArray<LibraryAlbum *> *> *titles = [NSMutableDictionary dictionary];
+    for (LibraryAlbum *a in _albums) {
+        NSString *t = plain(a.title);
+        if (!t.length) t = a.title;   // "÷"
+        if (_kind == LibraryMovies) { [covers addObject:@[a]]; continue; }
+        if (!titles[t]) titles[t] = [NSMutableArray array];
+        [titles[t] addObject:a];
+    }
+    for (NSArray<LibraryAlbum *> *same in titles.allValues) {
+        if (same.count == 1) { [covers addObject:same]; continue; }
+        NSMutableDictionary<NSString *, NSSet<NSString *> *> *names = [NSMutableDictionary dictionary];
+        for (LibraryAlbum *a in same) {
+            NSMutableSet *n = [NSMutableSet set];
+            for (NameLink *l in [[self artists] linksIn:a.artist]) [n unionSet:l.keys];
+            names[a.path] = n;
+        }
+        BOOL (^match)(LibraryAlbum *, LibraryAlbum *) = ^BOOL(LibraryAlbum *x, LibraryAlbum *y) {
+            NSSet *n = names[x.path], *m = names[y.path];
+            return MAX(x.tracks.count, 1u) == MAX(y.tracks.count, 1u) && fabs(x.duration - y.duration) <= kVersionSeconds
+                && (n.count || m.count ? [n intersectsSet:m] : YES);   // no names: "Various Artists"
+        };
+        NSMutableArray<NSMutableArray<LibraryAlbum *> *> *groups = [NSMutableArray array];
+        for (LibraryAlbum *a in same) {
+            NSMutableArray<LibraryAlbum *> *mine = [NSMutableArray arrayWithObject:a];
+            for (NSMutableArray<LibraryAlbum *> *g in [groups copy]) for (LibraryAlbum *b in g) if (match(a, b)) {   // joins groups that both match
+                [mine addObjectsFromArray:g];
+                [groups removeObjectIdenticalTo:g];
+                break;
+            }
+            [groups addObject:mine];
+        }
+        for (NSArray<LibraryAlbum *> *g in groups) {
+            NSArray<LibraryAlbum *> *versions = [self inOrder:g];
+            NSMutableArray *together = [NSMutableArray array];
+            for (LibraryAlbum *a in versions) {
+                if (g.count > 1) all[a.path] = versions;
+                if (g.count > 1 && [self isTakenOut:a]) [covers addObject:@[a]]; else [together addObject:a];
+            }
+            if (together.count) [covers addObject:together];
+        }
+    }
+    _covers = covers; _versions = all;
+}
+- (BOOL)isTakenOut:(LibraryAlbum *)a { return [_takenOut containsObject:a.path]; }
+- (NSArray<LibraryAlbum *> *)allVersionsOf:(LibraryAlbum *)a { [self findVersions]; return _versions[a.path] ?: @[a]; }
+- (NSArray<LibraryAlbum *> *)versionsOf:(LibraryAlbum *)a {
+    if ([self isTakenOut:a]) return @[a];
+    NSMutableArray *r = [NSMutableArray array];
+    for (LibraryAlbum *v in [self allVersionsOf:a]) if (![self isTakenOut:v]) [r addObject:v];
+    return r;
+}
+- (void)makePrimary:(LibraryAlbum *)a {
+    for (LibraryAlbum *v in [self versionsOf:a]) [_primary removeObject:v.path];
+    [_primary addObject:a.path];
+    [self choicesChanged];
+}
+- (void)takeOut:(LibraryAlbum *)a {
+    [_primary removeObject:a.path];
+    [_takenOut addObject:a.path];
+    [self choicesChanged];
+}
+- (void)putBack:(LibraryAlbum *)a {
+    [_takenOut removeObject:a.path];
+    [self choicesChanged];
+}
+- (void)choicesChanged {
+    _covers = nil; _versions = nil;
+    [NSFileManager.defaultManager createDirectoryAtPath:_dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSDictionary *d = @{ @"primary": [_primary.allObjects sortedArrayUsingSelector:@selector(compare:)], @"takenOut": [_takenOut.allObjects sortedArrayUsingSelector:@selector(compare:)] };
+    if (![d writeToFile:[self choicesPath] atomically:YES]) NSLog(@"PlayAtmos: the choice of versions could not be saved in %@", _dir);
+    [self changed];
 }
 @end

@@ -7,7 +7,7 @@ BREW="$(brew --prefix 2>/dev/null || echo /opt/homebrew)"
 FF=(-I"$BREW/include" -L"$BREW/lib" -lavformat -lavcodec -lavutil -lswresample -lswscale -Wl,-rpath,"$BREW/lib")
 CF=(-fobjc-arc -O2 -Wall -Wno-four-char-constants -Wno-deprecated-declarations)
 SRC=(src/Segmenter.m src/AudioDecoder.m src/Album.m src/DRPStream.m src/FileInfo.m src/MP4Boxes.m src/HLSServer.m src/Subtitles.m src/Tracks.m src/TrackList.m src/Library.m src/Names.m src/Films.m src/Posters.m)
-APPSRC=(src/main.m src/LibraryWindow.m src/PlayerBar.m src/AlbumPage.m src/ProblemList.m)
+APPSRC=(src/main.m src/LibraryWindow.m src/PlayerBar.m src/AlbumPage.m src/ProblemList.m src/VersionList.m)
 
 APP=build/PlayAtmos.app
 rm -rf "$APP"

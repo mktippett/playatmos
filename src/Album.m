@@ -91,6 +91,9 @@ AlbumPart *probePart(NSString *path) {
         p->path = path;
         p->codec = st->codecpar->codec_id;
         p->rate = st->codecpar->sample_rate;
+        p->bits = st->codecpar->bits_per_raw_sample ?: st->codecpar->bits_per_coded_sample;
+        const uint8_t *x = st->codecpar->extradata;   // FLAC: known without decoding only from its STREAMINFO block
+        if (!p->bits && p->codec == AV_CODEC_ID_FLAC && st->codecpar->extradata_size >= 34) p->bits = ((x[12] & 1) << 4 | x[13] >> 4) + 1;
         p->heights = heightLayout(st->codecpar, &p->layout);
         if (!p->heights) av_channel_layout_copy(&p->layout, &st->codecpar->ch_layout);
         // The length must be known to the sample, or later tracks would be misplaced.

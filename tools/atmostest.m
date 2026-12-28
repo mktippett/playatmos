@@ -29,15 +29,23 @@ int main(int argc, char **argv) { @autoreleasepool {
         printf("known %lu\n", (unsigned long)l.albums.count);
         NSString *arg = argc > 3 ? @(argv[3]) : nil;
         if ([arg hasPrefix:@"-"]) [l removeRoot:[arg substringFromIndex:1]];
-        else if (arg.length && ![l addRoot:arg]) printf("already there\n");
+        else if (arg.length && ![arg hasPrefix:@"primary="] && ![arg hasPrefix:@"out="] && ![arg hasPrefix:@"back="] && ![l addRoot:arg]) printf("already there\n");
+        // <what>=<path> instead of a folder: a choice of versions, made after the scan
         [l scan];
         while (l.scanning) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        for (LibraryAlbum *a in l.albums) {
+            if ([arg isEqualToString:[@"primary=" stringByAppendingString:a.paths[0]]]) [l makePrimary:a];
+            if ([arg isEqualToString:[@"out=" stringByAppendingString:a.paths[0]]]) [l takeOut:a];
+            if ([arg isEqualToString:[@"back=" stringByAppendingString:a.paths[0]]]) [l putBack:a];
+        }
         for (NSString *r in l.roots) printf("root %s%s\n", r.UTF8String, [l isRootOffline:r] ? " offline" : "");
         for (LibraryAlbum *a in [l albumsMatching:argc > 4 ? @(argv[4]) : @"" within:nil order:argc > 5 ? atoi(argv[5]) : 0 descending:argc > 6 && atoi(argv[6])]) {
             printf("album %s | %s | %s | %lu | %.1f | %s | %s | %lu | %s%s\n", a.artist.UTF8String ?: "-", a.title.UTF8String, a.year.UTF8String ?: "-", (unsigned long)a.tracks.count,
                    a.duration, a.poster ? "poster" : a.thumb ? "cover" : "-", a.format.UTF8String ?: "-", (unsigned long)a.paths.count, a.paths[0].UTF8String, [l isOffline:a] ? " offline" : "");
             if (argc > 4) for (NSString *t in [a.tracks objectsAtIndexes:[a tracksMatching:@(argv[4])]]) printf("found %s\n", t.UTF8String);
             if (argc > 4) for (NSString *t in [a.tracks objectsAtIndexes:[a allTracksMatching:@(argv[4])]]) printf("marked %s\n", t.UTF8String);
+            if ([l allVersionsOf:a].count > 1) for (LibraryAlbum *v in [l allVersionsOf:a])
+                printf("version %s | %s | %s%s\n", a.paths[0].UTF8String, v.paths[0].UTF8String, v.details.UTF8String ?: "-", [l isTakenOut:v] ? " | out" : "");
             NSMutableArray *names = [NSMutableArray array];   // that can be clicked, and how many albums each shows
             for (LibraryFilter *f in [l artistsOf:a]) [names addObject:[NSString stringWithFormat:@"%@ (%lu)", f.name, (unsigned long)[l albumsMatching:@"" within:f order:0 descending:NO].count]];
             printf("names %s | %s\n", a.title.UTF8String, [names componentsJoinedByString:@" + "].UTF8String);

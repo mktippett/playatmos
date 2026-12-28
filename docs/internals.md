@@ -154,6 +154,11 @@ inside an `.idx` is its own track.
   ("Tom Petty & The Heartbreakers"), which loses nothing, as each would show the same albums. "Brautigam, Ronald" and
   "Ronald Brautigam" are the same name, because the words are compared in any order. Different forms of a name ("Seattle Symphony", "Seattle
   Symphony Orchestra") are not matched, and "Various Artists" is no link.
+- **Versions of an album** are grouped if they have the same title (ignoring case, accents and punctuation), a name in
+  common in their artists (or none at all, as in "Various Artists"), as many tracks, and lengths within 40 s. In a library
+  of 1,272 albums that gave 44 groups, none of them wrong. A search or an artist filter shows the first version that fits it,
+  so `5.1` finds the 5.1 one behind a 7.1.4 album. Which one is primary and which ones were removed from their group
+  is kept in `versions.plist` beside the index, by path: the choice is lost if a folder is renamed.
 - **Films in the library:** title and year come from the file's name, or from the folder's if the
   file's has no year. The picture is a poster beside the film (named after it, or `poster`, `cover`,
   `folder`, `front`) or the embedded cover, otherwise one from TMDB if that is set up, otherwise a

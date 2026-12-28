@@ -25,6 +25,7 @@ directly with FFmpeg's C API, which is simplest from C/Objective-C.
 - `src/LibraryWindow.[hm]`: the library's window (covers, search, sorting)
 - `src/AlbumPage.[hm]`: the page of one album in the library
 - `src/ProblemList.[hm]`: the list of what a scan could not add
+- `src/VersionList.[hm]`: the versions of an album, listed from its page
 - `src/PlayerBar.[hm]`: the bar along the bottom of the library
 - `src/HLSServer.[hm]`: minimal keep-alive HTTP server on 127.0.0.1
 - `src/Subtitles.[hm]`: subtitle reader/decoder and the overlay view
@@ -38,7 +39,7 @@ directly with FFmpeg's C API, which is simplest from C/Objective-C.
   6th argument.
 - `tools/heighttest.py`: checks that every channel of 7.1.4 and 5.1.4 files goes to its own speaker (offline)
 - `tools/librarytest.py`: checks how the library finds albums and films and follows changes (offline)
-- `tools/queuetest.py`: checks the queue, the track list, "last played", the library window, its player bar, album pages and artist filter in a scratch copy of the app
+- `tools/queuetest.py`: checks the queue, the track list, "last played", the library window, its player bar, album pages, versions and artist filter in a scratch copy of the app
   (silent, about half a minute); `--shots <folder>` draws the windows to PNGs instead, to look at after a change of layout
 - `tools/formattest.py`: checks the format line shown in the player and the library for nine kinds of file (offline)
 - `tools/subtest.m`: list subtitle tracks, print active cues at given times, optionally

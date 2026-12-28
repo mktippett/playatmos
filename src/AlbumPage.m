@@ -99,6 +99,7 @@
     ArtistLine *_artist;
     NSImageView *_cover;
     NSTextField *_title, *_facts, *_composer;   // _composer: over the tracks, if it is the same for all
+    NSButton *_versionsButton;
     NSLayoutConstraint *_listUnderCover, *_listUnderComposer;
     TrackListView *_list;
 }
@@ -143,11 +144,18 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     play.bezelColor = NSColor.controlAccentColor;
     NSStackView *buttons = [NSStackView stackViewWithViews:@[play, button(@"Add to Queue", @"text.badge.plus", self, @selector(queue:)),
                                                              button(@"Show in Finder", @"folder", self, @selector(finder:))]];
-    NSStackView *words = [NSStackView stackViewWithViews:@[_title, _artist, _facts, buttons]];
+    _versionsButton = button(@"", @"square.stack", self, @selector(versions:));   // beside the format, which is what mostly differs
+    _versionsButton.imagePosition = NSImageLeading;   // made without a title, it would lie over it
+    _versionsButton.controlSize = NSControlSizeSmall;
+    _versionsButton.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    _versionsButton.toolTip = @"The same album in other formats or editions";
+    NSStackView *facts = [NSStackView stackViewWithViews:@[_facts, _versionsButton]];
+    facts.spacing = 10;
+    NSStackView *words = [NSStackView stackViewWithViews:@[_title, _artist, facts, buttons]];
     words.orientation = NSUserInterfaceLayoutOrientationVertical;
     words.alignment = NSLayoutAttributeLeading;
     words.spacing = 6;
-    [words setCustomSpacing:14 afterView:_facts];
+    [words setCustomSpacing:14 afterView:facts];
     words.detachesHiddenViews = YES;
     _composer = text(12, NSFontWeightRegular, NSColor.secondaryLabelColor, 2);
     _list = [TrackListView new];
@@ -180,6 +188,8 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     _title.stringValue = a.title;
     [_artist showText:a.artist ?: @"" links:artists];
     _artist.hidden = !a.artist;
+    _versionsButton.title = _versions ?: @"";
+    _versionsButton.hidden = !_versions;
     NSMutableArray *f = [NSMutableArray array];
     if (a.year) [f addObject:a.year];
     if (a.discs.count > 1) [f addObject:[NSString stringWithFormat:@"%lu discs", (unsigned long)a.discs.count]];
@@ -262,5 +272,6 @@ static NSString *_Nullable composerOf(LibraryAlbum *d) { return commonComposer(d
 - (void)back:(id)s { if (_onBack) _onBack(); }
 - (void)play:(id)s { if (_onPlay) _onPlay(NO); }
 - (void)queue:(id)s { if (_onPlay) _onPlay(YES); }
+- (void)versions:(id)s { if (_onVersions) _onVersions(_versionsButton); }
 - (void)finder:(id)s { if (_onFinder) _onFinder(); }
 @end
