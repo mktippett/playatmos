@@ -5,6 +5,8 @@ objects in MKV files to the speaker layout of a Core Audio output device, e.g. 7
 directly by an audio interface, with no AV receiver, HDMI passthrough or offline conversion. It also
 plays 7.1.4 music files and albums, and has a library for albums and films.
 
+<img src="docs/images/library.jpg" width="900" alt="The library: covers of 7.1.4 albums, and along the bottom the bar with the playing track and its format, 7.1.4 WavPack at 48 kHz">
+
 **Status:** early prototype, developed and tested on one Apple Silicon Mac running macOS 26 with a
 12-channel 7.1.4 output device.
 
@@ -118,6 +120,9 @@ under **problems** at the top of the window. To remove a folder, open its submen
   Click an artist's name above the tracks to see only their albums; Esc shows all again.
   An album in several formats or editions appears once, as the version with the most channels, then the highest
   sample rate and bit depth. **Versions** on its page lists the others; there you can make another one primary, or remove one from the group (**…** or a right click).
+
+  <img src="docs/images/album.png" width="700" alt="An album's page: cover, artist, format, a button for its 3 versions, and the tracks with the playing one marked">
+
 - **Movies** lists films with their year and length, and how far each was watched. Double-click one to
   play it.
 
