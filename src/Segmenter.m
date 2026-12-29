@@ -57,6 +57,8 @@ typedef struct {
     // Folder played as an album (nil for a single file).  Segments are filled from
     // whichever tracks they span; _fmt is the first track.
     Album *_folderAlbum;
+    CueSheet *_sheet;                    // beside a disc image: its names go before the disc's text
+    NSArray<MediaTrack *> *_discTracks;  // of a disc image: the disc's times, names from the sheet or the disc
     SACDisc *_sacd;   // disc image (nil otherwise): reads itself too; _fmt only describes it
     DSDStream *_dsd;  // a single .dsf file (nil otherwise): the same
     DSFInfo _dsf;     // of it, or of the album's first track
@@ -196,7 +198,14 @@ static int audioScore(const AVStream *s) {
         _path = single ?: _folderAlbum.parts[0]->path;
     }
     NSString *problem = nil;
+    if ([_path.pathExtension.lowercaseString isEqualToString:@"cue"]) {
+        NSError *e = nil;
+        CueSheet *c = [CueSheet sheetWithPath:_path error:&e];
+        if (!c) return e.localizedDescription;
+        if ([SACDisc isImage:c.audioPath]) { _sheet = c; _path = c.audioPath; }
+    }
     if ([SACDisc isImage:_path]) {
+        if (!_sheet) _sheet = [CueSheet sheetBesideAudio:_path];
         if ((_sacd = [SACDisc discAtPath:_path message:&problem]) && !(_fmt = [_sacd newFormat])) return @"Out of memory.";
     } else problem = [self openFile];
     if (problem) return problem;
@@ -298,8 +307,11 @@ static int audioScore(const AVStream *s) {
         _year = years.count == 1 ? years.anyObject : folderYear(_folderAlbum.folder);
     }
     if (_sacd) {
-        _title = _album = _album ?: _path.lastPathComponent.stringByDeletingPathExtension;
-        _year = _year ?: _sacd.year;   // the folder's first: a reissue has the year of the disc
+        _title = _album = _sheet.title ?: _album ?: _path.lastPathComponent.stringByDeletingPathExtension;
+        if (_sheet.performer) _artist = _albumArtist = _sheet.performer;
+        _composer = _sheet.composer;
+        _discTracks = [self tracksOfDisc];
+        _year = _sheet.year ?: _year ?: _sacd.year;   // the folder's first: a reissue has the year of the disc
     }
     if (_duration <= 0) return @"File has unknown duration.";
     [self buildSegments];
@@ -331,16 +343,26 @@ static int audioScore(const AVStream *s) {
             [ch addObject:t];
         }
     }
-    if (_sacd) {
-        [ch removeAllObjects];
-        for (MediaTrack *t in _sacd.tracks) {
-            MediaTrack *u = [[MediaTrack alloc] initWithNumber:t.number title:t.title performer:[t.performer isEqualToString:_artist ?: @""] ? nil : t.performer start:t.start];
-            u.composer = t.composer;
-            [ch addObject:u];
-        }
-    }
-    _chapters = ch;
+    _chapters = _discTracks ?: ch;
     return nil;
+}
+
+// The disc knows best where its tracks start, the cue sheet what they are called: matched by number, so times in the
+// sheet don't matter.  What the sheet doesn't say comes from the disc.
+- (NSArray<MediaTrack *> *)tracksOfDisc {
+    NSMutableDictionary<NSNumber *, MediaTrack *> *named = [NSMutableDictionary dictionary];
+    for (MediaTrack *t in _sheet.tracks) named[@(t.number)] = t;
+    NSMutableArray<MediaTrack *> *r = [NSMutableArray array];
+    for (MediaTrack *t in _sacd.tracks) {
+        MediaTrack *c = named[@(t.number)];
+        // The sheet's artist at the top is for all its tracks without one.
+        NSString *by = c.performer ?: c && _sheet.performer ? nil : t.performer;
+        MediaTrack *u = [[MediaTrack alloc] initWithNumber:t.number title:c && !c.untitled ? c.title : t.title
+                                                 performer:[by isEqualToString:_artist ?: @""] ? nil : by start:t.start];
+        u.composer = c.composer ?: c && _sheet.composer ? nil : t.composer;
+        [r addObject:u];
+    }
+    return r;
 }
 
 // First what is heard, then the source: sample rate and depth if it is lossless, else its bitrate.
@@ -381,12 +403,20 @@ static int audioScore(const AVStream *s) {
     if (_artist) [s appendFormat:@"Artist     %@\n", _artist];
     NSMutableArray<NSString *> *composers = [NSMutableArray array];
     for (AlbumPart *p in _folderAlbum.parts) [composers addObject:composerNames(p->composer) ?: @""];
-    for (MediaTrack *t in _sacd.tracks) [composers addObject:composerNames(t.composer) ?: @""];
+    if (_discTracks) {
+        [composers addObjectsFromArray:trackComposers(_discTracks, _composer)];
+        while (composers.count < _discTracks.count) [composers addObject:@""];
+    }
     NSString *common = commonComposer(composers, nil);
     if (common) [s appendFormat:@"Composer   %@\n", common];
     if (_year) [s appendFormat:@"Year       %@\n", _year];
     if (_sacd) [s appendFormat:@"Disc image %@\n", _path];
-    else [s appendFormat:@"Folder     %@\n", _folderAlbum.folder];
+    if (_sheet) {
+        [s appendFormat:@"Names      %@", _sheet.path.lastPathComponent];
+        if (_sheet.tracks.count != _discTracks.count) [s appendFormat:@" (%lu tracks, the disc has %lu)", (unsigned long)_sheet.tracks.count, (unsigned long)_discTracks.count];
+        [s appendString:@"\n"];
+    }
+    if (_folderAlbum) [s appendFormat:@"Folder     %@\n", _folderAlbum.folder];
     [s appendFormat:@"Duration   %@\n", hms(_duration)];
     if (_coverFile) [s appendFormat:@"Cover      %@ (from folder)\n", _coverFile];
     [s appendFormat:@"\nPlaying\n  Format   %@\n  Audio    %@\n  Served   as one HLS stream, %lu segments of about %.0f s\n",
@@ -398,7 +428,7 @@ static int audioScore(const AVStream *s) {
         [s appendFormat:@"  %2d  %@  %@%@%@  (%@)\n", n + 1, hms(p->first / (double)_folderAlbum.rate), p->title, by.length ? @" — " : @"", by, p->path.lastPathComponent];
         n++;
     }
-    for (MediaTrack *t in _sacd.tracks) {
+    for (MediaTrack *t in _discTracks) {
         NSString *by = common ? @"" : composers[(NSUInteger)n];
         [s appendFormat:@"  %2d  %@  %@%@%@\n", ++n, hms(t.start), t.title, by.length ? @" — " : @"", by];
     }

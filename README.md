@@ -96,8 +96,9 @@ the Atmos. With `mediainfo` installed (`brew install media-info`), a button adds
   only folders in **Open** shows what is in it. If there are several file
   types, the one with the most files is played.
 - **DSF files** (DSD): open one, or the folder of an album. The sound is converted to 88.2 kHz PCM while playing.
-- **SACD disc image** (`.iso`): open the file. Its multichannel version plays, or the stereo one if that is
-  all there is, with the tracks and titles from the disc. The sound is converted to 88.2 kHz PCM while
+- **SACD disc image** (`.iso`): open the file or its folder. Its multichannel version plays, or the stereo one if that is
+  all there is, with the tracks and titles from the disc, or from a cue sheet beside it
+  ([how](docs/tagging.md#sacd-disc-images)). The sound is converted to 88.2 kHz PCM while
   playing. The library doesn't list these images yet.
 
 Playback is gapless in all cases. The window shows the cover, the current track and a track list;

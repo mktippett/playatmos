@@ -1,4 +1,5 @@
 #import "Album.h"
+#import "SACD.h"
 #import "FileInfo.h"
 #import "Tracks.h"
 
@@ -155,7 +156,7 @@ static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
     BOOL any = NO;
     for (NSURL *u in [NSFileManager.defaultManager contentsOfDirectoryAtURL:[NSURL fileURLWithPath:folder isDirectory:YES]
             includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:nil]) {
-        if ([albumFileTypes() containsObject:u.pathExtension.lowercaseString]) return NO;
+        if ([albumFileTypes() containsObject:u.pathExtension.lowercaseString] || [SACDisc isImage:u.path]) return NO;
         NSNumber *dir = nil;
         if (!any && [u getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nil]) any = dir.boolValue;
     }
@@ -173,8 +174,12 @@ static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
         if (m.count > names.count) names = m;
     }
     if (!names.count) {
+        NSMutableArray<NSString *> *images = [NSMutableArray array];
+        for (NSString *n in all) if (![n hasPrefix:@"."] && [SACDisc isImage:n]) [images addObject:n];
+        if (images.count == 1) { *single = [folder stringByAppendingPathComponent:images[0]]; return nil; }
+        if (images.count) { *message = @"This folder has several disc images. Open one of them."; return nil; }
         *message = [self onlyFoldersIn:folder] ? @"This folder has no tracks of its own. Open one of the folders in it."
-                                               : @"This folder has no WavPack, FLAC, WAV or DSF files.";
+                                               : @"This folder has no WavPack, FLAC, WAV or DSF files and no SACD image.";
         return nil;
     }
     if (names.count > 999) { *message = @"This folder has too many files to play as an album."; return nil; }

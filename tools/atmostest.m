@@ -68,7 +68,9 @@ int main(int argc, char **argv) { @autoreleasepool {
         NSError *e; NSString *p = @(argv[2]);
         BOOL isCue = [p.pathExtension.lowercaseString isEqualToString:@"cue"];
         CueSheet *c = isCue ? [CueSheet sheetWithPath:p error:&e] : nil;
-        Segmenter *s = isCue && !c ? nil : [Segmenter segmenterWithPath:c ? c.audioPath : p error:&e];
+        const BOOL image = [c.audioPath.pathExtension.lowercaseString isEqualToString:@"iso"];   // the Segmenter reads the sheet
+        Segmenter *s = isCue && !c ? nil : [Segmenter segmenterWithPath:c && !image ? c.audioPath : p error:&e];
+        if (image) c = nil;
         if (s && !isCue && !s.isAlbum) c = [CueSheet sheetBesideAudio:s.mediaPath];
         if (!s) { fprintf(stderr, "open failed: %s\n", e.localizedDescription.UTF8String); return 1; }
         printf("audio %s\n", (c ? c.audioPath : p).lastPathComponent.UTF8String);

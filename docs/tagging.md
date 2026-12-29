@@ -75,9 +75,38 @@ FILE "Album.wv" WAVE
 
 ## SACD disc images
 
-Titles, artists and composers come from the text on the disc, if it has any; PlayAtmos doesn't read tags or a cue sheet
-for an `.iso`. What you can add is the cover and the folder's name. Its year wins over the disc's, which for a
-reissue is that of the SACD. The library doesn't list these images yet.
+An `.iso` can't be tagged, so its tags are a cue sheet beside it. Each image has a folder of its own:
+
+```
+Artist - Album (Year)/
+  Album.iso       never changed
+  Album.cue       the tags; the same name as the image
+  cover.jpg
+  Album.sha256    optional: shows later whether the image is still intact
+  booklet.pdf     optional
+```
+
+```
+REM DATE 1984
+PERFORMER "Some Quartet"
+TITLE "Late Quartets"
+FILE "Album.iso" BINARY
+  TRACK 01 AUDIO
+    TITLE "Quartet No. 9: I. Allegro"
+    SONGWRITER "Ludwig van Beethoven"
+    INDEX 01 00:00:00
+```
+
+- The rules are those for cue sheets above. `FILE` names the image itself, with `.iso`.
+- **What the sheet says wins; what it leaves out comes from the text on the disc**, if there is any. So a sheet can correct
+  just a few things. The year is the sheet's, else that in the folder's name, else the disc's, which for a reissue is that of the SACD.
+- **Track numbers matter, times don't.** Names are matched to the disc's tracks by number, and the tracks start where the
+  disc says. Every track still needs an `INDEX 01` line, but its time may be wrong.
+- Tracks are those of the multichannel version if the disc has one, else of the stereo one.
+- **Info** (⌘I) names the sheet in use, and says so if its number of tracks isn't the disc's.
+- PlayAtmos doesn't read the checksum or the booklet.
+
+Open the image, its cue sheet or the folder: all three play the same. The library doesn't list these images yet.
 
 ## Sets of several discs
 

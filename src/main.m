@@ -9,6 +9,7 @@
 #import <CoreAudio/CoreAudio.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import "Segmenter.h"
+#import "SACD.h"
 #import "Album.h"
 #import "HLSServer.h"
 #import "Subtitles.h"
@@ -1277,13 +1278,16 @@ static NSString *mediaInfoPath(void) {
         BOOL isCue = [path.pathExtension.lowercaseString isEqualToString:@"cue"];
         CueSheet *cue = isCue ? [CueSheet sheetWithPath:path error:&err] : nil;
         NSString *media = cue ? cue.audioPath : path;
-        Segmenter *seg = isCue && !cue ? nil : [Segmenter segmenterWithPath:media rearSpeakers:rear error:&err];
+        // With a disc image the Segmenter reads the sheet itself: the names are the sheet's, the times the disc's.
+        const BOOL image = cue && [SACDisc isImage:media];
+        Segmenter *seg = isCue && !cue ? nil : [Segmenter segmenterWithPath:image ? path : media rearSpeakers:rear error:&err];
         if (seg && !isCue) media = seg.mediaPath;   // a folder holding one file plays that file
         if (seg && !isCue && !seg.hasVideo && !seg.isAlbum) cue = [CueSheet sheetBesideAudio:media];
+        if (image) cue = nil;
         Subtitles *subs = seg && !seg.isAlbum ? [[Subtitles alloc] initWithPath:media] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self->_openGen != gen) { [subs stop]; return; }   // another file was opened meanwhile
-            if (seg && !seg.isAlbum) self->_url = [NSURL fileURLWithPath:media];
+            if (seg && (image || !seg.isAlbum)) self->_url = [NSURL fileURLWithPath:media];
             [self setTracksFrom:cue segmenter:seg];
             if (!seg) { [self openFailed:err.localizedDescription]; return; }
             self->_subs = subs;

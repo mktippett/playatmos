@@ -90,6 +90,8 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
   - FFmpeg 8.1 returns noise, without an error, for a frame that a DST area holds uncompressed. PlayAtmos turns such
     a frame into a compressed one with the same bits first. The disc tried has none; `tools/sacdtest.py` does.
   - The album starts with the first track, so the two seconds before it on the disc are left out; pauses between tracks stay.
+  - A cue sheet beside the image (`tracksOfDisc` in Segmenter.m) gives names only: they are matched to the disc's tracks by
+    number, and the start times stay the disc's. What the sheet lacks comes from the disc's text.
   - Not handled: images with 2064-byte sectors, areas with 3 or 4 channels, DST frames divided into several segments
     (FFmpeg can't decode those; they are silent and logged).
 - **DSF files** (`DSD.m`) go through the same conversion as SACD images, with a filter twice as long for DSD128, and so on.

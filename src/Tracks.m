@@ -201,10 +201,12 @@ NSString *shownName(NSString *path) {
             if (s2.location == NSNotFound) continue;
             double t = cueTime([[arg substringFromIndex:s2.location] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
             NSMutableArray<MediaTrack *> *tr = files.lastObject->tracks;
-            if (t < 0 || (tr.count && t <= tr.lastObject.start)) continue;   // malformed or out of order
+            // Malformed or out of order.  For a disc image the times aren't used, so only the names count.
+            if (![files.lastObject->name.pathExtension.lowercaseString isEqualToString:@"iso"] && (t < 0 || (tr.count && t <= tr.lastObject.start))) continue;
             [tr addObject:[[MediaTrack alloc] initWithNumber:number title:tTitle ?: [NSString stringWithFormat:@"Track %d", number]
                                                    performer:tPerf start:t]];
             tr.lastObject.composer = tComp;
+            tr.lastObject.untitled = !tTitle;
             number = 0;
         }
     }

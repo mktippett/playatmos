@@ -167,6 +167,36 @@ def tracks(tmp):
     return [f'missing: {w!r}' for w in want if w not in out]
 
 
+def sheet(tmp):
+    """A cue sheet beside the image: its names, the disc's times, and the disc's text where it says nothing."""
+    d = f'{tmp}/Someone - Früh (1999)'; os.mkdir(d); bad = []
+    bits = np.zeros(((LEAD + TOTAL + TAIL) * FB * 8, 2), np.uint8)
+    image(f'{d}/a.iso', [(b'TWOCHTOC', 2, bits, 0)])
+    def cue(name, text):
+        with open(f'{d}/{name}', 'w') as f: f.write(text)
+    def check(what, path, want, no=()):
+        out = run('tracks', path)[1] + run('info', path)[1]
+        bad.extend(f'{what}: missing {w!r}' for w in want if w not in out)
+        bad.extend(f'{what}: has {w!r}' for w in no if w in out)
+    top = 'REM DATE 1984\nPERFORMER "Quartet;Singer"\nTITLE "Late"\nFILE "a.iso" BINARY\n'
+    # Times out of order or malformed, no title for track 2, no composer for track 1.
+    cue('a.cue', top + '  TRACK 01 AUDIO\n    TITLE "W: I"\n    INDEX 01 05:00:00\n  TRACK 02 AUDIO\n    PERFORMER "Guest"\n    SONGWRITER "Bach"\n    INDEX 01 00:01:00\n'
+                 '  TRACK 03 AUDIO\n    TITLE "Last"\n    SONGWRITER "Haydn"\n    INDEX 01 xx\n')
+    want = ['1       0.000  W: I  composer: Zoë B', '2       2.680  Motet à 2  — Guest  composer: Bach', '3       6.533  Last  composer: Haydn',
+            'Album      Late', 'Artist     Quartet; Singer', 'Year       1984', 'Names      a.cue\n']
+    for what, p in (('image', f'{d}/a.iso'), ('sheet', f'{d}/a.cue'), ('folder', d)): check(what, p, want, ['Someone\n'])
+    os.rename(f'{d}/a.cue', f'{d}/other.cue')
+    check('sheet of another name', f'{d}/other.cue', want[:-1] + ['Names      other.cue\n'])
+    check('no sheet of the same name', f'{d}/a.iso', ['Motet à 1', 'Album      Früh', 'Year       1999'], ['Names  '])
+    cue('a.cue', 'SONGWRITER "Bach"\nFILE "a.iso" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n')
+    check('short sheet', f'{d}/a.iso', ['1       0.000  Motet à 1\n', 'Motet à 2  composer: Zoë B', 'Artist     Someone', '(1 tracks, the disc has 3)', 'Motet à 1 — Bach'])
+    cue('a.cue', 'nonsense')
+    check('unreadable sheet', f'{d}/a.iso', ['Motet à 1', 'Album      Früh'], ['Names  '])
+    os.link(f'{d}/a.iso', f'{d}/b.iso')
+    check('two images', d, ['several disc images'])
+    return bad
+
+
 def damaged(tmp):
     rng = np.random.default_rng(1); bad = []
     bits = rng.integers(0, 2, ((LEAD + TOTAL + TAIL) * FB * 8, 2), np.uint8)
@@ -227,7 +257,7 @@ def cutshort(tmp):
 
 def main():
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(3) as ex:
-        jobs = [('tracks and text', ex.submit(tracks, tmp)), ('damaged images', ex.submit(damaged, tmp)), ('compressed audio cut short', ex.submit(cutshort, tmp))]
+        jobs = [('tracks and text', ex.submit(tracks, tmp)), ('cue sheet', ex.submit(sheet, tmp)), ('damaged images', ex.submit(damaged, tmp)), ('compressed audio cut short', ex.submit(cutshort, tmp))]
         jobs += [(n, ex.submit(sound, tmp, n.replace(' ', '-'), c, d)) for n, c, d in
                  (('stereo', 2, 0), ('5.0', 5, 0), ('5.1 beside stereo', 6, 0), ('stereo DST', 2, 1), ('5.0 DST', 5, 1))]
         fails = 0

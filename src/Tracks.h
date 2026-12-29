@@ -9,6 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) int number;
 @property (readonly) NSString *title;
 @property (readonly, nullable) NSString *performer;   // nil: same as the album's
+@property BOOL untitled;                               // `title` only stands in: the cue sheet has none
 @property (readonly) double start;                    // seconds, player time
 @property (copy, nullable) NSString *composer;         // as in the tag or cue sheet; for people: trackComposers
 - (instancetype)initWithNumber:(int)number title:(NSString *)title performer:(nullable NSString *)performer start:(double)start;
