@@ -214,6 +214,7 @@ E-AC-3 Atmos passes through untouched. Details, other formats and test results a
 
 ## More documentation
 
+- [Tagging music](docs/tagging.md): what a well-tagged album looks like, for each format
 - [Converting to 7.1.4 files](docs/converting.md): command-line tools that turn TrueHD Atmos discs and
   ADM BWF downloads into tagged 7.1.4 albums
 - [How PlayAtmos works](docs/internals.md): design, findings and what has been verified
