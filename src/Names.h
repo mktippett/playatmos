@@ -5,7 +5,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// One name, or several that never occur without each other.
+/// One name, or several with "," or " & " between them that never occur without each other.
 @interface NameLink : NSObject
 @property (readonly) NSString *name;            // as the tag has it
 @property (readonly) NSRange range;             // in the tag

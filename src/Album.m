@@ -1,5 +1,6 @@
 #import "Album.h"
 #import "FileInfo.h"
+#import "Tracks.h"
 
 @implementation AlbumPart
 - (void)dealloc { av_channel_layout_uninit(&layout); }
@@ -105,8 +106,8 @@ AlbumPart *probePart(NSString *path) {
         // The length must be known to the sample, or later tracks would be misplaced.
         BOOL exact = p->rate > 0 && av_cmp_q(st->time_base, (AVRational){1, p->rate}) == 0;
         p->count = exact && st->duration != AV_NOPTS_VALUE ? st->duration : 0;
-        p->title = dictTag(f, "title"); p->artist = dictTag(f, "artist");
-        p->album = dictTag(f, "album"); p->albumArtist = dictTag(f, "album_artist");
+        p->title = dictTag(f, "title"); p->artist = spacedNames(dictTag(f, "artist"));
+        p->album = dictTag(f, "album"); p->albumArtist = spacedNames(dictTag(f, "album_artist"));
         p->year = tagYear(f); p->composer = dictTag(f, "composer");
         p->track = dictTag(f, "track").intValue; p->disc = dictTag(f, "disc").intValue;   // "1/21" -> 1
         if (!p->title) {   // "03 - Name" / "1-03 Name" -> "Name"

@@ -182,7 +182,8 @@ inside an `.idx` is its own track.
   discs and booklets are passed over.
 - **Music in the library:** a scan reads only the files' headers, four albums at a time, and later only what changed: on a
   network share about 1,200 albums took 4 minutes the first time and half a second after that.
-- **Artist filter:** an artist tag often holds several names. `;` and ` / ` always separate them; `,` and ` & ` may
+- **Artist filter:** an artist tag often holds several names. `;` and ` / ` always separate them, so each name is a link of its own (shown with a space after the `;`, which FFmpeg leaves
+  out between several `ARTIST` fields); `,` and ` & ` may
   also be part of one, so all tags of the library decide: names that never occur without each other are one link
   ("Tom Petty & The Heartbreakers"), which loses nothing, as each would show the same albums. "Brautigam, Ronald" and
   "Ronald Brautigam" are the same name, because the words are compared in any order. Different forms of a name ("Seattle Symphony", "Seattle

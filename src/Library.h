@@ -81,7 +81,7 @@ typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
 /// Every word of `text` begins a word of the title, artist, composer, year, format or a track title; accents, case and
 /// punctuation don't matter. Of several versions of an album only the first that fits.
 - (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text within:(nullable LibraryFilter *)filter order:(LibraryOrder)order descending:(BOOL)descending;
-/// One for each name in the album's artist; names that never occur without each other share one.
+/// One for each name in the album's artist; names with "," or "&" between them that never occur without each other share one.
 - (NSArray<LibraryFilter *> *)artistsOf:(LibraryAlbum *)album;
 
 /// Versions of an album: the same title, a name in common in the artist, as many tracks and nearly the same length. The

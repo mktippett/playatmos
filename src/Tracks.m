@@ -5,7 +5,7 @@ static const double kStartSlack = 0.005;   // a seek may land a hair before the 
 
 @implementation MediaTrack
 - (instancetype)initWithNumber:(int)number title:(NSString *)title performer:(NSString *)performer start:(double)start {
-    if ((self = [super init])) { _number = number; _title = [title copy]; _performer = [performer copy]; _start = start; }
+    if ((self = [super init])) { _number = number; _title = [title copy]; _performer = spacedNames(performer); _start = start; }
     return self;
 }
 @end
@@ -15,6 +15,11 @@ NSUInteger trackIndexAt(NSArray<MediaTrack *> *tracks, double t) {
     NSUInteger k = 0;
     while (k + 1 < tracks.count && tracks[k + 1].start <= t + kStartSlack) k++;
     return k;
+}
+
+// FFmpeg puts a bare ";" between several ARTIST fields.
+NSString *spacedNames(NSString *tag) {
+    return [tag stringByReplacingOccurrencesOfString:@"\\s*;[\\s;]*(?=[^\\s;])" withString:@"; " options:NSRegularExpressionSearch range:NSMakeRange(0, tag.length)];
 }
 
 NSString *composerNames(NSString *tag) {
@@ -207,7 +212,7 @@ NSString *shownName(NSString *path) {
 }
 
 - (instancetype)initWithPath:(NSString *)path audio:(NSString *)audio file:(CueFile *)f title:(NSString *)title performer:(NSString *)performer year:(NSString *)year composer:(NSString *)composer {
-    if ((self = [super init])) { _path = path; _audioPath = audio; _tracks = [f->tracks copy]; _title = title; _performer = performer; _year = year; _composer = composer; }
+    if ((self = [super init])) { _path = path; _audioPath = audio; _tracks = [f->tracks copy]; _title = title; _performer = spacedNames(performer); _year = year; _composer = composer; }
     return self;
 }
 

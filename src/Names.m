@@ -99,7 +99,8 @@ static BOOL isPlainWord(NSString *s) { return wordsOf(s).count == 1 && [s isEqua
     for (NameLink *n in [self namesIn:(NSString *_Nonnull)tag]) {
         NameLink *last = r.lastObject;
         NSUInteger end = NSMaxRange(last.range);
-        BOOL joined = last && [tag rangeOfCharacterFromSet:letters options:0 range:NSMakeRange(end, n.range.location - end)].location == NSNotFound   // next to each other
+        BOOL joined = last && ![_strong firstMatchInString:(NSString *_Nonnull)tag options:0 range:NSMakeRange(end, n.range.location - end)]   // ";" leaves no doubt
+            && [tag rangeOfCharacterFromSet:letters options:0 range:NSMakeRange(end, n.range.location - end)].location == NSNotFound   // next to each other
             && [_where[(NSString *_Nonnull)n.keys.anyObject] isEqual:_where[(NSString *_Nonnull)last.keys.anyObject]];
         if (joined) r[r.count - 1] = [[NameLink alloc] initWithRange:NSUnionRange(last.range, n.range) of:tag keys:[last.keys setByAddingObjectsFromSet:n.keys]];
         else [r addObject:n];

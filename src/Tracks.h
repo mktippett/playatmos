@@ -21,6 +21,8 @@ NSUInteger trackIndexAt(NSArray<MediaTrack *> *tracks, double t);
 /// with a neighbor ("Quartet No. 9: I. Allegro", "Quartet No. 9: II. Andante").
 NSArray<NSString *> *trackWorks(NSArray<MediaTrack *> *tracks);
 
+/// An artist tag as shown: one space after each ";" and none before it, however the tag has it.
+NSString *_Nullable spacedNames(NSString *_Nullable tag);
 /// A composer tag as shown: "A; B" -> "A, B", without dates of birth and death; nil if there is nothing in it.
 NSString *_Nullable composerNames(NSString *_Nullable tag);
 /// For each track its composer as shown, @"" if unknown; empty if none is known. The album's tag counts for all

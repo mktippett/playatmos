@@ -280,7 +280,7 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     n, ni = f'{t}/names', f'{t}/idx_names'
     tags = dict(A='Ada Bell;Norse Orchestra', B='Bell, Ada', C='Norse Orchestra, Zoë Ray', D='Ray, Zoe;Fox, Cy', E='Salt, Fog & Rain', F='Tom Low & The Pips', G='Tom Low',
                 H='Choir of the Hill, Oxbridge, Eve Orr', I='Choir of the Hill, Oxbridge;Gus Lee', J='Various Artists', K='Meta4;Eve Orr', L='Meta4, Dot Lee', M='Duo Alt/Neu',
-                N='Hill Band / Orr / Lee', O='Una Voss, soprano, Max Dorn, conductor', P='Pia Holm, conductor', Q='Norse Orchestra, The', R='!!!', T='lowcase5', U='Kas & lowcase5', V='lowcase')
+                N='Hill Band / Orr / Lee', O='Una Voss, soprano, Max Dorn, conductor', P='Pia Holm, conductor', Q='Norse Orchestra, The', R='!!!', T='lowcase5', U='Kas & lowcase5', V='lowcase', W='Uma Kay ;Ned Poe', X='Ivo Rae, Jo Tam')
     for title, artist in tags.items():
         make(f'{n}/{title}/1.wv', artist=artist, album=title)
     make(f'{n}/S/1.wv', album='S')
@@ -288,7 +288,18 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
         A='Ada Bell (2) + Norse Orchestra (3)', B='Bell, Ada (2)', C='Norse Orchestra (3) + Zoë Ray (2)', D='Ray, Zoe (2) + Fox, Cy (1)',
         E='Salt, Fog & Rain (1)', F='Tom Low (2) + The Pips (1)', G='Tom Low (2)', H='Choir of the Hill, Oxbridge (2) + Eve Orr (2)',
         I='Choir of the Hill, Oxbridge (2) + Gus Lee (1)', J='', K='Meta4 (2) + Eve Orr (2)', L='Meta4 (2) + Dot Lee (1)', M='Duo Alt/Neu (1)',
-        N='Hill Band / Orr / Lee (1)', O='Una Voss (1) + Max Dorn (1)', P='Pia Holm (1)', Q='Norse Orchestra, The (3)', R='!!! (1)', S='', T='lowcase5 (2)', U='Kas (1) + lowcase5 (2)', V='lowcase (1)'))
+        N='Hill Band (1) + Orr (1) + Lee (1)', O='Una Voss (1) + Max Dorn (1)', P='Pia Holm (1)', Q='Norse Orchestra, The (3)', R='!!! (1)', S='', T='lowcase5 (2)', U='Kas (1) + lowcase5 (2)', V='lowcase (1)',
+        W='Uma Kay (1) + Ned Poe (1)', X='Ivo Rae, Jo Tam (1)'))   # never without each other: one link only if ";" isn't between them
+    artist = lambda s, title: next(a[0] for a in s['albums'] if a[1] == title)
+    s = scan(ni)
+    check('names: a space after ";"', (artist(s, 'A'), artist(s, 'W')), ('Ada Bell; Norse Orchestra', 'Uma Kay; Ned Poe'))
+    with open(f'{ni}/index.plist', 'rb') as f:
+        d = plistlib.load(f)
+    for a in d['albums']:
+        if a['title'] == 'W': a['artist'] = 'Uma Kay;Ned Poe'
+    with open(f'{ni}/index.plist', 'wb') as f:
+        plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
+    check('names: a space also with an older index', artist(scan(ni), 'W'), 'Uma Kay; Ned Poe')
 
     # Versions of an album: one of them is listed, the others with it.
     v, vi = f'{t}/versions', f'{t}/idx_versions'
