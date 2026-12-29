@@ -77,6 +77,21 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
 - **Seeking in WavPack:** FFmpeg has no index for `.wv` files and reads everything before the
   target (7–21 s in a whole album on a network share). PlayAtmos finds the block by bisection on
   the block headers, which hold sample positions, and adds it to FFmpeg's index: about 0.3 s.
+- **SACD disc images** (`SACD.m`). FFmpeg can't read them, so PlayAtmos does. Sectors have 2048 bytes. Sector 510
+  (`SACDMTOC`) has the addresses of the stereo and the multichannel area, 511 on the album's text, one sector per
+  language. An area starts with its own table of contents (`TWOCHTOC`, `MULCHTOC`), with the track times in
+  `SACDTRL2` and their text in `SACDTTxt`. The audio comes in frames of 1/75 s, DSD as it is or compressed with DST
+  (to about 40% on the disc tried). Frames differ in size, but each has its time, so a jump finds its place by bisection.
+  - FFmpeg decodes DST and turns DSD into 352.8 kHz (measured: flat to 0.001 dB at 20 kHz, images at -150 dB). A
+    255-tap filter then makes 88.2 kHz of it, flat to 28 kHz. Every sample comes from the same calculation wherever a
+    segment starts, so segments join exactly. Checked against a conversion made with NumPy: the difference is at
+    -141 dB, the limit of 24 bits. The level isn't changed; SACDs often are about 6 dB quieter than CDs.
+  - Four decoders work side by side: 0.26 s for a segment of 5.0 instead of 0.78 s.
+  - FFmpeg 8.1 returns noise, without an error, for a frame that a DST area holds uncompressed. PlayAtmos turns such
+    a frame into a compressed one with the same bits first. The disc tried has none; `tools/sacdtest.py` does.
+  - The album starts with the first track, so the two seconds before it on the disc are left out; pauses between tracks stay.
+  - Not handled: images with 2064-byte sectors, areas with 3 or 4 channels, DST frames divided into several segments
+    (FFmpeg can't decode those; they are silent and logged).
 - **Folder albums** need one sample rate and layout, but `5.1` and `5.1(side)` count as the same: many albums mix the two
   labels, and both are decoded to the same channels. They are one HLS stream: a segment that spans a track boundary is filled from
   both files, by sample position, before encoding, so AVPlayer never sees a join.

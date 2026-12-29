@@ -94,8 +94,11 @@ the Atmos. With `mediainfo` installed (`brew install media-info`), a button adds
   the same sample rate and channel layout, and subfolders aren't searched; choosing a folder that holds
   only folders in **Open** shows what is in it. If there are several file
   types, the one with the most files is played.
+- **SACD disc image** (`.iso`): open the file. Its multichannel version plays, or the stereo one if that is
+  all there is, with the tracks and titles from the disc. The sound is converted to 88.2 kHz PCM while
+  playing. The library doesn't list these images yet.
 
-Playback is gapless in both cases. The window shows the cover, the current track and a track list;
+Playback is gapless in all cases. The window shows the cover, the current track and a track list;
 double-click a track to play it. Composers are shown if the files are tagged with them. The **Tracks**
 menu has the same list, and the chapters of films.
 

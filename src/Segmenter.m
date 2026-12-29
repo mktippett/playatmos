@@ -5,6 +5,7 @@
 #import "DRPStream.h"
 #import "FileInfo.h"
 #import "MP4Boxes.h"
+#import "SACD.h"
 #include <fcntl.h>
 #include <libavutil/intreadwrite.h>
 #include <libswscale/swscale.h>
@@ -55,6 +56,7 @@ typedef struct {
     // Folder played as an album (nil for a single file).  Segments are filled from
     // whichever tracks they span; _fmt is the first track.
     Album *_folderAlbum;
+    SACDisc *_sacd;   // disc image (nil otherwise): reads itself too; _fmt only describes it
     // The last transcoded segment has stand-in audio: the bed instead of Atmos, or silence
     // for album samples that could not be read.  Not cached, so a later request tries again.
     BOOL _standIn;
@@ -147,8 +149,29 @@ static int audioScore(const AVStream *s) {
     if (_silence) av_packet_free(&_silence);
     av_packet_free(&_lastKey);
     _dec = nil;   // before the stream it refers to
-    if (_fmt) avformat_close_input(&_fmt);
+    if (_sacd) avformat_free_context(_fmt);
+    else if (_fmt) avformat_close_input(&_fmt);
     free(_starts);
+}
+
+// Audio that comes from its own reader, on a timeline of samples from 0 on, not as packets from _fmt.
+- (BOOL)readsItself { return _folderAlbum || _sacd; }
+- (int64_t)ownSamples { return _sacd ? _sacd.samples : _folderAlbum.samples; }
+- (int)ownRate { return _sacd ? _sacd.rate : _folderAlbum.rate; }
+
+// _fmt for a file that FFmpeg reads.
+- (NSString *)openFile {
+    // Analyse further than FFmpeg's default (~5 s): some files start their audio
+    // late (e.g. at 9 s), and E-AC-3 Atmos (JOC) is only detected by decoding a frame.
+    AVDictionary *oo = NULL;
+    av_dict_set(&oo, "analyzeduration", "30000000", 0);   // 30 s
+    av_dict_set(&oo, "probesize", "100000000", 0);         // 100 MB
+    int orc = avformat_open_input(&_fmt, _path.fileSystemRepresentation, NULL, &oo);
+    av_dict_free(&oo);
+    if (orc == AVERROR(ENOENT)) return @"Not found. Is its disk or share connected?";
+    if (orc < 0) return [NSString stringWithFormat:@"Could not open the file: %s.", av_err2str(orc)];
+    if (avformat_find_stream_info(_fmt, NULL) < 0) return @"Could not read stream info.";
+    return nil;
 }
 
 - (NSString *)open {
@@ -160,16 +183,11 @@ static int audioScore(const AVStream *s) {
         if (!_folderAlbum && !single) return e;
         _path = single ?: _folderAlbum.parts[0]->path;
     }
-    // Analyse further than FFmpeg's default (~5 s): some files start their audio
-    // late (e.g. at 9 s), and E-AC-3 Atmos (JOC) is only detected by decoding a frame.
-    AVDictionary *oo = NULL;
-    av_dict_set(&oo, "analyzeduration", "30000000", 0);   // 30 s
-    av_dict_set(&oo, "probesize", "100000000", 0);         // 100 MB
-    int orc = avformat_open_input(&_fmt, _path.fileSystemRepresentation, NULL, &oo);
-    av_dict_free(&oo);
-    if (orc == AVERROR(ENOENT)) return @"Not found. Is its disk or share connected?";
-    if (orc < 0) return [NSString stringWithFormat:@"Could not open the file: %s.", av_err2str(orc)];
-    if (avformat_find_stream_info(_fmt, NULL) < 0) return @"Could not read stream info.";
+    NSString *problem = nil;
+    if ([SACDisc isImage:_path]) {
+        if ((_sacd = [SACDisc discAtPath:_path message:&problem]) && !(_fmt = [_sacd newFormat])) return @"Out of memory.";
+    } else problem = [self openFile];
+    if (problem) return problem;
 
     _v.st = -1; _a.st = -1;
     for (unsigned i = 0; i < _fmt->nb_streams; i++) {
@@ -267,6 +285,10 @@ static int audioScore(const AVStream *s) {
         for (AlbumPart *q in _folderAlbum.parts) if (q->year) [years addObject:q->year];
         _year = years.count == 1 ? years.anyObject : years.count ? nil : folderYear(_folderAlbum.folder);
     }
+    if (_sacd) {
+        _title = _album = _album ?: _path.lastPathComponent.stringByDeletingPathExtension;
+        _year = _year ?: _sacd.year;   // the folder's first: a reissue has the year of the disc
+    }
     if (_duration <= 0) return @"File has unknown duration.";
     [self buildSegments];
     [self findOrigin];
@@ -297,6 +319,14 @@ static int audioScore(const AVStream *s) {
             [ch addObject:t];
         }
     }
+    if (_sacd) {
+        [ch removeAllObjects];
+        for (MediaTrack *t in _sacd.tracks) {
+            MediaTrack *u = [[MediaTrack alloc] initWithNumber:t.number title:t.title performer:[t.performer isEqualToString:_artist ?: @""] ? nil : t.performer start:t.start];
+            u.composer = t.composer;
+            [ch addObject:u];
+        }
+    }
     _chapters = ch;
     return nil;
 }
@@ -309,6 +339,7 @@ static int audioScore(const AVStream *s) {
     }
     const AVStream *st = _fmt->streams[_a.st];
     const AVCodecParameters *p = st->codecpar;
+    if (_sacd) { _audioBrief = [layoutBrief(&p->ch_layout) stringByAppendingString:@" · SACD · DSD64"]; return; }
     const BOOL atmos = _atmosPassthrough || _drp, bed = !atmos && isAtmosTrueHD(p);
     NSString *heard = layoutBrief(&p->ch_layout);
     if (atmos) heard = @"Dolby Atmos";
@@ -327,7 +358,7 @@ static int audioScore(const AVStream *s) {
 }
 
 - (NSString *)describeFile {
-    if (!_folderAlbum) {
+    if (![self readsItself]) {
         NSString *playing = [NSString stringWithFormat:@"  Video    %@\n  Format   %@\n  Audio    %@\n  Served   as HLS, %lu segments of about %.0f s\n",
                              _videoSummary ?: @"none", _audioBrief, _audioSummary, (unsigned long)_nseg, kTargetSegmentSeconds];
         return describeMediaFile(_fmt, _path, _coverFile, _duration, _v.st, _a.st, playing);
@@ -337,21 +368,28 @@ static int audioScore(const AVStream *s) {
     if (_artist) [s appendFormat:@"Artist     %@\n", _artist];
     NSMutableArray<NSString *> *composers = [NSMutableArray array];
     for (AlbumPart *p in _folderAlbum.parts) [composers addObject:composerNames(p->composer) ?: @""];
+    for (MediaTrack *t in _sacd.tracks) [composers addObject:composerNames(t.composer) ?: @""];
     NSString *common = commonComposer(composers, nil);
     if (common) [s appendFormat:@"Composer   %@\n", common];
     if (_year) [s appendFormat:@"Year       %@\n", _year];
-    [s appendFormat:@"Folder     %@\n", _folderAlbum.folder];
+    if (_sacd) [s appendFormat:@"Disc image %@\n", _path];
+    else [s appendFormat:@"Folder     %@\n", _folderAlbum.folder];
     [s appendFormat:@"Duration   %@\n", hms(_duration)];
     if (_coverFile) [s appendFormat:@"Cover      %@ (from folder)\n", _coverFile];
     [s appendFormat:@"\nPlaying\n  Format   %@\n  Audio    %@\n  Served   as one HLS stream, %lu segments of about %.0f s\n",
                      _audioBrief, _audioSummary, (unsigned long)_nseg, kTargetSegmentSeconds];
-    [s appendFormat:@"\nTracks (%lu)\n", (unsigned long)_folderAlbum.parts.count];
+    [s appendFormat:@"\nTracks (%lu)\n", (unsigned long)composers.count];
     int n = 0;
     for (AlbumPart *p in _folderAlbum.parts) {
         NSString *by = common ? @"" : composers[(NSUInteger)n];
         [s appendFormat:@"  %2d  %@  %@%@%@  (%@)\n", n + 1, hms(p->first / (double)_folderAlbum.rate), p->title, by.length ? @" — " : @"", by, p->path.lastPathComponent];
         n++;
     }
+    for (MediaTrack *t in _sacd.tracks) {
+        NSString *by = common ? @"" : composers[(NSUInteger)n];
+        [s appendFormat:@"  %2d  %@  %@%@%@\n", ++n, hms(t.start), t.title, by.length ? @" — " : @"", by];
+    }
+    if (_sacd.otherArea) [s appendString:@"\nThe disc also has a stereo version, which isn't played.\n"];
     return s;
 }
 
@@ -430,13 +468,13 @@ static const int64_t kTrackGapUs = 15000000;
 // after the index, when it stops well before the end (video shorter than the audio, or
 // incomplete Cues): it would otherwise all be one segment, read into memory at once.
 - (void)buildSegments {
-    int64_t start = _folderAlbum || _fmt->start_time == AV_NOPTS_VALUE ? 0 : _fmt->start_time;
-    int64_t end = start + (_folderAlbum ? av_rescale(_folderAlbum.samples, AV_TIME_BASE, _folderAlbum.rate) : _fmt->duration);
+    int64_t start = [self readsItself] || _fmt->start_time == AV_NOPTS_VALUE ? 0 : _fmt->start_time;
+    int64_t end = start + ([self readsItself] ? av_rescale([self ownSamples], AV_TIME_BASE, [self ownRate]) : _fmt->duration);
     _end = end;
     int64_t target = (int64_t)(kTargetSegmentSeconds * AV_TIME_BASE);
     NSMutableArray<NSNumber *> *b = [NSMutableArray array];
 
-    if (_idxSt >= 0 && !_folderAlbum) {
+    if (_idxSt >= 0 && ![self readsItself]) {
         AVStream *st = _fmt->streams[_idxSt];
         // Matroska loads Cues lazily, on the first seek.  Seek to the start: without Cues, a seek
         // further in reads all the way there and leaves an index of just that part.
@@ -465,7 +503,7 @@ static const int64_t kTrackGapUs = 15000000;
         free(kf);
     }
     if (b.count == 0) {
-        int64_t dataEnd = _folderAlbum ? end : [self dataEnd:end];
+        int64_t dataEnd = [self readsItself] ? end : [self dataEnd:end];
         for (int64_t t = start; t < dataEnd || t == start; t += target) [b addObject:@(t)];
     }
     // Avoid a tiny trailing segment.
@@ -481,7 +519,7 @@ static const int64_t kTrackGapUs = 15000000;
 // with B-frames (before 0 in an MP4); only the display times tell where the file itself starts.
 - (void)findOrigin {
     _origin = _starts[0];
-    if (_origin >= 0 && _fmt->start_time != AV_NOPTS_VALUE && !_folderAlbum) _origin = MAX(_origin, _fmt->start_time);
+    if (_origin >= 0 && _fmt->start_time != AV_NOPTS_VALUE && ![self readsItself]) _origin = MAX(_origin, _fmt->start_time);
     if (_origin >= 0 || _v.st < 0) return;
     int64_t t = [self firstTimeOfStream:_v.st];
     int64_t us = t != AV_NOPTS_VALUE ? av_rescale_q(t, _v.tb, AV_TIME_BASE_Q) : INT64_MAX;
@@ -619,7 +657,7 @@ static const int64_t kTrackGapUs = 15000000;
 }
 
 - (void)collect:(NSUInteger)k video:(PktList *)vl audio:(PktList *)al vNext:(int64_t *)vNext aNext:(int64_t *)aNext eof:(BOOL *)eof {
-    if (_folderAlbum) { if (eof) *eof = NO; *vNext = *aNext = AV_NOPTS_VALUE; return; }   // read by the album itself
+    if ([self readsItself]) { if (eof) *eof = NO; *vNext = *aNext = AV_NOPTS_VALUE; return; }
     int64_t s0 = _starts[k], s1 = _starts[k + 1];
     AudioWindow aw = { .from = s0, .to = s1, .keepUntimed = _transcode, .done = _a.st < 0, .next = AV_NOPTS_VALUE };
     if (_transcode) {
@@ -782,7 +820,7 @@ static const int64_t kTrackGapUs = 15000000;
     if (added) { free(al->p); *al = l; } else free(l.p);
 }
 
-- (BOOL)isAlbum { return _folderAlbum != nil; }
+- (BOOL)isAlbum { return [self readsItself]; }
 - (NSString *)mediaPath { return _path; }
 
 - (void)describeTranscode {
@@ -792,6 +830,10 @@ static const int64_t kTrackGapUs = 15000000;
         _audioSummary = [NSString stringWithFormat:@"%s%s%s %d ch bed → 7.1.4 PCM (Atmos objects rendered by the Dolby Reference Player, "
                                                     "decoding from the start; after a jump ahead the 7.1 bed plays until it catches up)",
                          avcodec_get_name(p->codec_id), prof ? " " : "", prof ? prof : "", p->ch_layout.nb_channels];
+        return;
+    }
+    if (_sacd) {
+        _audioSummary = [NSString stringWithFormat:@"SACD, DSD64%@ %d ch → 88.2 kHz 24-bit ALAC %d ch", _sacd.compressed ? @" (DST)" : @"", p->ch_layout.nb_channels, _dec.layout->nb_channels];
         return;
     }
     if (_dec.is714) {
@@ -830,7 +872,7 @@ static const int64_t kTrackGapUs = 15000000;
     *firstSample = n0;
     _standIn = NO;
     // Silence where the source has no sound, as fillAudio does for passed-through audio.
-    const int64_t padTo = _folderAlbum || _audioTo == INT64_MIN ? n0 : av_rescale_rnd(_audioTo, sr, AV_TIME_BASE, AV_ROUND_UP);
+    const int64_t padTo = [self readsItself] || _audioTo == INT64_MIN ? n0 : av_rescale_rnd(_audioTo, sr, AV_TIME_BASE, AV_ROUND_UP);
     if (_drp) {
         // Atmos from the continuous DRP decode when it has (or soon will have) these
         // frames; otherwise the lossless bed below, in the same 12-channel format.
@@ -847,9 +889,9 @@ static const int64_t kTrackGapUs = 15000000;
     const int nch = _dec.layout->nb_channels;
     size_t have = 0;
     int32_t **pcm;
-    if (_folderAlbum) {
-        n1 = MIN(n1, _folderAlbum.samples);
-        pcm = [_folderAlbum pcmFrom:n0 to:n1 like:_dec missing:&_standIn];
+    if ([self readsItself]) {
+        n1 = MIN(n1, [self ownSamples]);
+        pcm = _sacd ? [_sacd pcmFrom:n0 to:n1 missing:&_standIn] : [_folderAlbum pcmFrom:n0 to:n1 like:_dec missing:&_standIn];
         have = pcm ? (size_t)(n1 - n0) : 0;
     } else pcm = [_dec decode:raw eof:eof from:n0 to:n1 count:&have];
     if (!pcm) return;

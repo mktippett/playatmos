@@ -14,7 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface Segmenter : NSObject
 
 /// `path` is a media file, or a folder of lossless tracks (WavPack, FLAC or WAV, all in one
-/// format), which plays as one gapless album with the tracks as chapters.
+/// format), which plays as one gapless album with the tracks as chapters.  So does an SACD disc image (.iso).
 + (nullable instancetype)segmenterWithPath:(NSString *)path error:(NSError **)error;
 
 /// Human-readable description of the selected audio track, e.g. "E-AC-3 JOC (Dolby Atmos), passthrough".
@@ -49,7 +49,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// Player time 0 in the file's own time (s): AVPlayer counts from the first picture.  Subtitles need it;
 /// `chapters` are already in player time.
 @property (readonly) double timeOrigin;
-/// YES for a folder played as an album.
+/// YES for a folder played as an album, and for a disc image.
 @property (readonly) BOOL isAlbum;
 /// The media file; for a folder, its only track or the album's first one.
 @property (readonly) NSString *mediaPath;
