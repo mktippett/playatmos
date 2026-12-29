@@ -96,7 +96,7 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
   - The tracks of an album are read as one stretch of bits, across the files. If each file were converted by itself, the
     filter would meet silence at its ends, and a recording cut into tracks would have a click at every cut.
   - The last block of a file is filled up with zeros, which would be a loud pop; the header's length says where to stop.
-  - Checked with random bits cut into tracks of odd lengths: every sample equals the uncut file's. Of the 56 albums tried
+  - Checked with random bits cut into tracks of odd lengths: every sample equals the uncut file's. Of the 58 albums tried
     (5.0 and 5.1, one of them DSD128) all could be read; a 6 s segment takes about 0.3 s over the network.
   - 2L's free test track, 5.1 as DSF and as FLAC: every channel in the same place (correlation 0.999, no shift), the DSF
     exactly 6.02 dB quieter, as DSD is by its definition of full scale. The level isn't changed.
