@@ -46,10 +46,31 @@ def sectors(frames, dst):
     return out
 
 
-def area(kind, nch, bits, dst, at):
+def packed(stored, nch):
+    """A DST frame that isn't compressed as one that is, like compressedFrame in SACD.m."""
+    d = np.unpackbits(np.frombuffer(stored[1:], np.uint8).reshape(-1, nch), axis=0).ravel().tolist()
+    out = [1] * 6 + [0] * nch + [0] * 17 + [0] * 7 + [1] * 7 + [0]
+    a, low = 4095, 0
+    for i, b in enumerate([1] + d):
+        q = (a >> 8 | a >> 7 & 1) * (128 if i else 1)
+        if b: a -= q
+        else:
+            low += a - q; a = q
+            if low > 4095:
+                low &= 4095; k = len(out) - 1
+                while out[k]: out[k] = 0; k -= 1
+                out[k] = 1
+        while a < 2048: out.append(low >> 11 & 1); low = low << 1 & 4095; a <<= 1
+    out += [low >> k & 1 for k in range(11, -1, -1)]
+    return np.packbits(out).tobytes()
+
+
+def area(kind, nch, bits, dst, at, pack=()):
     data = np.packbits(bits, axis=0).reshape(-1, nch)      # bytes, channels side by side
     fr = data.reshape(-1, FB * nch)
-    au = sectors([(b'\0' if dst else b'') + f.tobytes() for f in fr], dst)   # 0: a DST frame that isn't compressed
+    fr = [(b'\0' if dst else b'') + f.tobytes() for f in fr]                 # 0: a DST frame that isn't compressed
+    for i in pack: fr[i] = packed(fr[i], nch)
+    au = sectors(fr, dst)
     toc = bytearray(8 * SEC)
     put(toc, 0, kind); toc[20] = 4; toc[21] = 0 if dst else 3; toc[32] = nch
     toc[69] = len(TRACKS)
@@ -74,8 +95,8 @@ def image(path, areas):
     m, text, at, body = bytearray(SEC), bytearray(SEC), 544, b''
     put(m, 0, b'SACDMTOC'); put(m, 120, be16(2004)); m[128] = 1; put(m, 136, b'en\x02\0')
     put(text, 0, b'SACDText'); put(text, 16, be16(64) + be16(100)); put(text, 64, 'Früh\0'.encode('latin-1')); put(text, 100, b'Someone\0')
-    for kind, nch, bits, dst in areas:
-        a = area(kind, nch, bits, dst, at)
+    for kind, nch, bits, *how in areas:
+        a = area(kind, nch, bits, how[0], at, *how[1:])
         put(m, 64 if kind == b'TWOCHTOC' else 72, be32(at)); put(m, 84 if kind == b'TWOCHTOC' else 86, be16(8))
         body += a; at += len(a) // SEC
     with open(path, 'wb') as f:
@@ -184,9 +205,29 @@ def damaged(tmp):
     return bad
 
 
+def cutshort(tmp):
+    """Compressed audio that ends within a frame: silent from the start of that frame on."""
+    bits = np.random.default_rng(5).integers(0, 2, ((LEAD + TOTAL + TAIL) * FB * 8, 2), np.uint8); bad = []
+    whole = f'{tmp}/c.iso'; image(whole, [(b'TWOCHTOC', 2, bits, 1, range(LEAD + 200, LEAD + 208))])
+    data = open(whole, 'rb').read(); ref = served(whole, f'{tmp}/c')[0].reshape(-1, 2)
+    starts = np.cumsum([data[s] >> 2 & 7 for s in range(552 * SEC, len(data), SEC)])   # frames begun up to each sector
+    first = int(np.searchsorted(starts, LEAD + 203))
+    for k in range(6):
+        p = f'{tmp}/c{k}.iso'
+        with open(p, 'wb') as f: f.write(data[:(552 + first + k) * SEC])
+        y, log = served(p, f'{tmp}/c{k}')
+        end = (int(starts[first + k - 1]) - 1 - LEAD) * 1176      # the last frame begun is unfinished
+        if y is None or len(y) != ref.size: bad.append(f'{k}: ' + log[-200:]); continue
+        y = y.reshape(-1, 2)
+        if not np.array_equal(y[:end - 40], ref[:end - 40]): bad.append(f'{k}: wrong sound before the cut')
+        if np.any(y[end + 40:]): bad.append(f'{k}: sound up to {np.nonzero(y.any(1))[0][-1] - end} samples after the last whole frame')
+        if 'could not be read' not in log: bad.append(f'{k}: not logged')
+    return bad
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(3) as ex:
-        jobs = [('tracks and text', ex.submit(tracks, tmp)), ('damaged images', ex.submit(damaged, tmp))]
+        jobs = [('tracks and text', ex.submit(tracks, tmp)), ('damaged images', ex.submit(damaged, tmp)), ('compressed audio cut short', ex.submit(cutshort, tmp))]
         jobs += [(n, ex.submit(sound, tmp, n.replace(' ', '-'), c, d)) for n, c, d in
                  (('stereo', 2, 0), ('5.0', 5, 0), ('5.1 beside stereo', 6, 0), ('stereo DST', 2, 1), ('5.0 DST', 5, 1))]
         fails = 0

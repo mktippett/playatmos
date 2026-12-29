@@ -45,6 +45,7 @@ static int pickLanguage(const uint8_t *count, const uint8_t *list) {
 @implementation SACDisc {
     int _fd;
     uint32_t _first, _last;    // sectors with the area's audio
+    BOOL _cut;                 // the image ends before the area does
     int64_t _start, _frames;   // of the album, in frames of 1/75 s: where it starts in the area's time, and its length
     AVCodecContext *_dec[kDecoders];
 }
@@ -122,6 +123,7 @@ static int pickLanguage(const uint8_t *count, const uint8_t *list) {
     if (t[20] != 4 || !n || _last < _first) return @"The disc image is damaged (its table of contents makes no sense).";
     if (fstat(_fd, &st)) return @"Could not read the disc image.";
     if (st.st_size / kSector <= _first) return @"The disc image is incomplete: its audio is missing.";
+    _cut = _last > st.st_size / kSector - 1;
     _last = (uint32_t)MIN((int64_t)_last, st.st_size / kSector - 1);   // cut short: silence from there on
 
     const uint8_t *times = NULL, *text = NULL;
@@ -325,7 +327,8 @@ static NSData *compressedFrame(NSData *stored, int channels) {
             }
         }
     }
-    if (cur && !past) found[@(frame)] = cur;   // the area's last frame
+    // The area's last frame; but where an image was cut short it is unfinished, and FFmpeg would make noise of a DST one.
+    if (cur && !past && !_cut) found[@(frame)] = cur;
     free(buf);
     return found;
 }
