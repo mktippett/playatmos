@@ -92,6 +92,12 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
   - The album starts with the first track, so the two seconds before it on the disc are left out; pauses between tracks stay.
   - Not handled: images with 2064-byte sectors, areas with 3 or 4 channels, DST frames divided into several segments
     (FFmpeg can't decode those; they are silent and logged).
+- **Quad** (left, right and a back pair) goes to AVPlayer as 4-channel PCM if the output device has speakers labeled
+  rear left and right (`hasRearSpeakers` in main.m, asked when an item is opened). In 5.1, the only way ALAC could carry
+  it, macOS plays the back pair from the side speakers of a 7.1.4 device. The `chnl` box labels it as a back pair
+  whether the file says back or side. Measured on virtual devices: 7.1.4 plays it from the rears at full level,
+  a 5.1 device from the surrounds and stereo folded in, both 3 dB lower. Unlike 12-channel PCM, none refused it.
+  Without rear speakers it still becomes 5.1, which keeps the level. Quad stored in a 5.1 file isn't recognized.
 - **Folder albums** need one sample rate and layout, but `5.1` and `5.1(side)` count as the same: many albums mix the two
   labels, and both are decoded to the same channels. They are one HLS stream: a segment that spans a track boundary is filled from
   both files, by sample position, before encoding, so AVPlayer never sees a join.

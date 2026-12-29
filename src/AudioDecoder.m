@@ -131,6 +131,7 @@ NSString *layoutBrief(const AVChannelLayout *l) {
     if (l->nb_channels == 2) return @"Stereo";
     char lay[128] = "";
     av_channel_layout_describe(l, lay, sizeof lay);
+    if (!strncmp(lay, "quad", 4)) return @"Quad";
     return [[@(lay) componentsSeparatedByString:@"("][0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
 }
 
@@ -170,7 +171,7 @@ static int cmpDouble(const void *a, const void *b) {
     int _phase[16], _nPhase;    // see placeFrames
 }
 
-+ (instancetype)decoderForStream:(const AVStream *)st as714:(BOOL)as714 message:(NSString **)message {
++ (instancetype)decoderForStream:(const AVStream *)st as714:(BOOL)as714 rearQuad:(BOOL)rearQuad message:(NSString **)message {
     AudioDecoder *d = [[AudioDecoder alloc] init];
     AVCodecParameters *p = st->codecpar;
     const AVCodec *dc = avcodec_find_decoder(p->codec_id);
@@ -184,10 +185,14 @@ static int cmpDouble(const void *a, const void *b) {
     // Stereo/mono stay as they are; anything else becomes 5.1 (7.1 rears folded
     // into the side surrounds).  ALAC's 8-channel layout is "7.1 wide" (front
     // Lc/Rc), so true 7.1 cannot be carried.  The DRP path outputs 7.1.4.
-    // So does a source with height channels, channel for channel.
+    // So does a source with height channels, channel for channel.  In 5.1 the back pair of quad plays from the
+    // side speakers, where there are any; as quad in PCM, from the rear ones.
     const AVChannelLayout l714 = AV_CHANNEL_LAYOUT_7POINT1POINT4_BACK;
     d->_is714 = heightLayout(p, &d->_heights) || as714;
+    const AVChannelLayout *in = &p->ch_layout;
+    d->_isQuad = rearQuad && !d->_is714 && in->order == AV_CHANNEL_ORDER_NATIVE && (in->u.mask == AV_CH_LAYOUT_QUAD || in->u.mask == AV_CH_LAYOUT_2_2);
     if (d->_is714) d->_out = l714;
+    else if (d->_isQuad) d->_out = (AVChannelLayout)AV_CHANNEL_LAYOUT_QUAD;
     else if (p->ch_layout.nb_channels <= 2) av_channel_layout_default(&d->_out, p->ch_layout.nb_channels);
     else d->_out = (AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1_BACK;
     return d;
@@ -200,6 +205,7 @@ static int cmpDouble(const void *a, const void *b) {
 }
 
 - (const AVChannelLayout *)layout { return &_out; }
+- (BOOL)isPCM { return _is714 || _isQuad; }
 - (BOOL)hasSameOutputAs:(AudioDecoder *)o { return _rate == o->_rate && av_channel_layout_compare(&_out, &o->_out) == 0; }
 
 // Sample position (1/sr) of every packet of a TrueHD/MLP list, or NULL for other

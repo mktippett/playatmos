@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks that every channel of 7.1.4 and 5.1.4 files goes to its own speaker, to the sample (offline, silent).
+"""Checks that every channel of 7.1.4, 5.1.4 and quad files goes to its own speaker, to the sample (offline, silent).
 
   tools/heighttest.py [<atmostest>]        default: build/atmostest
 
@@ -32,17 +32,17 @@ def write(path, data, nch, rate, layout=None):
 
 def expected(data, nch, order):
     n = len(data) // 3 // nch
-    out = bytearray(n * 36)
+    out = bytearray(n * 3 * len(order))
     for o, i in enumerate(order):
         if i is not None:
             for b in range(3):
-                out[o * 3 + b::36] = data[i * 3 + b::nch * 3]
+                out[o * 3 + b::3 * len(order)] = data[i * 3 + b::nch * 3]
     return bytes(out)
 
 
-def served(path, d):
+def served(path, d, rear=False):
     os.makedirs(d)
-    r = subprocess.run([exe, 'dump', path, d, '0', '999'], capture_output=True, text=True)
+    r = subprocess.run([exe, 'dump', path, d, '0', '999'], capture_output=True, text=True, env={**os.environ, **({'REAR': '1'} if rear else {})})
     out = b''
     segs = sorted((f for f in os.listdir(d) if f.endswith('.m4s')), key=lambda f: int(''.join(c for c in f if c.isdigit())))
     if not segs:
@@ -59,12 +59,13 @@ def served(path, d):
 
 
 def check(job):
-    name, path, want, d = job
-    got, err = served(path, d)
+    name, path, want, d, *rear = job
+    got, err = served(path, d, bool(rear))
+    out = 4 if rear else 12
     if got == want:
         return f'ok    {name}', 0
     return f'FAIL  {name}: ' + (err[-300:] if got is None else f'{len(got)} bytes, expected {len(want)}' if len(got) != len(want)
-                                else 'different samples in channels ' + str([c + 1 for c in range(12) if any(got[c * 3 + b::36] != want[c * 3 + b::36] for b in range(3))])), 1
+                                else 'different samples in channels ' + str([c + 1 for c in range(out) if any(got[c * 3 + b::3 * out] != want[c * 3 + b::3 * out] for b in range(3))])), 1
 
 
 with tempfile.TemporaryDirectory(prefix='heighttest') as t:
@@ -85,6 +86,17 @@ with tempfile.TemporaryDirectory(prefix='heighttest') as t:
         write(f'{t}/mixed/{i}.wav', data, nch, 48000, layout)
         want += expected(data, nch, order)
     jobs.append(('album of labeled and unlabeled tracks', f'{t}/mixed', want, f'{t}/outm'))
+    # Quad for a device with rear speakers: the back pair is labeled as such in PCM, whatever the file calls it.
+    os.makedirs(f'{t}/quads')
+    want = b''
+    for i, (name, f, rate, layout) in enumerate([('quad', 'q.wv', 48000, 'quad'), ('quad, back pair labeled as sides, 192 kHz', 'r.wav', 192000, 'quad(side)')]):
+        data = noise(4, rate * 13 + 77, 70 + i)
+        write(f'{t}/{f}', data, 4, rate, layout)
+        jobs.append((name, f'{t}/{f}', expected(data, 4, range(4)), f'{t}/outq{i}', True))
+        data = noise(4, 48000 * 7 + 311 * i + 1, 80 + i)
+        write(f'{t}/quads/{i}.wav', data, 4, 48000, layout)
+        want += expected(data, 4, range(4))
+    jobs.append(('album of quad tracks', f'{t}/quads', want, f'{t}/outqs', True))
     with ThreadPoolExecutor(4) as ex:
         res = list(ex.map(check, jobs))
     for line, _ in res:

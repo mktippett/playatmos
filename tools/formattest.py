@@ -10,7 +10,7 @@ import os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 exe = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'build/atmostest')
-CHANNELS = {'stereo': 2, '5.1': 6, '7.1': 8, '7.1.4': 12}
+CHANNELS = {'stereo': 2, 'quad': 4, '5.1': 6, '7.1': 8, '7.1.4': 12}
 CASES = [   # file, layout, sample rate, encoder options, expected
     ('a.flac', '7.1', 48000, [], '7.1 → 5.1 · FLAC · 48 kHz · 24-bit'),
     ('b.flac', '5.1', 96000, [], '5.1 · FLAC · 96 kHz · 24-bit'),
@@ -20,6 +20,7 @@ CASES = [   # file, layout, sample rate, encoder options, expected
     ('f.ac3', '5.1', 48000, ['-b:a', '448k'], '5.1 · AC-3 · 448 kb/s'),
     ('g.m4a', 'stereo', 44100, ['-b:a', '128k'], r'Stereo · AAC · 1[23]\d kb/s'),
     ('h.mp3', 'stereo', 48000, ['-b:a', '128k'], 'Stereo · MP3 · 128 kb/s'),
+    ('j.flac', 'quad', 88200, [], 'Quad · FLAC · 88.2 kHz · 24-bit'),
     ('i.opus', 'stereo', 48000, [], 'Stereo · Opus · 48 kHz'),   # without a bitrate in the file
 ]
 

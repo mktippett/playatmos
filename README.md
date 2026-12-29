@@ -47,6 +47,7 @@ report it.
 | 7.1.4 and 5.1.4 WAV or WavPack | Every channel on its own speaker, bit-exact |
 | Other E-AC-3, AC-3, AAC | Passed to macOS unchanged |
 | Other TrueHD, DTS, FLAC, PCM, Opus … | Decoded, up to 5.1. In 7.1 sources, the side and rear surrounds are mixed together |
+| Quad (4.0) | On an output device with rear speakers (7.1, 7.1.4) the back channels play there, else from the surrounds |
 
 If a file has several audio tracks, E-AC-3 Atmos is chosen first, then lossless tracks.
 

@@ -141,7 +141,8 @@ static BOOL has(NSString *plainText, NSString *word) { return [plainText rangeOf
     _path = str(@"path"); _folder = str(@"folder"); _title = str(@"title"); _signature = str(@"signature");
     if (!_path || !_folder || !_title || !_signature) return nil;
     _paths = [d[@"paths"] isKindOfClass:NSArray.class] ? d[@"paths"] : @[_path];
-    _format = str(@"format"); _details = str(@"details");
+    NSString *(^quad)(NSString *) = ^NSString *(NSString *s) { return [s hasPrefix:@"quad ·"] ? [@"Quad" stringByAppendingString:[s substringFromIndex:4]] : s; };
+    _format = quad(str(@"format")); _details = quad(str(@"details"));   // in lower case until 2026-12-28
     _channels = [d[@"channels"] integerValue]; _rate = [d[@"rate"] integerValue]; _bits = [d[@"bits"] integerValue];
     _artist = str(@"artist"); _year = str(@"year"); _thumb = str(@"thumb"); _poster = str(@"poster");
     _asked = [d[@"asked"] isKindOfClass:NSDate.class] ? d[@"asked"] : nil;

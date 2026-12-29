@@ -86,6 +86,7 @@ static NSString *describeStream(const AVFormatContext *fmt, unsigned i, BOOL pla
     } else if (p->codec_type == AVMEDIA_TYPE_AUDIO) {
         char lay[64] = "";
         av_channel_layout_describe(&p->ch_layout, lay, sizeof lay);
+        if (!strncmp(lay, "quad", 4)) lay[0] = 'Q';   // as everywhere else
         [f addObject:[NSString stringWithFormat:@"%d ch (%s)", p->ch_layout.nb_channels, lay]];
         if (p->sample_rate) [f addObject:[NSString stringWithFormat:@"%.1f kHz", p->sample_rate / 1000.0]];
         if (p->bits_per_raw_sample > 0) [f addObject:[NSString stringWithFormat:@"%d-bit", p->bits_per_raw_sample]];

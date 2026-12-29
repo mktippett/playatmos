@@ -58,7 +58,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if ([mode isEqualToString:@"info"]) {
         av_log_set_level(AV_LOG_QUIET);
         NSError *e;
-        Segmenter *s = [Segmenter segmenterWithPath:@(argv[2]) error:&e];
+        Segmenter *s = [Segmenter segmenterWithPath:@(argv[2]) rearSpeakers:getenv("REAR") != NULL error:&e];
         if (!s) { fprintf(stderr, "open failed: %s\n", e.localizedDescription.UTF8String); return 1; }
         printf("%s", s.fileInfo.UTF8String);
         return 0;
@@ -82,7 +82,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSDate *t0 = [NSDate date];
     if ([mode isEqualToString:@"check"]) {
         av_log_set_level(AV_LOG_QUIET);
-        Segmenter *s = [Segmenter segmenterWithPath:@(argv[2]) error:&err];
+        Segmenter *s = [Segmenter segmenterWithPath:@(argv[2]) rearSpeakers:getenv("REAR") != NULL error:&err];
         double topen = -t0.timeIntervalSinceNow;
         if (!s) { printf("FAIL\topen\t%.2f\t%s\n", topen, err.localizedDescription.UTF8String); return 1; }
         NSUInteger n = s.segmentCount, ks[3] = { 0, n / 2, n ? n - 1 : 0 };
@@ -101,7 +101,7 @@ int main(int argc, char **argv) { @autoreleasepool {
                s.audioLanguage.UTF8String ?: "-", (unsigned long)sub.tracks.count, auto_.label.UTF8String ?: "off");
         return bad;
     }
-    Segmenter *s = [Segmenter segmenterWithPath:@(argv[2]) error:&err];
+    Segmenter *s = [Segmenter segmenterWithPath:@(argv[2]) rearSpeakers:getenv("REAR") != NULL error:&err];
     if (!s) { fprintf(stderr, "open failed: %s\n", err.localizedDescription.UTF8String); return 1; }
     printf("open %.2fs  segments %lu  duration %.1fs\nvideo: %s\naudio: %s\n", -t0.timeIntervalSinceNow,
            (unsigned long)s.segmentCount, s.duration, s.videoSummary.UTF8String, s.audioSummary.UTF8String);

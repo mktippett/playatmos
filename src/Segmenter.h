@@ -16,6 +16,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// `path` is a media file, or a folder of lossless tracks (WavPack, FLAC or WAV, all in one
 /// format), which plays as one gapless album with the tracks as chapters.  So does an SACD disc image (.iso).
 + (nullable instancetype)segmenterWithPath:(NSString *)path error:(NSError **)error;
+/// rear: the output device has rear speakers besides the side ones, so the back pair of quad goes there (else to the
+/// surrounds, like any 5.1).
++ (nullable instancetype)segmenterWithPath:(NSString *)path rearSpeakers:(BOOL)rear error:(NSError **)error;
 
 /// Human-readable description of the selected audio track, e.g. "E-AC-3 JOC (Dolby Atmos), passthrough".
 @property (readonly) NSString *audioSummary;

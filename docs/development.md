@@ -38,7 +38,7 @@ directly with FFmpeg's C API, which is simplest from C/Objective-C.
   silent health check, `library` and `movies` scan folders into an index and list it, `dump` writes segments to disk, `play` plays through AVPlayer and captures
   per-channel RMS (`CAP_SERIES=1` for a 1 s time series). Pass your device UID as the
   6th argument.
-- `tools/heighttest.py`: checks that every channel of 7.1.4 and 5.1.4 files goes to its own speaker (offline)
+- `tools/heighttest.py`: checks that every channel of 7.1.4, 5.1.4 and quad files goes to its own speaker (offline)
 - `tools/sacdtest.py`: checks sound, tracks and text of made-up SACD images, also damaged ones (offline)
 - `tools/librarytest.py`: checks how the library finds albums and films and follows changes (offline)
 - `tools/queuetest.py`: checks the queue, the track list, "last played", the library window, its player bar and queue, album pages, versions and artist filter in a scratch copy of the app

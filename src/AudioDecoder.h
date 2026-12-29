@@ -43,13 +43,18 @@ NSString *layoutBrief(const AVChannelLayout *l);
 /// Decodes one stream to 32-bit planar samples in the layout sent to AVPlayer.
 @interface AudioDecoder : NSObject
 /// `st` must outlive the decoder.  as714: always output 7.1.4 (channels the source lacks are silent).
+/// rearQuad: the back pair of quad is to play from rear speakers, so quad stays as it is instead of becoming 5.1.
 /// On failure returns nil and sets `*message`.
-+ (nullable instancetype)decoderForStream:(const AVStream *)st as714:(BOOL)as714 message:(NSString *_Nullable *_Nonnull)message;
++ (nullable instancetype)decoderForStream:(const AVStream *)st as714:(BOOL)as714 rearQuad:(BOOL)rearQuad message:(NSString *_Nullable *_Nonnull)message;
 @property (readonly) int rate;
-/// Output layout: mono, stereo, 5.1 or 7.1.4.
+/// Output layout: mono, stereo, 5.1, 7.1.4 or quad.
 @property (readonly) const AVChannelLayout *layout NS_RETURNS_INNER_POINTER;
 /// The output is 7.1.4: DRP's, or a source with heights (see heightLayout), which ALAC could not carry.
 @property (readonly) BOOL is714;
+/// The output is quad with its back pair labeled as rear speakers, which ALAC could not say either.
+@property (readonly) BOOL isQuad;
+/// 7.1.4 or quad: sent to AVPlayer as 24-bit PCM instead of ALAC.
+@property (readonly) BOOL isPCM;
 - (BOOL)hasSameOutputAs:(AudioDecoder *)other;
 /// Decode `raw` to exactly the samples [n0, n1) of the source's own timeline (fewer at its end;
 /// gaps are padded with silence).  eof: `raw` runs to the end of the file.  NULL on failure.

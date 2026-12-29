@@ -227,6 +227,24 @@ static BOOL speakersUnconfigured(AudioDeviceID dev) {
     free(l);
     return none;
 }
+// Rear speakers besides the side ones, as in 7.1 and 7.1.4.  uid: nil for the system default.
+static BOOL hasRearSpeakers(NSString *uid) {
+    AudioDeviceID dev = kAudioObjectUnknown; UInt32 sz = sizeof dev;
+    CFStringRef u = (__bridge CFStringRef)uid;
+    AudioObjectPropertyAddress a = { uid ? kAudioHardwarePropertyTranslateUIDToDevice : kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, uid ? sizeof u : 0, uid ? &u : NULL, &sz, &dev) || dev == kAudioObjectUnknown) return NO;
+    a = (AudioObjectPropertyAddress){ kAudioDevicePropertyPreferredChannelLayout, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain };
+    if (AudioObjectGetPropertyDataSize(dev, &a, 0, NULL, &sz) || sz < sizeof(AudioChannelLayout)) return NO;
+    AudioChannelLayout *l = calloc(1, sz);
+    int found = 0;   // 1: left, 2: right
+    if (!AudioObjectGetPropertyData(dev, &a, 0, NULL, &sz, l) && l->mChannelLayoutTag == kAudioChannelLayoutTag_UseChannelDescriptions)
+        for (UInt32 i = 0; i < l->mNumberChannelDescriptions; i++) {
+            const AudioChannelLabel c = l->mChannelDescriptions[i].mChannelLabel;
+            found |= c == kAudioChannelLabel_RearSurroundLeft ? 1 : c == kAudioChannelLabel_RearSurroundRight ? 2 : 0;
+        }
+    free(l);
+    return found == 3;
+}
 // The chosen device, or the system default (nil) while it isn't connected.
 - (nullable NSString *)outputUID { return _deviceUID && deviceConnected(_deviceUID) ? _deviceUID : nil; }
 // Why the player gave up. Its own text for a device that refuses 7.1.4 PCM says nothing ("fmt?").
@@ -1252,13 +1270,14 @@ static NSString *mediaInfoPath(void) {
     _win.title = shownName(url.path);
     _win.subtitle = @"Opening…";
     NSString *path = url.path;
+    const BOOL rear = hasRearSpeakers([self outputUID]);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *err;
         // A cue sheet opens the audio file it describes; audio opens with the cue sheet beside it.
         BOOL isCue = [path.pathExtension.lowercaseString isEqualToString:@"cue"];
         CueSheet *cue = isCue ? [CueSheet sheetWithPath:path error:&err] : nil;
         NSString *media = cue ? cue.audioPath : path;
-        Segmenter *seg = isCue && !cue ? nil : [Segmenter segmenterWithPath:media error:&err];
+        Segmenter *seg = isCue && !cue ? nil : [Segmenter segmenterWithPath:media rearSpeakers:rear error:&err];
         if (seg && !isCue) media = seg.mediaPath;   // a folder holding one file plays that file
         if (seg && !isCue && !seg.hasVideo && !seg.isAlbum) cue = [CueSheet sheetBesideAudio:media];
         Subtitles *subs = seg && !seg.isAlbum ? [[Subtitles alloc] initWithPath:media] : nil;

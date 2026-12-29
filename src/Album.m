@@ -28,7 +28,7 @@
     r->_st = av_find_best_stream(r->_fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
     if (r->_st < 0) return nil;
     NSString *msg;
-    r->_dec = [AudioDecoder decoderForStream:r->_fmt->streams[r->_st] as714:NO message:&msg];
+    r->_dec = [AudioDecoder decoderForStream:r->_fmt->streams[r->_st] as714:NO rearQuad:like.isQuad message:&msg];
     // The file may have been replaced since the folder was read.
     if (!r->_dec || ![r->_dec hasSameOutputAs:like]) return nil;
     r->_atStart = YES;

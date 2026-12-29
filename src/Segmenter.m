@@ -48,6 +48,7 @@ typedef struct {
     // decode with libavcodec and re-encode losslessly to ALAC (stereo or 5.1).
     BOOL _transcode;
     AudioDecoder *_dec;
+    BOOL _rearSpeakers;   // the output device has some: quad uses them
     // TrueHD Atmos with the Dolby Reference Player installed: its decoder renders the
     // objects to 7.1.4, carried to AVPlayer as 12-channel 24-bit PCM ('ipcm').
     BOOL _drp;
@@ -134,9 +135,12 @@ static int audioScore(const AVStream *s) {
     return score;
 }
 
-+ (instancetype)segmenterWithPath:(NSString *)path error:(NSError **)error {
++ (instancetype)segmenterWithPath:(NSString *)path error:(NSError **)error { return [self segmenterWithPath:path rearSpeakers:NO error:error]; }
+
++ (instancetype)segmenterWithPath:(NSString *)path rearSpeakers:(BOOL)rear error:(NSError **)error {
     Segmenter *s = [[Segmenter alloc] init];
     s->_path = path;
+    s->_rearSpeakers = rear;
     NSString *msg = [s open];
     if (msg) { if (error) *error = mkerr(msg); return nil; }
     return s;
@@ -249,7 +253,7 @@ static int audioScore(const AVStream *s) {
             BOOL thdAtmos = isAtmosTrueHD(p);
             if (thdAtmos && p->sample_rate == 48000 && (_drpApp = findDRP())) _drp = YES;
             NSString *e = nil;
-            _dec = [AudioDecoder decoderForStream:st as714:_drp message:&e];
+            _dec = [AudioDecoder decoderForStream:st as714:_drp rearQuad:_rearSpeakers message:&e];
             if (!_dec) return e;
             [self describeTranscode];
             if (_drp) {
@@ -843,6 +847,10 @@ static const int64_t kTrackGapUs = 15000000;
                          labeled ? @"" : @" (no channel labels, film order assumed)", p->ch_layout.nb_channels];
         return;
     }
+    if (_dec.isQuad) {
+        _audioSummary = [NSString stringWithFormat:@"%s%s%s Quad → 24-bit PCM, back channels to the rear speakers", avcodec_get_name(p->codec_id), prof ? " " : "", prof ? prof : ""];
+        return;
+    }
     _audioSummary = [NSString stringWithFormat:@"%s%s%s %d ch → ALAC %d ch (lossless re-encode)", avcodec_get_name(p->codec_id),
                      prof ? " " : "", prof ? prof : "", p->ch_layout.nb_channels, _dec.layout->nb_channels];
     // Non-ASCII text must go through NSString, not %s (which assumes MacRoman).
@@ -850,12 +858,12 @@ static const int64_t kTrackGapUs = 15000000;
 }
 
 - (AVCodecContext *)newEncoder {
-    // 7.1.4 PCM: the "encoder" only supplies codec parameters for the init segment
+    // PCM (7.1.4, quad): the "encoder" only supplies codec parameters for the init segment
     // (24-bit PCM -> 'ipcm' with a 'chnl' layout); segments are written directly.
-    const AVCodec *ec = avcodec_find_encoder(_dec.is714 ? AV_CODEC_ID_PCM_S24LE : AV_CODEC_ID_ALAC);
+    const AVCodec *ec = avcodec_find_encoder(_dec.isPCM ? AV_CODEC_ID_PCM_S24LE : AV_CODEC_ID_ALAC);
     AVCodecContext *e = avcodec_alloc_context3(ec);
     e->sample_rate = _dec.rate;
-    e->sample_fmt = _dec.is714 ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S32P;
+    e->sample_fmt = _dec.isPCM ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S32P;
     e->bits_per_raw_sample = 24;
     av_channel_layout_copy(&e->ch_layout, _dec.layout);
     e->time_base = (AVRational){1, _dec.rate};
@@ -881,7 +889,7 @@ static const int64_t kTrackGapUs = 15000000;
         if (f) {
             int64_t have = (int64_t)f.length / kFrameBytes;
             if (padTo - n0 > have) { NSMutableData *m = [f mutableCopy]; m.length = (NSUInteger)((padTo - n0) * kFrameBytes); f = m; have = padTo - n0; }
-            pushPCM24(out, f.bytes, have, n0);
+            pushPCM24(out, f.bytes, have, n0, kFrameBytes);
             return;
         }
         _standIn = YES;
@@ -901,15 +909,16 @@ static const int64_t kTrackGapUs = 15000000;
         have = all;
     }
 
-    if (_dec.is714) {   // interleave as 24-bit (with DRP this is the bed stand-in, heights silent)
-        NSMutableData *fb = [NSMutableData dataWithLength:have * kFrameBytes];
+    if (_dec.isPCM) {   // interleave as 24-bit (with DRP this is the bed stand-in, heights silent)
+        const int bytes = 3 * nch;
+        NSMutableData *fb = [NSMutableData dataWithLength:have * (size_t)bytes];
         uint8_t *d = fb.mutableBytes;
         for (size_t j = 0; j < have; j++)
             for (int c = 0; c < nch; c++) {
                 uint32_t v = (uint32_t)pcm[c][j];
                 *d++ = (uint8_t)(v >> 8); *d++ = (uint8_t)(v >> 16); *d++ = (uint8_t)(v >> 24);
             }
-        pushPCM24(out, fb.bytes, (int64_t)have, n0);
+        pushPCM24(out, fb.bytes, (int64_t)have, n0, bytes);
         freePCM(pcm, nch);
         return;
     }
@@ -941,15 +950,15 @@ static const int64_t kTrackGapUs = 15000000;
     freePCM(pcm, nch);
 }
 
-// 24-bit 7.1.4 frames (kFrameBytes each) -> PCM packets starting at sample n0,
+// 24-bit frames of `bytes` each -> PCM packets starting at sample n0,
 // pts in samples (1/sr) as in the ALAC path.
 static const int kPcmPacketSamples = 1024;
-static void pushPCM24(PktList *out, const uint8_t *frames, int64_t n, int64_t n0) {
+static void pushPCM24(PktList *out, const uint8_t *frames, int64_t n, int64_t n0, int bytes) {
     for (int64_t q = 0; q < n; q += kPcmPacketSamples) {
         int m = (int)MIN((int64_t)kPcmPacketSamples, n - q);
         AVPacket *pk = av_packet_alloc();
-        if (av_new_packet(pk, m * kFrameBytes) < 0) { av_packet_free(&pk); return; }
-        memcpy(pk->data, frames + q * kFrameBytes, (size_t)m * kFrameBytes);
+        if (av_new_packet(pk, m * bytes) < 0) { av_packet_free(&pk); return; }
+        memcpy(pk->data, frames + q * bytes, (size_t)(m * bytes));
         pk->pts = pk->dts = n0 + q;
         pk->duration = m;
         pk->flags |= AV_PKT_FLAG_KEY;
@@ -1293,7 +1302,7 @@ static int memWrite(void *opaque, const uint8_t *buf, int size) {
             if (vpar) avcodec_parameters_free(&vpar);
             _drp = NO;
             NSString *msg;
-            _dec = [AudioDecoder decoderForStream:_fmt->streams[_a.st] as714:NO message:&msg];
+            _dec = [AudioDecoder decoderForStream:_fmt->streams[_a.st] as714:NO rearQuad:_rearSpeakers message:&msg];
             if (!_dec) return NO;
             [self describeTranscode];
             _audioSummary = [_audioSummary stringByAppendingString:@" (Dolby Reference Player found but failed to decode)"];
