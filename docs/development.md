@@ -13,6 +13,7 @@ directly with FFmpeg's C API, which is simplest from C/Objective-C.
   (shared by single files and albums)
 - `src/Album.[hm]`: a folder of tracks as one timeline, and the reader for its tracks
 - `src/SACD.[hm]`: an SACD disc image as one album: tracks, text, and its DSD as 88.2 kHz PCM
+- `src/DSD.[hm]`: DSD to 88.2 kHz PCM (also for `SACD.m`), and the reader for `.dsf` files
 - `src/DRPStream.[hm]`: continuous TrueHD Atmos decode by the Dolby Reference Player
 - `src/FileInfo.[hm]`: tags, year, cover art and the File ▸ Info report
 - `src/MP4Boxes.[hm]`: MP4 box writer, `hvcC` and `dec3` repairs
@@ -40,6 +41,7 @@ directly with FFmpeg's C API, which is simplest from C/Objective-C.
   6th argument.
 - `tools/heighttest.py`: checks that every channel of 7.1.4, 5.1.4 and quad files goes to its own speaker (offline)
 - `tools/sacdtest.py`: checks sound, tracks and text of made-up SACD images, also damaged ones (offline)
+- `tools/dsftest.py`: the same for `.dsf` files, one by one and as gapless albums
 - `tools/librarytest.py`: checks how the library finds albums and films and follows changes (offline)
 - `tools/queuetest.py`: checks the queue, the track list, "last played", the library window, its player bar and queue, album pages, versions and artist filter in a scratch copy of the app
   (silent, about half a minute); `--shots <folder>` draws the windows to PNGs instead, to look at after a change of layout

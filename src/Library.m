@@ -426,7 +426,7 @@ static NSArray<LibraryAlbum *> *joinDiscs(NSArray<LibraryAlbum *> *all) {
     return YES;
 }
 
-static BOOL isMusicFile(NSString *name) { return [@[@"wv", @"flac", @"wav"] containsObject:name.pathExtension.lowercaseString]; }
+static BOOL isMusicFile(NSString *name) { return [albumFileTypes() containsObject:name.pathExtension.lowercaseString]; }
 
 static NSString *fileSignature(NSString *path, struct stat *s) {
     memset(s, 0, sizeof *s);
@@ -497,8 +497,9 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
     NSMutableString *sig = [NSMutableString string], *text = [NSMutableString string];
     NSDate *newest = NSDate.distantPast;     // audio file
     NSMutableSet<NSString *> *cues = [NSMutableSet set];
-    NSMutableArray<NSString *> *wvs = [NSMutableArray array], *flacs = [NSMutableArray array], *wavs = [NSMutableArray array];
-    NSSet *matter = [NSSet setWithArray:@[@"wv", @"flac", @"wav", @"cue", @"jpg", @"jpeg", @"png"]];
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *byType = [NSMutableDictionary dictionary];
+    for (NSString *t in albumFileTypes()) byType[t] = [NSMutableArray array];
+    NSSet *matter = [NSSet setWithArray:[albumFileTypes() arrayByAddingObjectsFromArray:@[@"cue", @"jpg", @"jpeg", @"png"]]];
     for (NSString *n in [files sortedArrayUsingSelector:@selector(compare:)]) {
         NSString *ext = n.pathExtension.lowercaseString;
         struct stat s;
@@ -506,7 +507,7 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
         if (![matter containsObject:ext]) continue;
         [sig appendString:fileSignature([folder stringByAppendingPathComponent:n], &s)];
         if (isMusicFile(n)) {
-            [[ext isEqualToString:@"wv"] ? wvs : [ext isEqualToString:@"flac"] ? flacs : wavs addObject:n];
+            [byType[ext] addObject:n];
             newest = [newest laterDate:[NSDate dateWithTimeIntervalSince1970:s.st_mtimespec.tv_sec]];
         }
         if ([ext isEqualToString:@"cue"]) [cues addObject:n.stringByDeletingPathExtension];
@@ -514,10 +515,10 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
     // Files with a cue sheet are albums of their own; otherwise the files are the tracks of one.
     // Different types side by side are taken to be the same music (as in albumInFolder:).
     // The type with the most files, as there; but a WavPack file with a cue sheet is the album, whatever lies beside it.
+    NSMutableArray<NSString *> *wvs = byType[@"wv"];
     BOOL sheet = NO;
     for (NSString *n in wvs) sheet |= [cues containsObject:n.stringByDeletingPathExtension];
-    if (!sheet && flacs.count > wvs.count) wvs = flacs;
-    if (!sheet && wavs.count > wvs.count) wvs = wavs;
+    for (NSString *t in albumFileTypes()) if (!sheet && byType[t].count > wvs.count) wvs = byType[t];
     BOOL own = wvs.count == 1;
     for (NSString *n in wvs) if ([cues containsObject:n.stringByDeletingPathExtension]) own = YES;
     if (!own) [sig appendString:text];   // composers; not read for single files
@@ -551,10 +552,12 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
 }
 
 static NSString *formatOf(AlbumPart *p) {
+    if (p->dsf.bitRate) return [NSString stringWithFormat:@"%@ · DSD%d", layoutBrief(&p->layout), dsdMultiple(p->dsf.bitRate)];
     return [NSString stringWithFormat:@"%@ · %.4g kHz", !p->heights ? layoutBrief(&p->layout) : p->layout.nb_channels == 10 ? @"5.1.4" : @"7.1.4", p->rate / 1000.0];
 }
 // In the order of the player's format line (describeBrief in Segmenter.m).
 static NSString *detailsOf(AlbumPart *p) {
+    if (p->dsf.bitRate) return formatOf(p);
     NSString *codec = p->codec == AV_CODEC_ID_WAVPACK ? @"WavPack" : p->codec == AV_CODEC_ID_FLAC ? @"FLAC" : @"WAV", *f = formatOf(p);
     NSUInteger i = [f rangeOfString:@" · "].location;
     NSString *s = [NSString stringWithFormat:@"%@ · %@%@", [f substringToIndex:i], codec, [f substringFromIndex:i]];
@@ -612,7 +615,7 @@ static NSString *detailsOf(AlbumPart *p) {
                                 year:(nullable NSString *)year tracks:(NSArray *)tracks starts:(NSArray<NSNumber *> *)starts
                            composers:(NSArray<NSString *> *)composers composer:(nullable NSString *)composer duration:(double)secs part:(AlbumPart *)p cover:(nullable NSData *)cover signature:(NSString *)signature {
     NSMutableDictionary *d = [@{ @"path": path, @"folder": folder, @"title": title, @"tracks": tracks, @"starts": starts, @"composers": composers, @"duration": @(secs), @"date": newest, @"signature": signature,
-                                 @"format": formatOf(p), @"details": detailsOf(p), @"channels": @(p->layout.nb_channels), @"rate": @(p->rate), @"bits": @(p->bits) } mutableCopy];
+                                 @"format": formatOf(p), @"details": detailsOf(p), @"channels": @(p->layout.nb_channels), @"rate": @(p->dsf.bitRate ?: p->rate), @"bits": @(p->bits) } mutableCopy];
     NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     d[@"title"] = [title stringByTrimmingCharactersInSet:space];
     d[@"artist"] = [artist stringByTrimmingCharactersInSet:space];

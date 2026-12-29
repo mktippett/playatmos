@@ -90,11 +90,12 @@ the Atmos. With `mediainfo` installed (`brew install media-info`), a button adds
 - **One file per album:** a cue sheet beside the audio file supplies its tracks; open either one.
   Without a cue sheet, the file's chapters are used. Cue sheets that span several audio files aren't
   supported.
-- **One file per track:** open the folder. WavPack, FLAC or WAV tracks play as one album, in the order
+- **One file per track:** open the folder. WavPack, FLAC, WAV or DSF tracks play as one album, in the order
   of their disc and track tags (or of the file names, if tags are missing or repeated). All tracks need
   the same sample rate and channel layout, and subfolders aren't searched; choosing a folder that holds
   only folders in **Open** shows what is in it. If there are several file
   types, the one with the most files is played.
+- **DSF files** (DSD): open one, or the folder of an album. The sound is converted to 88.2 kHz PCM while playing.
 - **SACD disc image** (`.iso`): open the file. Its multichannel version plays, or the stereo one if that is
   all there is, with the tracks and titles from the disc. The sound is converted to 88.2 kHz PCM while
   playing. The library doesn't list these images yet.
@@ -120,7 +121,7 @@ is written to your folders: the index and small copies of the pictures are in
 `~/Library/Application Support/PlayAtmos`. What could not be added is listed under **problems** at
 the top of the window. To remove a folder, open its submenu in **Folders**.
 
-- **Music** lists WavPack, FLAC and WAV albums, from stereo to 7.1.4; search for `7.1.4` to see only
+- **Music** lists WavPack, FLAC, WAV and DSF albums, from stereo to 7.1.4; search for `7.1.4` to see only
   those. The first look through a large folder on a share takes a few minutes.
   - Click a cover to see its tracks, double-click it to play the album, or ⌥-double-click to queue it.
   - Click an artist's name above the tracks to see only their albums; Esc shows all again.

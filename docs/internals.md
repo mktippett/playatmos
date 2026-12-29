@@ -92,6 +92,17 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
   - The album starts with the first track, so the two seconds before it on the disc are left out; pauses between tracks stay.
   - Not handled: images with 2064-byte sectors, areas with 3 or 4 channels, DST frames divided into several segments
     (FFmpeg can't decode those; they are silent and logged).
+- **DSF files** (`DSD.m`) go through the same conversion as SACD images, with a filter twice as long for DSD128, and so on.
+  - The tracks of an album are read as one stretch of bits, across the files. If each file were converted by itself, the
+    filter would meet silence at its ends, and a recording cut into tracks would have a click at every cut.
+  - The last block of a file is filled up with zeros, which would be a loud pop; the header's length says where to stop.
+  - Checked with random bits cut into tracks of odd lengths: every sample equals the uncut file's. Of the 56 albums tried
+    (5.0 and 5.1, one of them DSD128) all could be read; a 6 s segment takes about 0.3 s over the network.
+  - 2L's free test track, 5.1 as DSF and as FLAC: every channel in the same place (correlation 0.999, no shift), the DSF
+    exactly 6.02 dB quieter, as DSD is by its definition of full scale. The level isn't changed.
+  - In the library their sample rate counts as that of the DSD (2.8 MHz), so of an album's versions with the same
+    channels the DSF one comes first.
+  - Not handled: `.dff` files as albums, DSD64 and DSD128 in one folder.
 - **Quad** (left, right and a back pair) goes to AVPlayer as 4-channel PCM if the output device has speakers labeled
   rear left and right (`hasRearSpeakers` in main.m, asked when an item is opened). In 5.1, the only way ALAC could carry
   it, macOS plays the back pair from the side speakers of a 7.1.4 device. The `chnl` box labels it as a back pair

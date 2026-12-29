@@ -13,7 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface Segmenter : NSObject
 
-/// `path` is a media file, or a folder of lossless tracks (WavPack, FLAC or WAV, all in one
+/// `path` is a media file, or a folder of lossless tracks (WavPack, FLAC, WAV or DSF, all in one
 /// format), which plays as one gapless album with the tracks as chapters.  So does an SACD disc image (.iso).
 + (nullable instancetype)segmenterWithPath:(NSString *)path error:(NSError **)error;
 /// rear: the output device has rear speakers besides the side ones, so the back pair of quad goes there (else to the

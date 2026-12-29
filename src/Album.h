@@ -3,6 +3,7 @@
 
 #import <Foundation/Foundation.h>
 #import "AudioDecoder.h"
+#import "DSD.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -16,8 +17,12 @@ NS_ASSUME_NONNULL_BEGIN
     AVChannelLayout layout;   // of what plays (heightLayout), else the file's own
     BOOL heights;             // plays as 7.1.4
     int64_t first, count;     // samples
+    DSFInfo dsf;              // of a .dsf file, else dsf.bitRate is 0; rate and count are then those of the PCM made of it
 }
 @end
+
+/// The kinds of files that make an album, by extension, the preferred ones first.
+NSArray<NSString *> *albumFileTypes(void);
 
 /// What the file's header says; nil if it can't be read.
 AlbumPart *_Nullable probePart(NSString *path);

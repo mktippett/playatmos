@@ -58,6 +58,8 @@ typedef struct {
     // whichever tracks they span; _fmt is the first track.
     Album *_folderAlbum;
     SACDisc *_sacd;   // disc image (nil otherwise): reads itself too; _fmt only describes it
+    DSDStream *_dsd;  // a single .dsf file (nil otherwise): the same
+    DSFInfo _dsf;     // of it, or of the album's first track
     // The last transcoded segment has stand-in audio: the bed instead of Atmos, or silence
     // for album samples that could not be read.  Not cached, so a later request tries again.
     BOOL _standIn;
@@ -159,9 +161,9 @@ static int audioScore(const AVStream *s) {
 }
 
 // Audio that comes from its own reader, on a timeline of samples from 0 on, not as packets from _fmt.
-- (BOOL)readsItself { return _folderAlbum || _sacd; }
-- (int64_t)ownSamples { return _sacd ? _sacd.samples : _folderAlbum.samples; }
-- (int)ownRate { return _sacd ? _sacd.rate : _folderAlbum.rate; }
+- (BOOL)readsItself { return _folderAlbum || _sacd || _dsd; }
+- (int64_t)ownSamples { return _sacd ? _sacd.samples : _dsd ? _dsd.samples : _folderAlbum.samples; }
+- (int)ownRate { return _sacd ? _sacd.rate : _dsd ? _dsd.rate : _folderAlbum.rate; }
 
 // _fmt for a file that FFmpeg reads.
 - (NSString *)openFile {
@@ -174,6 +176,12 @@ static int audioScore(const AVStream *s) {
     av_dict_free(&oo);
     if (orc == AVERROR(ENOENT)) return @"Not found. Is its disk or share connected?";
     if (orc < 0) return [NSString stringWithFormat:@"Could not open the file: %s.", av_err2str(orc)];
+    if (isDSF(_path)) {   // its header says it all
+        if (!readDSF(_path, &_dsf)) return @"This DSF file is damaged, or of a kind PlayAtmos can't play.";
+        dsfDescribe(_fmt, &_dsf);
+        if (!_folderAlbum && !(_dsd = [[DSDStream alloc] initWithPaths:@[_path] infos:&_dsf])) return @"Could not open the DSD decoder.";
+        return nil;
+    }
     if (avformat_find_stream_info(_fmt, NULL) < 0) return @"Could not read stream info.";
     return nil;
 }
@@ -344,6 +352,7 @@ static int audioScore(const AVStream *s) {
     const AVStream *st = _fmt->streams[_a.st];
     const AVCodecParameters *p = st->codecpar;
     if (_sacd) { _audioBrief = [layoutBrief(&p->ch_layout) stringByAppendingString:@" · SACD · DSD64"]; return; }
+    if (_dsf.bitRate) { _audioBrief = [layoutBrief(&p->ch_layout) stringByAppendingFormat:@" · DSD%d", dsdMultiple(_dsf.bitRate)]; return; }
     const BOOL atmos = _atmosPassthrough || _drp, bed = !atmos && isAtmosTrueHD(p);
     NSString *heard = layoutBrief(&p->ch_layout);
     if (atmos) heard = @"Dolby Atmos";
@@ -362,7 +371,7 @@ static int audioScore(const AVStream *s) {
 }
 
 - (NSString *)describeFile {
-    if (![self readsItself]) {
+    if (!self.isAlbum) {
         NSString *playing = [NSString stringWithFormat:@"  Video    %@\n  Format   %@\n  Audio    %@\n  Served   as HLS, %lu segments of about %.0f s\n",
                              _videoSummary ?: @"none", _audioBrief, _audioSummary, (unsigned long)_nseg, kTargetSegmentSeconds];
         return describeMediaFile(_fmt, _path, _coverFile, _duration, _v.st, _a.st, playing);
@@ -824,7 +833,7 @@ static const int64_t kTrackGapUs = 15000000;
     if (added) { free(al->p); *al = l; } else free(l.p);
 }
 
-- (BOOL)isAlbum { return [self readsItself]; }
+- (BOOL)isAlbum { return _folderAlbum || _sacd; }
 - (NSString *)mediaPath { return _path; }
 
 - (void)describeTranscode {
@@ -838,6 +847,11 @@ static const int64_t kTrackGapUs = 15000000;
     }
     if (_sacd) {
         _audioSummary = [NSString stringWithFormat:@"SACD, DSD64%@ %d ch → 88.2 kHz 24-bit ALAC %d ch", _sacd.compressed ? @" (DST)" : @"", p->ch_layout.nb_channels, _dec.layout->nb_channels];
+        return;
+    }
+    if (_dsf.bitRate) {
+        _audioSummary = [NSString stringWithFormat:@"DSD%d %d ch → %.4g kHz 24-bit %@ %d ch", dsdMultiple(_dsf.bitRate), p->ch_layout.nb_channels, _dec.rate / 1000.0,
+                         _dec.isPCM ? @"PCM" : @"ALAC", _dec.layout->nb_channels];
         return;
     }
     if (_dec.is714) {
@@ -899,7 +913,8 @@ static const int64_t kTrackGapUs = 15000000;
     int32_t **pcm;
     if ([self readsItself]) {
         n1 = MIN(n1, [self ownSamples]);
-        pcm = _sacd ? [_sacd pcmFrom:n0 to:n1 missing:&_standIn] : [_folderAlbum pcmFrom:n0 to:n1 like:_dec missing:&_standIn];
+        pcm = _sacd ? [_sacd pcmFrom:n0 to:n1 missing:&_standIn] : _dsd ? [_dsd pcmFrom:n0 to:n1 layout:_dec.layout missing:&_standIn]
+            : [_folderAlbum pcmFrom:n0 to:n1 like:_dec missing:&_standIn];
         have = pcm ? (size_t)(n1 - n0) : 0;
     } else pcm = [_dec decode:raw eof:eof from:n0 to:n1 count:&have];
     if (!pcm) return;

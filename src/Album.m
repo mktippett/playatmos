@@ -64,6 +64,8 @@
 }
 @end
 
+NSArray<NSString *> *albumFileTypes(void) { return @[@"wv", @"flac", @"wav", @"dsf"]; }
+
 static NSString *dictTag(const AVFormatContext *f, const char *k) {
     const AVDictionaryEntry *e = av_dict_get(f->metadata, k, NULL, 0);
     return e && e->value[0] ? tagString(e->value) : nil;
@@ -82,13 +84,17 @@ static BOOL headerSays(AVFormatContext *f) {
 
 AlbumPart *probePart(NSString *path) {
     AVFormatContext *f = NULL;
+    DSFInfo dsf = {0};
+    if (isDSF(path) && !readDSF(path, &dsf)) return nil;
     if (avformat_open_input(&f, path.fileSystemRepresentation, NULL, NULL) < 0) return nil;
+    if (dsf.bitRate) dsfDescribe(f, &dsf);
     AlbumPart *p = nil;
-    int a = !headerSays(f) && avformat_find_stream_info(f, NULL) < 0 ? -1 : av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    int a = !dsf.bitRate && !headerSays(f) && avformat_find_stream_info(f, NULL) < 0 ? -1 : av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
     if (a >= 0) {
         AVStream *st = f->streams[a];
         p = [AlbumPart new];
         p->path = path;
+        p->dsf = dsf;
         p->codec = st->codecpar->codec_id;
         p->rate = st->codecpar->sample_rate;
         p->bits = st->codecpar->bits_per_raw_sample ?: st->codecpar->bits_per_coded_sample;
@@ -116,6 +122,7 @@ AlbumPart *probePart(NSString *path) {
 @implementation Album {
     // Opened on demand, few at a time: apps have a low open-file limit.
     NSMutableDictionary<NSNumber *, TrackReader *> *_readers;
+    DSDStream *_dsd;   // reads .dsf files instead
 }
 
 // Composers from the folder's album.txt (docs/converting.md), for files whose tags lack them: COMPOSER.01-05=… for these
@@ -147,7 +154,7 @@ static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
     BOOL any = NO;
     for (NSURL *u in [NSFileManager.defaultManager contentsOfDirectoryAtURL:[NSURL fileURLWithPath:folder isDirectory:YES]
             includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:nil]) {
-        if ([@[@"wv", @"flac", @"wav"] containsObject:u.pathExtension.lowercaseString]) return NO;
+        if ([albumFileTypes() containsObject:u.pathExtension.lowercaseString]) return NO;
         NSNumber *dir = nil;
         if (!any && [u getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nil]) any = dir.boolValue;
     }
@@ -159,14 +166,14 @@ static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
 + (instancetype)albumInFolder:(NSString *)folder single:(NSString **)single message:(NSString **)message {
     NSMutableArray<NSString *> *names = nil;
     NSArray *all = [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil];
-    for (NSString *ext in @[@"wv", @"flac", @"wav"]) {
+    for (NSString *ext in albumFileTypes()) {
         NSMutableArray *m = [NSMutableArray array];
         for (NSString *n in all) if (![n hasPrefix:@"."] && [n.pathExtension.lowercaseString isEqualToString:ext]) [m addObject:n];
         if (m.count > names.count) names = m;
     }
     if (!names.count) {
         *message = [self onlyFoldersIn:folder] ? @"This folder has no tracks of its own. Open one of the folders in it."
-                                               : @"This folder has no WavPack, FLAC or WAV files.";
+                                               : @"This folder has no WavPack, FLAC, WAV or DSF files.";
         return nil;
     }
     if (names.count > 999) { *message = @"This folder has too many files to play as an album."; return nil; }
@@ -200,9 +207,10 @@ static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
         AlbumPart *f = parts.firstObject;
         // With heights all play as 7.1.4, whatever the order of their channels in the file. "5.1" and "5.1(side)" are the
         // same to the listener, and many albums mix them: each track's decoder puts its surrounds in the same place.
-        if (f && (p->rate != f->rate || p->heights != f->heights || (!p->heights && ![layoutBrief(&p->layout) isEqualToString:layoutBrief(&f->layout)]))) {
+        if (f && (p->rate != f->rate || p->dsf.bitRate != f->dsf.bitRate || p->heights != f->heights || (!p->heights && ![layoutBrief(&p->layout) isEqualToString:layoutBrief(&f->layout)]))) {
             // The difference first: in the library's list the end is cut off.
-            NSString *(^is)(AlbumPart *) = ^(AlbumPart *x) { return [NSString stringWithFormat:@"%@ at %.4g kHz", x->heights ? @"7.1.4" : layoutBrief(&x->layout), x->rate / 1000.0]; };
+            NSString *(^is)(AlbumPart *) = ^(AlbumPart *x) { return x->dsf.bitRate ? [NSString stringWithFormat:@"%@ DSD%d", layoutBrief(&x->layout), dsdMultiple(x->dsf.bitRate)]
+                : [NSString stringWithFormat:@"%@ at %.4g kHz", x->heights ? @"7.1.4" : layoutBrief(&x->layout), x->rate / 1000.0]; };
             *message = [NSString stringWithFormat:@"%@ and %@ can't be played as one album (“%@” and “%@”).", is(f), is(p), f->path.lastPathComponent, n];
             return nil;
         }
@@ -216,7 +224,20 @@ static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
         }];
     readComposers(folder, parts);
     Album *s = [[Album alloc] init];
-    for (AlbumPart *p in parts) { p->first = s->_samples; s->_samples += p->count; }
+    if (parts[0]->dsf.bitRate) {
+        // One stretch of bits: a track may start between two samples of the PCM.
+        NSMutableData *infos = [NSMutableData data];
+        int64_t bytes = 0;
+        for (AlbumPart *p in parts) {
+            [infos appendBytes:&p->dsf length:sizeof p->dsf];
+            p->first = dsdSamples(p->dsf.bitRate, bytes);
+            bytes += p->dsf.bytes;
+            p->count = dsdSamples(p->dsf.bitRate, bytes) - p->first;
+        }
+        s->_dsd = [[DSDStream alloc] initWithPaths:[parts valueForKey:@"path"] infos:infos.bytes];
+        if (!s->_dsd) { *message = @"Could not open the DSD decoder."; return nil; }
+        s->_samples = s->_dsd.samples;
+    } else for (AlbumPart *p in parts) { p->first = s->_samples; s->_samples += p->count; }
     s->_folder = folder;
     s->_parts = parts;
     s->_rate = parts[0]->rate;
@@ -235,6 +256,7 @@ static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
 }
 
 - (int32_t **)pcmFrom:(int64_t)n0 to:(int64_t)n1 like:(AudioDecoder *)like missing:(BOOL *)missing {
+    if (_dsd) return [_dsd pcmFrom:n0 to:n1 layout:like.layout missing:missing];
     const int nch = like.layout->nb_channels;
     if (n1 <= n0) return NULL;
     int32_t **pcm = calloc((size_t)nch, sizeof(int32_t *));

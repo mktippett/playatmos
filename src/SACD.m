@@ -1,4 +1,5 @@
 #import "SACD.h"
+#import "DSD.h"
 #include <fcntl.h>
 #include <libavcodec/avcodec.h>
 #include <sys/stat.h>
@@ -13,8 +14,6 @@ enum {
     kDecimate = 4,            // from there to 88.2 kHz
     kRate = 88200,
     kFrameOut = kRate / kFramesPerSecond,
-    kTaps = 255, kHalf = kTaps / 2,
-    kDSDDelay = 5,            // of FFmpeg's DSD filter, in its output samples (measured: 5.06)
     kMaxTocSectors = 256,
     kScanSectors = 64,        // read at once while looking for or collecting frames
     kDecoders = 4,            // work side by side: one alone takes 0.7 s for a segment
@@ -24,33 +23,6 @@ static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t
 static int be16(const uint8_t *p) { return p[0] << 8 | p[1]; }
 // Minutes, seconds, frames; -1 if it isn't a time.
 static int64_t timeAt(const uint8_t *p) { return p[1] < 60 && p[2] < kFramesPerSecond ? (p[0] * 60 + p[1]) * kFramesPerSecond + p[2] : -1; }
-
-// Low-pass for 352.8 -> 88.2 kHz: flat to 28 kHz, nothing left from 44.1 kHz on (Kaiser window).
-// FFmpeg's own filter before it is flat there, and passes the noise that DSD has above the audible range.
-static const double *decimator(void) {
-    static double h[kTaps];
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        const double fc = 36050.0 / (kRate * kDecimate), beta = 14;
-        double sum = 0;
-        double (^i0)(double) = ^double(double x) { double s = 1, t = 1; for (int k = 1; k < 60; k++) { t *= x / (2 * k); s += t * t; } return s; };
-        for (int k = 0; k < kTaps; k++) {
-            const double t = k - kHalf, r = t / (kHalf + 1);
-            h[k] = (k == kHalf ? 2 * fc : sin(2 * M_PI * fc * t) / (M_PI * t)) * i0(beta * sqrt(1 - r * r)) / i0(beta);
-            sum += h[k];
-        }
-        for (int k = 0; k < kTaps; k++) h[k] /= sum;
-    });
-    return h;
-}
-
-// The same operations for every sample, so segments agree on it wherever they start.
-static double filtered(const float *x, const double *h) {
-#pragma clang fp reassociate(on) contract(fast)
-    double s = 0;
-    for (int k = 0; k < kTaps; k++) s += (double)x[k] * h[k];
-    return s;
-}
 
 static NSString *textAt(const uint8_t *b, size_t size, size_t at, int charset) {
     if (at == 0 || at >= size) return nil;
@@ -381,6 +353,7 @@ static NSData *compressedFrame(NSData *stored, int channels) {
     const int nch = _channels == 2 ? 2 : 6;
     if (n1 <= n0 || n0 < 0) return NULL;
     // Positions in the 352.8 kHz stream, counted from the album's start; the filter reaches kHalf to both sides.
+    const int kHalf = dsdReach(kDecimate);
     const int64_t x0 = n0 * kDecimate + kDSDDelay - kHalf, x1 = (n1 - 1) * kDecimate + kDSDDelay + kHalf + 1;
     // One frame more before it: FFmpeg's DSD filter starts from silence in the first one.
     const int64_t f0 = (x0 + kFrameFloats) / kFrameFloats - 2, f1 = (x1 + kFrameFloats - 1) / kFrameFloats;
@@ -395,15 +368,11 @@ static NSData *compressedFrame(NSData *stored, int channels) {
     const int64_t want = MIN(b, _start + _frames) - MAX(a, _start);
     *missing = got < want;
     if (*missing) NSLog(@"PlayAtmos: SACD: %lld of %lld frames from %.2f s on could not be read or decoded", want - got, want, n0 / (double)kRate);
-    const double *h = decimator();
     static const int to51[6] = { 0, 1, 2, 4, 5 };   // 5.0: no LFE
     dispatch_apply((size_t)_channels, DISPATCH_APPLY_AUTO, ^(size_t ch) {
         int32_t *o = pcm[self->_channels == 5 ? to51[ch] : (int)ch];
         const float *in = x + ch * stride + (x0 - f0 * kFrameFloats);
-        for (int64_t i = 0; i < n1 - n0; i++) {
-            const double v = filtered(in + i * kDecimate, h) * 8388608.0;
-            o[i] = (int32_t)lrint(MAX(-8388608.0, MIN(8388607.0, v))) * 256;   // 24 bits
-        }
+        dsdToPCM(in, kDecimate, n1 - n0, o);
     });
     free(x);
     return pcm;

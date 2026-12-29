@@ -39,6 +39,12 @@
       <key>CFBundleTypeExtensions</key><array><string>wv</string><string>cue</string></array>
     </dict>
     <dict>
+      <key>CFBundleTypeName</key><string>DSD Audio</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleTypeExtensions</key><array><string>dsf</string></array>
+    </dict>
+    <dict>
       <key>CFBundleTypeName</key><string>SACD Disc Image</string>
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>LSHandlerRank</key><string>Alternate</string>

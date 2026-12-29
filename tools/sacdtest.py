@@ -99,12 +99,12 @@ def band(f):
     return np.cos(np.clip((f - 15000) / 5000, 0, 1) * np.pi / 2) ** 2
 
 
-def expected(bits):
-    """Below 20 kHz, at 88.2 kHz: sample n lies on the border before bit 32 n of the album."""
+def expected(bits, per=32):
+    """Below 20 kHz, at 88.2 kHz: sample n lies on the border before bit 32 n of the album (per: 64 for DSD128)."""
     x = bits.astype(np.float32) * 2 - 1
-    N = len(x); f = np.arange(N // 32 // 2 + 1) * 2822400 / N
+    N = len(x); f = np.arange(N // per // 2 + 1) * 88200 * per / N
     X = np.fft.rfft(x)[:len(f)] * np.exp(-1j * np.pi * np.arange(len(f)) / N) * band(f)   # half a bit
-    return np.fft.irfft(X, N // 32) / 32
+    return np.fft.irfft(X, N // per) / per
 
 
 def low(y): return np.fft.irfft(np.fft.rfft(y) * band(np.arange(len(y) // 2 + 1) * 88200 / len(y)), len(y))
@@ -184,12 +184,16 @@ def damaged(tmp):
     return bad
 
 
-with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(3) as ex:
-    jobs = [('tracks and text', ex.submit(tracks, tmp)), ('damaged images', ex.submit(damaged, tmp))]
-    jobs += [(n, ex.submit(sound, tmp, n.replace(' ', '-'), c, d)) for n, c, d in
-             (('stereo', 2, 0), ('5.0', 5, 0), ('5.1 beside stereo', 6, 0), ('stereo DST', 2, 1), ('5.0 DST', 5, 1))]
-    fails = 0
-    for n, j in jobs:
-        r = j.result(); fails += bool(r)
-        print(f'{"FAIL" if r else "ok  "}  {n}' + ''.join(f'\n        {x}' for x in r), flush=True)
-sys.exit(fails > 0)
+def main():
+    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(3) as ex:
+        jobs = [('tracks and text', ex.submit(tracks, tmp)), ('damaged images', ex.submit(damaged, tmp))]
+        jobs += [(n, ex.submit(sound, tmp, n.replace(' ', '-'), c, d)) for n, c, d in
+                 (('stereo', 2, 0), ('5.0', 5, 0), ('5.1 beside stereo', 6, 0), ('stereo DST', 2, 1), ('5.0 DST', 5, 1))]
+        fails = 0
+        for n, j in jobs:
+            r = j.result(); fails += bool(r)
+            print(f'{"FAIL" if r else "ok  "}  {n}' + ''.join(f'\n        {x}' for x in r), flush=True)
+    sys.exit(fails > 0)
+
+
+if __name__ == '__main__': main()
