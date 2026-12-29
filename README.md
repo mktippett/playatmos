@@ -115,9 +115,10 @@ There is a short gap between items. The queue can't be reordered and is forgotte
 ### Library
 
 Add folders with **Folders ▸ Add Folder…** or drop them on the library window; folders inside them
-are searched too. The library looks for new and changed files whenever it is opened, and opens at
-launch until you close it. What is on a share that isn't mounted stays listed, grayed out. Nothing
-is written to your folders: the index and small copies of the pictures are in
+are searched too. The library looks for new and changed files once per launch, when it is first
+shown, and whenever you choose **Folders ▸ Look for Changes** (for Music or Movies, whichever is
+shown). It opens at launch until you close it. What is on a share that isn't mounted stays listed,
+grayed out. Nothing is written to your folders: the index and small copies of the pictures are in
 `~/Library/Application Support/PlayAtmos`. What could not be added is listed under **problems** at
 the top of the window. To remove a folder, open its submenu in **Folders**.
 

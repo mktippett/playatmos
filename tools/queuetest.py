@@ -47,6 +47,8 @@ HOOK = r'''
             if ([k isEqual:@"toggle"]) [self togglePlay:nil];
             if ([k isEqual:@"row"]) [self playRow:[self listRows][[c[@"args"][0] unsignedIntegerValue]] andPlay:YES];
             if ([k isEqual:@"library"]) { [self showLibrary:nil]; for (NSURL *f in u) [[_library valueForKey:@"_lib"] addRoot:f.path]; }
+            if ([k isEqual:@"look"]) [_library performSelector:@selector(rescan:) withObject:nil];
+            if ([k isEqual:@"bring"]) [NSFileManager.defaultManager copyItemAtURL:u[0] toURL:u[1] error:nil];   // something new in a folder
             if ([k isEqual:@"section"]) { NSSegmentedControl *g = [_library valueForKey:@"_section"]; g.selectedSegment = [c[@"args"][0] integerValue]; [_library performSelector:@selector(sectionChanged:) withObject:nil]; }
             if ([k isEqual:@"search"]) { ((NSSearchField *)[_library valueForKey:@"_search"]).stringValue = c[@"args"][0]; [_library performSelector:@selector(refresh)]; }
             if ([k isEqual:@"type"]) [(NSTextView *)_library.window.firstResponder insertText:c[@"args"][0] replacementRange:NSMakeRange(NSNotFound, 0)];
@@ -254,6 +256,10 @@ def media(tmp):
     os.makedirs(f'{tmp}/probs/Broken')
     with open(f'{tmp}/probs/Broken/x.wv', 'w') as f:
         f.write('not music')
+    for x in 'ABC':
+        make(f'new/{x}/1.flac', 1, [f'album={x}'])
+    make('when/A/1.flac', 1, ['album=A'])
+    os.makedirs(f'{tmp}/whenfilms')
     make('a2.flac', 4)
     make('a10.flac', 4)
     make('gone.flac', 8)
@@ -409,6 +415,13 @@ def cases(t):
         'filter while scanning': [[
             (.5, 'library', [f'{t}/filt/a'], {}), (3, 'page', [0], {}), (3.3, 'namehold', [], {'albums': ['Solo'], 'filter': 'Moe, Kit', 'page': ''}),
             (3.6, 'library', [f'{t}/filt/b'], {}), (6, 'state', [], {'albums': ['Solo'], 'filter': 'Moe, Kit'}), (6.2, 'all', [], {'albums': ['Kit', 'Solo']})]],
+        'looks for changes': [[   # at launch and when asked, not when shown again or at a change of section
+            (.5, 'library', [f'{t}/when'], {}), (2.5, 'section', [1], {}), (2.6, 'library', [f'{t}/whenfilms'], {}), (3.5, 'section', [0], {'albums': ['A']}),
+            (3.6, 'bring', [f'{t}/new/B', f'{t}/when/B'], {}), (3.8, 'closelibrary', [], {'library': False}), (4.2, 'library', [], {'library': True}),
+            (4.4, 'section', [1], {}), (4.6, 'section', [0], {}), (6.5, 'state', [], {'albums': ['A']}),
+            (6.6, 'look', [], {}), (8.5, 'state', [], {'albums': ['A', 'B']}),
+            (8.6, 'bring', [f'{t}/new/C', f'{t}/when/C'], {}), (8.7, 'bring', [f'{t}/films/Little.Film.2001.1080p.mkv', f'{t}/whenfilms/Little.Film.2001.1080p.mkv'], {})], [
+            (3.5, 'state', [], {'albums': ['A', 'B', 'C']}), (3.6, 'section', [1], {'albums': ['Little Film']})]],
         'versions': [[
             (.5, 'library', [f'{t}/vers'], {}), (3, 'page', [0], {'albums': ['Same'], 'total': '1 album · 2 tracks · 0 min', 'vbutton': '2 Versions', 'page': lambda p: '5.1 · 48 kHz' in p}),
             (3.2, 'versions', [], {}), (4, 'state', [], {'vlist': lambda v: re.sub(r' · \d\d-bit', '', v) == 'Same (5.1) | 5.1 · FLAC · 48 kHz · 2 tracks · 0:10 | Viewing · ✓ Primary\nSame (stereo) | Stereo · FLAC · 48 kHz · 2 tracks · 0:10 | '}),

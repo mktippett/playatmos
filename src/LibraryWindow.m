@@ -252,6 +252,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     CGFloat _laidOutWidth;
     NSLayoutConstraint *_barHeight;
     BOOL _showsMatches;          // some album was found by a track: room for its title
+    BOOL _scanned;               // since the launch
     AlbumPage *_page;            // over the grid, hidden: none
     NSTimeInterval _pageOpened;  // by a click, which may be the first of two
     LibraryFilter *_filter;      // only these albums, nil: all
@@ -441,7 +442,11 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
 
 - (void)show {
     [_window makeKeyAndOrderFront:nil];
-    [_lib scan];
+    // Once per launch, both sections; after that only "Look for Changes" (and adding or removing a folder).
+    if (_scanned) return;
+    _scanned = YES;
+    [_music scan];
+    [_movies scan];
 }
 
 - (LibraryAlbum *)filmAt:(NSString *)path {
@@ -489,7 +494,6 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     [_grid.collectionViewLayout invalidateLayout];
     [_grid scrollPoint:NSZeroPoint];
     [_window makeFirstResponder:_grid];
-    [_lib scan];
 }
 - (void)refresh {
     NSString *sel = [self albumAt:_grid.selectionIndexPaths.anyObject].paths[0];
