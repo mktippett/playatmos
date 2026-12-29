@@ -280,7 +280,7 @@ static int audioScore(const AVStream *s) {
 
     _hasVideo = _v.st >= 0;
     FileTags *tags = [[FileTags alloc] initWithFormat:_fmt path:_path];
-    _title = tags.title; _artist = tags.artist; _album = tags.album; _composer = tags.composer;
+    _title = tags.title; _artist = tags.artist; _albumArtist = tags.albumArtist; _album = tags.album; _composer = tags.composer;
     _year = tags.year ?: folderYear(_path.stringByDeletingLastPathComponent);
     _coverArt = tags.coverArt; _coverFile = tags.coverFile;
     [self describeBrief];
@@ -291,11 +291,11 @@ static int audioScore(const AVStream *s) {
         _album = p->album ?: _folderAlbum.folder.lastPathComponent;
         _title = _album;
         _composer = nil;
-        _artist = p->albumArtist ?: p->artist;
-        // Tracks of different years (a compilation) have none in common.
+        _artist = _albumArtist = p->albumArtist ?: p->artist;
+        // Tracks of different years (a compilation) have none in common: then the folder's, as in the library.
         NSMutableSet *years = [NSMutableSet set];
         for (AlbumPart *q in _folderAlbum.parts) if (q->year) [years addObject:q->year];
-        _year = years.count == 1 ? years.anyObject : years.count ? nil : folderYear(_folderAlbum.folder);
+        _year = years.count == 1 ? years.anyObject : folderYear(_folderAlbum.folder);
     }
     if (_sacd) {
         _title = _album = _album ?: _path.lastPathComponent.stringByDeletingPathExtension;

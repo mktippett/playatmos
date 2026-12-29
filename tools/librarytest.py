@@ -128,6 +128,16 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
                 '  TRACK 02 AUDIO\n    TITLE "Song"\n    INDEX 01 00:01:00\n')
     s = scan(f'{t}/idx_song', f'{t}/song', search='song')
     check('search: track named like its album', (s['found'], s['marked']), ([], ['Song']))
+    # The album artist comes first for one file, too; tracks of different years take the folder's.
+    make(f'{t}/who/File/File.wv', artist='Solo', album_artist='Band', album='File')
+    make(f'{t}/who/File2/File2.wv', artist='Solo', album='File2')
+    with open(f'{t}/who/File2/File2.cue', 'w') as f:
+        f.write('PERFORMER "Sheet"\nTITLE "File2"\nFILE "File2.wv" WAVE\n  TRACK 01 AUDIO\n    TITLE "T"\n    INDEX 01 00:00:00\n')
+    for d in ('Hits (2005)', 'Hits'):
+        for n in (1, 2):
+            make(f'{t}/who/{d}/{n}.wv', artist='Solo', album_artist='Band', album=d, track=n, date=1970 + n)
+    check('album artist first, year of the folder', sorted(a[:3] for a in scan(f'{t}/idx_who', f'{t}/who')['albums']),
+          [['Band', 'File', '-'], ['Band', 'Hits', '-'], ['Band', 'Hits (2005)', '2005'], ['Sheet', 'File2', '-']])
     check('index remembered', scan(idx)['known'], 6)
     check('folder within a folder', 'already there' in scan(idx, f'{lib}/a')['raw'], True)
 

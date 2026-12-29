@@ -896,7 +896,7 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
             continue;
         }
         BOOL film = _seg.hasVideo;   // chapters: when they start; tracks: how long they are
-        add(ListRowAlbum, it, it.name, [NSString stringWithFormat:@"%lu %@ · %@", (unsigned long)_tracks.count, film ? @"chapters" : @"tracks", trackClock(_seg.duration)]).note = film || [_albumComposer isEqualToString:_seg.artist ?: @""] ? nil : _albumComposer;
+        add(ListRowAlbum, it, it.name, [NSString stringWithFormat:@"%lu %@ · %@", (unsigned long)_tracks.count, film ? @"chapters" : @"tracks", trackClock(_seg.duration)]).note = film || [_albumComposer isEqualToString:_seg.albumArtist ?: @""] ? nil : _albumComposer;
         NSArray<NSString *> *workComposers, *composers = composerNotes(film ? @[] : _composers, _works, &workComposers);
         for (NSUInteger k = 0; k < _tracks.count; k++) {
             MediaTrack *t = _tracks[k];
@@ -908,7 +908,7 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
             }
             ListRow *r = add(ListRowTrack, it, [self shortTitle:k], trackClock(film ? t.start : [self endOfTrack:k] - t.start));
             r.number = [NSString stringWithFormat:@"%d", t.number];
-            NSString *performer = t.performer && ![t.performer isEqualToString:_cue.performer ?: _seg.artist] ? t.performer : nil;
+            NSString *performer = t.performer && ![t.performer isEqualToString:_cue.performer ?: _seg.albumArtist] ? t.performer : nil;
             r.note = !composers[k].length ? performer : performer && ![performer isEqualToString:composers[k]] ? [NSString stringWithFormat:@"%@ · %@", composers[k], performer] : composers[k];
             r.track = k;
             r.playing = k == _trackIndex;
@@ -1516,7 +1516,7 @@ static NSArray<NSString *> *namesFromFilename(NSURL *url) {
 
 - (nullable NSString *)displayArtist {
     if ([self shownTrack] && ([self shownTrack].performer ?: _cue.performer)) return [self shownTrack].performer ?: _cue.performer;
-    if (_seg.artist || _seg.title || _seg.hasVideo) return _seg.artist;   // tagged files: trust the tags
+    if (_seg.artist || _seg.title || _seg.hasVideo) return [self shownTrack] ? _seg.albumArtist : _seg.artist;   // tagged files: trust the tags
     NSArray *n = namesFromFilename(_url);
     return n.count > 1 ? n[1] : nil;
 }

@@ -8,7 +8,7 @@ in the tags, with a tag editor. This page says what a well-tagged album looks li
 
 - **One album per folder, in one format.** If a folder has several file types, they are taken to be the same music,
   and only one type is used. Keep other versions (stereo, 5.1, 7.1.4) in folders of their own; the library groups them.
-- **Folder name:** `Artist - Album (Year)`. The year in brackets is used if the tags have none, and the folder's name
+- **Folder name:** `Artist - Album (Year)`. The year in brackets is used if the tags have none or the tracks differ, and the folder's name
   stands in for a missing album title.
 - **Cover:** embedded, or an image in the folder named `cover`, `folder` or `front` (`.jpg` or `.png`). An embedded one wins.
 - **Artist:** the performers, separated by `;` if there are several. A composer belongs here only if they also perform.
@@ -66,6 +66,7 @@ FILE "Album.wv" WAVE
 ```
 
 - `SONGWRITER` is the composer. It should stand under each `TRACK`: a list of names for the whole album doesn't say who wrote what.
+- Without a `PERFORMER` at the top, the file's `ALBUMARTIST` is used, or else its `ARTIST`.
 - A `PERFORMER` under a `TRACK` is needed only if it differs from the album's.
 - Save the sheet as UTF-8.
 

@@ -174,8 +174,9 @@ inside an `.idx` is its own track.
 - **Title and artist** of music come from the tags. Untagged files take "Artist - Title" from the file
   name, dropping release details such as `(DDP BD 1536 5.1.4)`.
 - **Year:** from the cue sheet (`REM DATE`), the original release date or the date in the tags, or a
-  year in brackets in the folder's name ("Artist - Album (1984)"), in that order. Folder albums whose
-  tracks have different years show none.
+  year in brackets in the folder's name ("Artist - Album (1984)"), in that order. For a folder album whose
+  tracks have different years it is the folder's.
+- **Album artist:** wins over the artist wherever a file or folder is shown as an album; a single song shows its artist.
 - **Cover art:** an attached picture or image attachment; failing that, the likeliest image in the
   file's folder, in a subfolder such as `Scans` or `Artwork`, or in the folder above. Back covers,
   discs and booklets are passed over.

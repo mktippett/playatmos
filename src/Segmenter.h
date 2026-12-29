@@ -41,6 +41,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) NSString *audioBrief;
 /// Container tags (Matroska TITLE/ARTIST/ALBUM), nil when absent.
 @property (readonly, nullable) NSString *title, *artist, *album;
+/// For a file that is shown as an album (one with tracks); `artist` is for a single song.
+@property (readonly, nullable) NSString *albumArtist;
 /// The file's composer tag; nil for a folder album, whose tracks (`chapters`) have their own.
 @property (readonly, nullable) NSString *composer;
 /// From the tags, else the folder name.

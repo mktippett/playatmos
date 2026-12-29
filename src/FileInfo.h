@@ -9,6 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// Container tags and cover art; each nil when absent.
 @interface FileTags : NSObject
 @property (readonly, nullable) NSString *title, *artist, *album, *composer;
+/// Over an album's tracks; the artist if there is no such tag (and the other way round).
+@property (readonly, nullable) NSString *albumArtist;
 /// Of the first release if the tags say so; not from the folder name (folderYear).
 @property (readonly, nullable) NSString *year;
 /// Encoded image: embedded, or else an image file in the media file's folder.

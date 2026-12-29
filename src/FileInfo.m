@@ -186,6 +186,7 @@ static NSString *stemOf(NSString *name) { return name.stringByDeletingPathExtens
     };
     _title = tag("title");
     _artist = tag("artist") ?: tag("album_artist");
+    _albumArtist = tag("album_artist") ?: _artist;
     _album = tag("album");
     _composer = tag("composer");
     _year = tagYear(fmt);

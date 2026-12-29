@@ -576,7 +576,7 @@ static NSString *detailsOf(AlbumPart *p) {
         NSString *tag = c.composer ?: t.composer;
         NSArray<NSString *> *composers = trackComposers(c.tracks ?: @[], tag);
         r = [self albumWith:path folder:folder date:newest title:c.title ?: t.album ?: t.title ?: path.lastPathComponent.stringByDeletingPathExtension
-                     artist:c.performer ?: t.artist year:c.year ?: t.year
+                     artist:c.performer ?: t.albumArtist year:c.year ?: t.year
                      tracks:[c.tracks valueForKey:@"title"] ?: @[] starts:[c.tracks valueForKey:@"start"] ?: @[] composers:composers composer:composers.count ? nil : composerNames(tag) duration:secs part:p cover:t.coverArt signature:signature];
     }
     avformat_close_input(&f);
