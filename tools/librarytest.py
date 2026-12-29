@@ -24,8 +24,9 @@ def make(path, layout='7.1.4', secs=1, rate=48000, bits=None, **tags):
        *(x for k, v in tags.items() for x in ('-metadata', f'{k}={v}')), *(['-sample_fmt', {16: 's16', 24: 's32'}[bits]] if bits else []), '-c:a', {'wv': 'wavpack', 'flac': 'flac', 'wav': 'pcm_s24le'}[path.rsplit('.', 1)[1]], path)
 
 
-def picture(path, color):
-    ff('-f', 'lavfi', '-i', f'color={color}:s=900x900', '-frames:v', '1', path)
+def picture(path, color, size=900):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ff('-f', 'lavfi', '-i', f'color={color}:s={size}x{size}', '-frames:v', '1', path)
 
 
 def film(path, secs=20, src='testsrc2=s=640x360:r=24', *more):
@@ -226,6 +227,53 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     check('formats: search', scan(mi, search='7.1.4')['titles'], ['High'])
     os.makedirs(f'{t}/empty/sub')
     check('folder without albums is reported', scan(f'{t}/idx_empty', f'{t}/empty')['problems'], [f'{t}/empty: no albums found'])
+
+    # A picture in the files (red) and one beside them (blue): the one with a usual name wins, unless it is smaller.
+    w, wi = f'{t}/both-covers', f'{t}/idx_both-covers'
+    beside = dict(none=(), same=('Cover.jpg', 900), larger=('FRONT.png', 1200), small=('folder.jpg', 100), other=('The front.jpg', 1200), scans=('Scans/cover.jpg', 1200), broken=('cover.jpg', 0))
+    for name, p in beside.items():
+        make(f'{t}/y.flac', layout='stereo', title='T', album=name, artist='A', track=1)
+        os.makedirs(f'{w}/{name}')
+        for n in (1, 2):
+            ff('-i', f'{t}/y.flac', '-i', f'{t}/red.jpg', '-map', '0', '-map', '1', '-c', 'copy', '-metadata', f'track={n}', '-disposition:v', 'attached_pic', f'{w}/{name}/{n}.flac')
+        if p and p[1]:
+            picture(f'{w}/{name}/{p[0]}', 'blue', p[1])
+        elif p:
+            with open(f'{w}/{name}/{p[0]}', 'wb') as f:
+                f.write(b'\xff\xd8\xff no image')
+
+    def entries(change=None):
+        with open(f'{wi}/index.plist', 'rb') as f:
+            d = plistlib.load(f)
+        if change:
+            for a in d['albums']:
+                change(a)
+            with open(f'{wi}/index.plist', 'wb') as f:
+                plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
+        return {a['title']: a for a in d['albums']}
+
+    def color(path):
+        r, _, b = subprocess.run(['ffmpeg', '-v', 'error', '-i', path, '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True).stdout
+        return 'red' if r > b else 'blue'
+    want = {n: 'blue' if n in ('same', 'larger') else 'red' for n in beside}
+    scan(wi, w)
+    check('cover beside or in the files', {n: color(a['thumb']) for n, a in entries().items()}, want)
+    info = lambda p: [x.split(None, 1)[1] for x in subprocess.run([exe, 'info', p], capture_output=True, text=True).stdout.splitlines() if x.startswith('Cover ') and '(from folder)' in x]
+    check('cover beside or in the files: the player', {n: info(f'{w}/{n}') for n in beside}, {n: [f'{beside[n][0]} (from folder)'] if c == 'blue' else [] for n, c in want.items()})
+    old = {n: a['thumb'] for n, a in entries().items()}   # an index from before: only albums with such an image are read again
+
+    def before(a):
+        a.pop('namedCover')
+        a['thumb'] = f'{wi}/covers/{a["title"]}.jpg'
+        shutil.copy(f'{t}/red.jpg', a['thumb'])
+    entries(before)
+    scan(wi)
+    now = entries()
+    check('cover beside or in the files: older index', ({n: color(a['thumb']) for n, a in now.items()}, sorted(n for n, a in now.items() if a['thumb'] == old[n])), (want, ['broken', 'larger', 'same', 'small']))
+    film(f'{t}/v/film.mp4', 2)
+    picture(f'{t}/v2/cover.jpg', 'blue', 1200)
+    ff('-i', f'{t}/v/film.mp4', '-i', f'{t}/red.jpg', '-map', '0', '-map', '1', '-c', 'copy', '-disposition:v:1', 'attached_pic', f'{t}/v2/film.mp4')
+    check('cover in a film stays', info(f'{t}/v2/film.mp4'), [])
 
     # Composers: of each track, of all, or names that only the album has.
     c, ci = f'{t}/composers', f'{t}/idx_composers'

@@ -177,7 +177,8 @@ inside an `.idx` is its own track.
   year in brackets in the folder's name ("Artist - Album (1984)"), in that order. For a folder album whose
   tracks have different years it is the folder's.
 - **Album artist:** wins over the artist wherever a file or folder is shown as an album; a single song shows its artist.
-- **Cover art:** an attached picture or image attachment; failing that, the likeliest image in the
+- **Cover art:** for music, an image named `cover`, `folder`, `front` or `albumart` in the file's own folder wins over an embedded
+  picture, unless it has fewer pixels (some programs leave tiny ones). Otherwise an attached picture or image attachment; failing that, the likeliest image in the
   file's folder, in a subfolder such as `Scans` or `Artwork`, or in the folder above. Back covers,
   discs and booklets are passed over.
 - **Music in the library:** a scan reads only the files' headers, four albums at a time, and later only what changed: on a

@@ -10,7 +10,8 @@ in the tags, with a tag editor. This page says what a well-tagged album looks li
   and only one type is used. Keep other versions (stereo, 5.1, 7.1.4) in folders of their own; the library groups them.
 - **Folder name:** `Artist - Album (Year)`. The year in brackets is used if the tags have none or the tracks differ, and the folder's name
   stands in for a missing album title.
-- **Cover:** embedded, or an image in the folder named `cover`, `folder` or `front` (`.jpg` or `.png`). An embedded one wins.
+- **Cover:** embedded, or an image in the folder named `cover`, `folder` or `front` (`.jpg` or `.png`). With both, the one in the
+  folder wins unless it has fewer pixels.
 - **Artist:** the performers, separated by `;` if there are several. A composer belongs here only if they also perform.
 - **Year:** the album's first release rather than the reissue's. `ORIGINALDATE` wins over `DATE`. Use the same year on every track.
 - **Composer:** on every track of a classical album; several names are separated by `;`. Other music doesn't need it.

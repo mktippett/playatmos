@@ -33,6 +33,7 @@ static const double kSaveEvery = 15;     // seconds, while a scan finds new thin
 - (BOOL)matches:(NSArray<NSString *> *)words;   // from searchWords
 @property (readwrite) NSArray<LibraryAlbum *> *discs;
 @property (readonly) BOOL readComposers;    // NO in an index from before they were kept
+@property (readonly) BOOL namedCover;       // NO in an index from before "cover.jpg" won over an embedded picture
 @property (readonly, nullable) NSDate *asked;   // when a poster was looked for
 @property (readonly) NSInteger channels, rate, bits;   // 0 in an index from before they were kept
 @end
@@ -151,6 +152,7 @@ static BOOL has(NSString *plainText, NSString *word) { return [plainText rangeOf
     _readComposers = [d[@"composers"] isKindOfClass:NSArray.class];
     _composers = _readComposers ? d[@"composers"] : @[];
     _composer = str(@"composer");
+    _namedCover = [d[@"namedCover"] boolValue];
     _duration = [d[@"duration"] doubleValue];
     _date = [d[@"date"] isKindOfClass:NSDate.class] ? d[@"date"] : NSDate.distantPast;
     return self;
@@ -162,6 +164,7 @@ static BOOL has(NSString *plainText, NSString *word) { return [plainText rangeOf
     if (_starts.count) d[@"starts"] = _starts;
     if (_readComposers) d[@"composers"] = _composers;   // also if none were found: not to be read again
     d[@"composer"] = _composer;
+    if (_namedCover) d[@"namedCover"] = @YES;
     if (_details) { d[@"details"] = _details; d[@"channels"] = @(_channels); d[@"rate"] = @(_rate); d[@"bits"] = @(_bits); }
     return d;
 }
@@ -500,7 +503,9 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
     NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *byType = [NSMutableDictionary dictionary];
     for (NSString *t in albumFileTypes()) byType[t] = [NSMutableArray array];
     NSSet *matter = [NSSet setWithArray:[albumFileTypes() arrayByAddingObjectsFromArray:@[@"cue", @"jpg", @"jpeg", @"png"]]];
+    BOOL named = NO;
     for (NSString *n in [files sortedArrayUsingSelector:@selector(compare:)]) {
+        named |= isCoverName(n);
         NSString *ext = n.pathExtension.lowercaseString;
         struct stat s;
         if ([n isEqualToString:@"album.txt"]) [text appendString:fileSignature([folder stringByAppendingPathComponent:n], &s)];
@@ -531,7 +536,7 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
         LibraryAlbum *old = nil;
         for (LibraryAlbum *a in _knownIn[folder]) if ([a.path isEqualToString:p]) old = a;
         BOOL thumbThere = !old.thumb || access(old.thumb.fileSystemRepresentation, R_OK) == 0;
-        if ([old.signature isEqualToString:signature] && thumbThere && old.starts.count == old.tracks.count && old.readComposers && old.details) { result[p] = old; continue; }
+        if ([old.signature isEqualToString:signature] && thumbThere && old.starts.count == old.tracks.count && old.readComposers && old.details && (old.namedCover || !named)) { result[p] = old; continue; }
         dispatch_block_t job = ^{
             NSString *problem = nil;
             LibraryAlbum *a = own ? [self readFile:p folder:folder date:newest signature:signature problem:&problem]
@@ -615,13 +620,13 @@ static NSString *detailsOf(AlbumPart *p) {
                                 year:(nullable NSString *)year tracks:(NSArray *)tracks starts:(NSArray<NSNumber *> *)starts
                            composers:(NSArray<NSString *> *)composers composer:(nullable NSString *)composer duration:(double)secs part:(AlbumPart *)p cover:(nullable NSData *)cover signature:(NSString *)signature {
     NSMutableDictionary *d = [@{ @"path": path, @"folder": folder, @"title": title, @"tracks": tracks, @"starts": starts, @"composers": composers, @"duration": @(secs), @"date": newest, @"signature": signature,
-                                 @"format": formatOf(p), @"details": detailsOf(p), @"channels": @(p->layout.nb_channels), @"rate": @(p->dsf.bitRate ?: p->rate), @"bits": @(p->bits) } mutableCopy];
+                                 @"format": formatOf(p), @"details": detailsOf(p), @"channels": @(p->layout.nb_channels), @"rate": @(p->dsf.bitRate ?: p->rate), @"bits": @(p->bits), @"namedCover": @YES } mutableCopy];
     NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     d[@"title"] = [title stringByTrimmingCharactersInSet:space];
     d[@"artist"] = [artist stringByTrimmingCharactersInSet:space];
     d[@"composer"] = composer;
     d[@"year"] = year ?: folderYear(folder);
-    d[@"thumb"] = cover ? [self saveThumb:cover name:signature] : nil;
+    d[@"thumb"] = cover ? [self saveThumb:cover name:[signature stringByAppendingString:@"-n"]] : nil;   // not the name used before namedCover
     return [[LibraryAlbum alloc] initWithDictionary:d];
 }
 

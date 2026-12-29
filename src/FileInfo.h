@@ -13,7 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly, nullable) NSString *albumArtist;
 /// Of the first release if the tags say so; not from the folder name (folderYear).
 @property (readonly, nullable) NSString *year;
-/// Encoded image: embedded, or else an image file in the media file's folder.
+/// Encoded image: embedded, or an image file in the media file's folder if none is or if that one is named as a cover and not smaller.
 @property (readonly, nullable) NSData *coverArt;
 /// Name of that image file; nil when the cover is embedded or there is none.
 @property (readonly, nullable) NSString *coverFile;
@@ -29,6 +29,9 @@ NSString *describeMediaFile(AVFormatContext *fmt, NSString *path, NSString *_Nul
 NSString *_Nullable tagYear(const AVFormatContext *fmt);
 /// The year in an album folder's name, "Artist - Album (1984)"; of the folder above for "disc 2".
 NSString *_Nullable folderYear(NSString *folder);
+
+/// "cover.jpg", "Folder.png": such an image wins over an embedded one.
+BOOL isCoverName(NSString *file);
 
 /// Bits per second; 0 if the file doesn't say.
 int64_t streamBitrate(const AVStream *st);

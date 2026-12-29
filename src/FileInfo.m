@@ -175,6 +175,26 @@ NSString *folderYear(NSString *folder) {
 // A file's name for comparing. Accents are decomposed in a path from a URL, but maybe not in the folder.
 static NSString *stemOf(NSString *name) { return name.stringByDeletingPathExtension.lowercaseString.precomposedStringWithCanonicalMapping; }
 
+static NSString *absolute(NSString *path) {
+    return path.absolutePath ? path : [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:path];
+}
+
+static NSArray<NSString *> *imageTypes(void) { return @[@"jpg", @"jpeg", @"png", @"webp", @"heic", @"tif", @"tiff", @"bmp", @"gif"]; }   // preferred first
+static NSArray<NSString *> *coverNames(void) { return @[@"cover", @"folder", @"front", @"albumart"]; }
+BOOL isCoverName(NSString *file) { return [imageTypes() containsObject:file.pathExtension.lowercaseString] && [coverNames() containsObject:stemOf(file)]; }
+
+// Width times height; 0 if it is no image, or damaged.
+static NSInteger pixelsOf(NSData *data) {
+    CGImageSourceRef src = data ? CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL) : NULL;
+    NSInteger n = 0;
+    if (src && CGImageSourceGetCount(src) > 0 && CGImageSourceGetStatusAtIndex(src, 0) == kCGImageStatusComplete) {
+        NSDictionary *d = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
+        n = [d[(id)kCGImagePropertyPixelWidth] integerValue] * [d[(id)kCGImagePropertyPixelHeight] integerValue];
+    }
+    if (src) CFRelease(src);
+    return n;
+}
+
 // Matroska tag names are matched case-insensitively.
 @implementation FileTags
 
@@ -207,27 +227,32 @@ static NSString *stemOf(NSString *name) { return name.stringByDeletingPathExtens
         int score = fn && !strncasecmp(fn->value, "cover", 5) ? 1 : 0;
         if (score > bestScore) { bestScore = score; _coverArt = [NSData dataWithBytes:d length:(NSUInteger)n]; }
     }
-    if (!_coverArt) [self readFolderCover:path];
+    if (!_coverArt) { [self readFolderCover:path]; return self; }
+    // An image with one of the usual names was put there on purpose: it wins, unless it is smaller (some programs leave
+    // tiny "folder.jpg" files). Not for films.
+    for (unsigned i = 0; i < fmt->nb_streams; i++)
+        if (fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && !(fmt->streams[i]->disposition & AV_DISPOSITION_ATTACHED_PIC)) return self;
+    if (path.length) [self coverIn:absolute(path).stringByDeletingLastPathComponent prefix:@"" stem:nil named:MAX(pixelsOf(_coverArt), 1) folders:NULL];
     return self;
 }
 
-// Cover art from the folder, for files with none embedded.  In order: an image named after the file;
+// Cover art from the folder, for files with none embedded (for the others see above).  In order: an image named after the file;
 // cover/folder/front/albumart; a name with such a word in it; one like the folder's name; any image
 // that isn't evidently something else (back, disc, booklet...).  First in the file's own folder, then in
 // subfolders such as "Scans", then in the folder above (for sets with a folder per disc).
 - (void)readFolderCover:(NSString *)path {
     if (!path.length) return;
     // Absolute, as the folder above is needed too.
-    if (!path.absolutePath) path = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:path];
+    path = absolute(path);
     NSString *dir = path.stringByDeletingLastPathComponent;
     NSString *stem = stemOf(path.lastPathComponent);
     NSArray<NSString *> *subs;
-    if ([self coverIn:dir prefix:@"" stem:stem folders:&subs]) return;
+    if ([self coverIn:dir prefix:@"" stem:stem named:0 folders:&subs]) return;
     NSSet *art = [NSSet setWithArray:@[@"art", @"arts", @"artwork", @"artworks", @"cover", @"covers", @"scan", @"scans", @"image", @"images", @"booklet", @"pictures"]];
     for (NSString *d in subs)
         if ([art containsObject:d.lowercaseString] &&
-            [self coverIn:[dir stringByAppendingPathComponent:d] prefix:[d stringByAppendingString:@"/"] stem:nil folders:NULL]) return;
-    [self coverIn:dir.stringByDeletingLastPathComponent prefix:@"../" stem:nil folders:NULL];
+            [self coverIn:[dir stringByAppendingPathComponent:d] prefix:[d stringByAppendingString:@"/"] stem:nil named:0 folders:NULL]) return;
+    [self coverIn:dir.stringByDeletingLastPathComponent prefix:@"../" stem:nil named:0 folders:NULL];
 }
 
 // Letters and digits only, lowercase.
@@ -240,7 +265,7 @@ static NSString *plain(NSString *s) {
 static int coverRank(NSString *name, NSString *stem, NSString *folder, BOOL guess) {
     NSString *n = stemOf(name);
     if (stem && [n isEqualToString:stem]) return 100;
-    NSUInteger k = [@[@"cover", @"folder", @"front", @"albumart"] indexOfObject:n];
+    NSUInteger k = [coverNames() indexOfObject:n];
     if (k != NSNotFound) return 90 - (int)k;
     if (!guess) return 0;
     NSMutableSet *words = [NSMutableSet set];
@@ -258,8 +283,9 @@ static int coverRank(NSString *name, NSString *stem, NSString *folder, BOOL gues
 }
 
 // Takes the likeliest cover in `dir`; NO if there is none.  `stem`: the played file, if it is in there.
-- (BOOL)coverIn:(NSString *)dir prefix:(NSString *)prefix stem:(NSString *)stem folders:(NSArray **)folders {
-    NSArray *exts = @[@"jpg", @"jpeg", @"png", @"webp", @"heic", @"tif", @"tiff", @"bmp", @"gif"];   // preferred first
+// `named`: 0, or only an image with one of the usual names and at least so many pixels.
+- (BOOL)coverIn:(NSString *)dir prefix:(NSString *)prefix stem:(NSString *)stem named:(NSInteger)named folders:(NSArray **)folders {
+    NSArray *exts = imageTypes();
     NSArray *docs = @[@"pdf", @"cue", @"txt", @"log", @"nfo", @"m3u", @"m3u8", @"xml", @"md5", @"sfv", @"torrent", @"url", @"html", @"accurip"];
     NSMutableArray<NSString *> *images = [NSMutableArray array], *subs = [NSMutableArray array];
     NSMutableSet<NSString *> *others = [NSMutableSet set];   // names of the media files
@@ -281,6 +307,7 @@ static int coverRank(NSString *name, NSString *stem, NSString *folder, BOOL gues
     if (!guess && !stem) return NO;
     NSMutableDictionary<NSString *, NSNumber *> *rank = [NSMutableDictionary dictionary];
     for (NSString *n in images) {
+        if (named && !isCoverName(n)) continue;
         // Named after another file here: that one's picture (or its spectrogram).
         NSString *s = stemOf(n);
         int r = [others containsObject:s] && !(stem && [s isEqualToString:stem]) ? 0 : coverRank(n, stem, dir.lastPathComponent, guess);
@@ -296,10 +323,7 @@ static int coverRank(NSString *name, NSString *stem, NSString *folder, BOOL gues
         unsigned long long size = [[NSFileManager.defaultManager attributesOfItemAtPath:file error:nil] fileSize];
         if (size == 0 || size > 32u << 20) continue;  // skip empty or implausibly large files
         NSData *data = [NSData dataWithContentsOfFile:file];
-        CGImageSourceRef src = data ? CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL) : NULL;
-        BOOL ok = src && CGImageSourceGetCount(src) > 0 && CGImageSourceGetStatusAtIndex(src, 0) == kCGImageStatusComplete;
-        if (src) CFRelease(src);
-        if (!ok) continue;   // damaged, or not an image
+        if (pixelsOf(data) < MAX(named, 1)) continue;   // damaged, not an image, or smaller than the embedded one
         _coverArt = data;
         _coverFile = [prefix stringByAppendingString:best[i]];
         return YES;
