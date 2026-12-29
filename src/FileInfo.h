@@ -25,6 +25,8 @@ NS_ASSUME_NONNULL_BEGIN
 NSString *describeMediaFile(AVFormatContext *fmt, NSString *path, NSString *_Nullable coverFile, double duration,
                             int video, int audio, NSString *playing);
 
+/// A file's "album_artist", "track" or "disc", also under the names FFmpeg leaves as they are (ALBUMARTIST in WavPack); nil if empty.
+NSString *_Nullable commonTag(const AVFormatContext *fmt, const char *name);
 /// The year in a file's tags: the original release if given, else the date.
 NSString *_Nullable tagYear(const AVFormatContext *fmt);
 /// The year in an album folder's name, "Artist - Album (1984)"; of the folder above for "disc 2".

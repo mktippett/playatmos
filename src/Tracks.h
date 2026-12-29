@@ -26,6 +26,8 @@ NSArray<NSString *> *trackWorks(NSArray<MediaTrack *> *tracks);
 NSString *_Nullable spacedNames(NSString *_Nullable tag);
 /// A composer tag as shown: "A; B" -> "A, B", without dates of birth and death; nil if there is nothing in it.
 NSString *_Nullable composerNames(NSString *_Nullable tag);
+/// Whether a composer tag holds exactly one name.
+BOOL isOneComposer(NSString *_Nullable tag);
 /// For each track its composer as shown, @"" if unknown; empty if none is known. The album's tag counts for all
 /// tracks only if it is a single name: a list doesn't say who wrote which.
 NSArray<NSString *> *trackComposers(NSArray<MediaTrack *> *tracks, NSString *_Nullable albumTag);
@@ -48,7 +50,7 @@ NSString *_Nullable yearIn(NSString *_Nullable date);
 @property (readonly) NSString *path;        // the .cue
 @property (readonly) NSString *audioPath;
 @property (readonly, nullable) NSString *title, *performer, *year, *composer;   // year: REM DATE; composer: SONGWRITER
-@property (readonly) NSArray<MediaTrack *> *tracks;
+@property (readonly) NSArray<MediaTrack *> *tracks;   // of a disc image: times may be wrong, and there may be none
 
 /// Open a .cue. The audio file is looked up by name in the cue's own folder; fails if it
 /// isn't there or the sheet spans several files.

@@ -353,13 +353,16 @@ static int audioScore(const AVStream *s) {
     NSMutableDictionary<NSNumber *, MediaTrack *> *named = [NSMutableDictionary dictionary];
     for (MediaTrack *t in _sheet.tracks) named[@(t.number)] = t;
     NSMutableArray<MediaTrack *> *r = [NSMutableArray array];
+    // A list of composers doesn't say who wrote which track; the disc may.
+    const BOOL composer = isOneComposer(_sheet.composer) || (_sheet.composer && _sacd.tracks.count == 1);
     for (MediaTrack *t in _sacd.tracks) {
         MediaTrack *c = named[@(t.number)];
-        // The sheet's artist at the top is for all its tracks without one.
-        NSString *by = c.performer ?: c && _sheet.performer ? nil : t.performer;
+        // The sheet's artist and composer at the top are for all its tracks without one, or for the whole disc if it lists none.
+        const BOOL listed = c || (_sheet && !_sheet.tracks.count);
+        NSString *by = c.performer ?: listed && _sheet.performer ? nil : t.performer;
         MediaTrack *u = [[MediaTrack alloc] initWithNumber:t.number title:c && !c.untitled ? c.title : t.title
                                                  performer:[by isEqualToString:_artist ?: @""] ? nil : by start:t.start];
-        u.composer = c.composer ?: c && _sheet.composer ? nil : t.composer;
+        u.composer = c.composer ?: listed && composer ? nil : t.composer;
         [r addObject:u];
     }
     return r;

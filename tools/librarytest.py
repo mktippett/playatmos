@@ -139,6 +139,29 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
             make(f'{t}/who/{d}/{n}.wv', artist='Solo', album_artist='Band', album=d, track=n, date=1970 + n)
     check('album artist first, year of the folder', sorted(a[:3] for a in scan(f'{t}/idx_who', f'{t}/who')['albums']),
           [['Band', 'File', '-'], ['Band', 'Hits', '-'], ['Band', 'Hits (2005)', '2005'], ['Sheet', 'File2', '-']])
+    # The same tags under the names that FFmpeg leaves as they are in WavPack.
+    g, gi = f'{t}/tagnames', f'{t}/idx_tagnames'
+    for ext in ('wv', 'flac'):
+        for d, names in dict(joined=('ALBUMARTIST', 'TRACKNUMBER', 'DISCNUMBER'), spaced=('Album Artist', 'Track', 'Disc')).items():
+            for n, (disc, track) in enumerate(((2, 1), (1, 2), (1, 1))):
+                make(f'{g}/{ext}-{d}/{n}.{ext}', 'stereo', title=f'{disc}-{track}', artist=f'Solo {n}', album=f'{ext} {d}', **dict(zip(names, ('Band', track, disc))))
+    make(f'{g}/one/one.wv', 'stereo', artist='Solo', album='one', ALBUMARTIST='Band')
+    want = {n: ['Band', x] for n, x in [(f'{e} {d}', ['1-1', '1-2', '2-1']) for e in ('wv', 'flac') for d in ('joined', 'spaced')] + [('one', [])]}
+
+    def tagged():
+        with open(f'{gi}/index.plist', 'rb') as f:
+            return {a['title']: [a['artist'], a['tracks']] for a in plistlib.load(f)['albums']}
+    scan(gi, g)
+    check('names of tags', tagged(), want)
+    with open(f'{gi}/index.plist', 'rb') as f:
+        d = plistlib.load(f)
+    for a in d['albums']:   # an index from before
+        a.pop('allTagNames', None)
+        a['artist'] = 'Various Artists' if a['tracks'] else 'Solo'
+    with open(f'{gi}/index.plist', 'wb') as f:
+        plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
+    scan(gi)
+    check('names of tags: older index', tagged(), want)
     check('index remembered', scan(idx)['known'], 6)
     check('folder within a folder', 'already there' in scan(idx, f'{lib}/a')['raw'], True)
 
@@ -260,6 +283,16 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     check('cover beside or in the files', {n: color(a['thumb']) for n, a in entries().items()}, want)
     info = lambda p: [x.split(None, 1)[1] for x in subprocess.run([exe, 'info', p], capture_output=True, text=True).stdout.splitlines() if x.startswith('Cover ') and '(from folder)' in x]
     check('cover beside or in the files: the player', {n: info(f'{w}/{n}') for n in beside}, {n: [f'{beside[n][0]} (from folder)'] if c == 'blue' else [] for n, c in want.items()})
+    picture(f'{w}/none/cover.bmp', 'blue', 1200)   # a type that is rarely used, added and then replaced
+    scan(wi)
+    first = entries()['none']['thumb']
+    shown = color(first)
+    picture(f'{w}/none/cover.bmp', 'blue', 1300)
+    scan(wi)
+    check('cover beside or in the files: added later', (shown, entries()['none']['thumb'] != first), ('blue', True))
+    os.remove(f'{w}/none/cover.bmp')
+    scan(wi)
+    check('cover beside or in the files: removed', color(entries()['none']['thumb']), 'red')
     old = {n: a['thumb'] for n, a in entries().items()}   # an index from before: only albums with such an image are read again
 
     def before(a):

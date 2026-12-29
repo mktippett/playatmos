@@ -31,7 +31,7 @@ in the tags, with a tag editor. This page says what a well-tagged album looks li
 | `DATE` or `ORIGINALDATE` | |
 | `COMPOSER` | for classical music |
 
-These are the names in FLAC and WavPack files. DSF files have ID3 tags, for which tag editors show similar names.
+These are the names in FLAC and WavPack files; `Album Artist`, `Track` and `Disc` work as well. DSF files have ID3 tags, for which tag editors show similar names.
 
 All tracks need the same sample rate and channel layout; otherwise the folder can't be played as an album.
 
@@ -102,6 +102,7 @@ FILE "Album.iso" BINARY
   just a few things. The year is the sheet's, else that in the folder's name, else the disc's, which for a reissue is that of the SACD.
 - **Track numbers matter, times don't.** Names are matched to the disc's tracks by number, and the tracks start where the
   disc says. Every track still needs an `INDEX 01` line, but its time may be wrong.
+- A sheet without tracks is fine, too: its artist, and its composer if it is a single name, are then for the whole disc.
 - Tracks are those of the multichannel version if the disc has one, else of the stereo one.
 - **Info** (⌘I) names the sheet in use, and says so if its number of tracks isn't the disc's.
 - PlayAtmos doesn't read the checksum or the booklet.

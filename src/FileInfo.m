@@ -154,6 +154,16 @@ NSString *describeMediaFile(AVFormatContext *fmt, NSString *path, NSString *cove
     return s;
 }
 
+// FFmpeg gives these tags one name in every format, except that in WavPack it knows only APE's own "Track" and "Disc".
+NSString *commonTag(const AVFormatContext *fmt, const char *name) {
+    NSDictionary<NSString *, NSArray<NSString *> *> *others = @{ @"album_artist": @[@"ALBUMARTIST", @"Album Artist"], @"track": @[@"TRACKNUMBER"], @"disc": @[@"DISCNUMBER"] };
+    for (NSString *k in [@[@(name)] arrayByAddingObjectsFromArray:others[@(name)] ?: @[]]) {
+        const AVDictionaryEntry *e = av_dict_get(fmt->metadata, k.UTF8String, NULL, 0);
+        if (e && e->value[0]) return tagString(e->value);
+    }
+    return nil;
+}
+
 NSString *tagYear(const AVFormatContext *fmt) {
     for (NSString *k in @[@"originaldate", @"originalyear", @"original_date", @"TDOR", @"TORY", @"date", @"year", @"date_released"]) {
         const AVDictionaryEntry *e = av_dict_get(fmt->metadata, k.UTF8String, NULL, 0);
@@ -205,8 +215,8 @@ static NSInteger pixelsOf(NSData *data) {
         return e && e->value[0] ? tagString(e->value) : nil;
     };
     _title = tag("title");
-    _artist = spacedNames(tag("artist") ?: tag("album_artist"));
-    _albumArtist = spacedNames(tag("album_artist")) ?: _artist;
+    _artist = spacedNames(tag("artist") ?: commonTag(fmt, "album_artist"));
+    _albumArtist = spacedNames(commonTag(fmt, "album_artist")) ?: _artist;
     _album = tag("album");
     _composer = tag("composer");
     _year = tagYear(fmt);

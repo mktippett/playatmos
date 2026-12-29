@@ -190,10 +190,27 @@ def sheet(tmp):
     check('no sheet of the same name', f'{d}/a.iso', ['Motet à 1', 'Album      Früh', 'Year       1999'], ['Names  '])
     cue('a.cue', 'SONGWRITER "Bach"\nFILE "a.iso" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n')
     check('short sheet', f'{d}/a.iso', ['1       0.000  Motet à 1\n', 'Motet à 2  composer: Zoë B', 'Artist     Someone', '(1 tracks, the disc has 3)', 'Motet à 1 — Bach'])
+    # A list of composers doesn't say who wrote what: the disc's stay. A single one is for all tracks of the sheet.
+    listed = 'FILE "a.iso" BINARY\n' + ''.join(f'  TRACK 0{n} AUDIO\n    INDEX 01 00:0{n}:00\n' for n in (1, 2, 3))
+    cue('a.cue', 'SONGWRITER "Bach; Haydn"\n' + listed)
+    check('list of composers', f'{d}/a.iso', ['Motet à 1  composer: Zoë B', 'Motet à 2  composer: Zoë B'])
+    cue('a.cue', 'SONGWRITER "Bach"\n' + listed)
+    check('one composer', f'{d}/a.iso', ['Composer   Bach'], ['Zoë'])
+    # Only the album's names.
+    cue('a.cue', 'SONGWRITER "Bach"\n' + top)
+    for p in (f'{d}/a.iso', f'{d}/a.cue', d):
+        check('sheet without tracks', p, ['Motet à 1\n', '3       6.533  Track 3', 'Album      Late', 'Artist     Quartet; Singer', 'Year       1984', 'Composer   Bach', 'Names      a.cue'], ['Zoë', 'Someone\n'])
     cue('a.cue', 'nonsense')
     check('unreadable sheet', f'{d}/a.iso', ['Motet à 1', 'Album      Früh'], ['Names  '])
     os.link(f'{d}/a.iso', f'{d}/b.iso')
     check('two images', d, ['several disc images'])
+    # A sheet that outlived a conversion: the times count again.
+    d = f'{tmp}/converted'; os.mkdir(d)
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'anoisesrc=d=8', f'{d}/a.flac'], check=True)
+    cue('a.cue', 'FILE "a.iso" BINARY\n' + ''.join(f'  TRACK 0{n} AUDIO\n    TITLE "T{n}"\n    INDEX 01 {x}\n' for n, x in ((1, '00:00:00'), (2, '00:05:00'), (3, '00:01:00'), (4, 'xx'), (5, '00:06:00'))))
+    for p in (f'{d}/a.flac', f'{d}/a.cue'): check('converted image', p, ['1       0.000  T1', '2       5.000  T2', '5       6.000  T5'], ['T3', 'T4'])
+    cue('a.cue', 'TITLE "Late"\nFILE "a.iso" BINARY\n')
+    check('converted image, sheet without tracks', f'{d}/a.cue', ['has no audio tracks'])
     return bad
 
 

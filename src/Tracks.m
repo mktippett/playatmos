@@ -1,4 +1,5 @@
 #import "Tracks.h"
+#import "SACD.h"
 
 static const unsigned long long kMaxCueBytes = 1 << 20;
 static const double kStartSlack = 0.005;   // a seek may land a hair before the track's start
@@ -38,13 +39,13 @@ NSString *composerNames(NSString *tag) {
     }
     return names.count ? [names.array componentsJoinedByString:@", "] : nil;
 }
-static BOOL isOneName(NSString *tag) {
+BOOL isOneComposer(NSString *tag) {
     NSUInteger n = 0;
     for (NSString *part in [tag componentsSeparatedByString:@";"]) n += composerNames(part) != nil;
     return n == 1;
 }
 NSArray<NSString *> *trackComposers(NSArray<MediaTrack *> *tracks, NSString *albumTag) {
-    NSString *all = tracks.count == 1 || isOneName(albumTag) ? composerNames(albumTag) : nil;
+    NSString *all = tracks.count == 1 || isOneComposer(albumTag) ? composerNames(albumTag) : nil;
     NSMutableArray<NSString *> *r = [NSMutableArray array];
     BOOL any = NO;
     for (MediaTrack *t in tracks) {
@@ -201,8 +202,6 @@ NSString *shownName(NSString *path) {
             if (s2.location == NSNotFound) continue;
             double t = cueTime([[arg substringFromIndex:s2.location] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
             NSMutableArray<MediaTrack *> *tr = files.lastObject->tracks;
-            // Malformed or out of order.  For a disc image the times aren't used, so only the names count.
-            if (![files.lastObject->name.pathExtension.lowercaseString isEqualToString:@"iso"] && (t < 0 || (tr.count && t <= tr.lastObject.start))) continue;
             [tr addObject:[[MediaTrack alloc] initWithNumber:number title:tTitle ?: [NSString stringWithFormat:@"Track %d", number]
                                                    performer:tPerf start:t]];
             tr.lastObject.composer = tComp;
@@ -232,16 +231,28 @@ static NSString *findAudio(NSString *dir, NSString *name, NSString *cueStem) {
     return nil;
 }
 
+// Without those whose times are malformed or out of order.
+static NSMutableArray<MediaTrack *> *wellTimed(NSArray<MediaTrack *> *tracks) {
+    NSMutableArray<MediaTrack *> *r = [NSMutableArray array];
+    for (MediaTrack *t in tracks) if (t.start >= 0 && (!r.count || t.start > r.lastObject.start)) [r addObject:t];
+    return r;
+}
+
 + (instancetype)sheetWithPath:(NSString *)path error:(NSError **)error {
     NSString *text = readCue(path), *title = nil, *perf = nil, *year = nil, *comp = nil;
     NSString *msg = nil, *audio = nil;
     NSArray<CueFile *> *files = text ? [self parse:text title:&title performer:&perf year:&year composer:&comp] : nil;
+    if (files.count == 1) audio = findAudio(path.stringByDeletingLastPathComponent, files[0]->name, path.lastPathComponent.stringByDeletingPathExtension);
+    // For a disc image only the names count, also those of the album alone.  What was found decides, not what the sheet names:
+    // it may be older than a conversion of the image.
+    const BOOL image = audio && [SACDisc isImage:audio];
+    if (files.count == 1 && !image) files[0]->tracks = wellTimed(files[0]->tracks);
     if (!text) msg = @"Could not read the cue sheet.";
     else if (!files.count) msg = @"The cue sheet doesn't name an audio file.";
     else if (files.count > 1)
         msg = [NSString stringWithFormat:@"The cue sheet lists %lu separate audio files. Only cue sheets for a single file are supported; open the audio files themselves.", (unsigned long)files.count];
-    else if (!files[0]->tracks.count) msg = @"The cue sheet has no audio tracks.";
-    else if (!(audio = findAudio(path.stringByDeletingLastPathComponent, files[0]->name, path.lastPathComponent.stringByDeletingPathExtension)))
+    else if (!files[0]->tracks.count && !image) msg = @"The cue sheet has no audio tracks.";
+    else if (!audio)
         msg = [NSString stringWithFormat:@"The cue sheet's audio file “%@” is not in the same folder.", files[0]->name];
     if (msg) { if (error) *error = cueError(msg); return nil; }
     return [[self alloc] initWithPath:path audio:audio file:files[0] title:title performer:perf year:year composer:comp];
