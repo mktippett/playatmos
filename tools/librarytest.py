@@ -38,7 +38,7 @@ def scan(idx, arg='', search='', order=0, kind='library', down=0, arg0='/'):
     r = subprocess.run([exe, kind, idx, arg, search, str(order), str(down)], capture_output=True, text=True, timeout=60)
     if r.returncode:
         sys.exit(f'atmostest failed ({r.returncode}): {r.stderr[-500:]}')
-    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, composers={}, names={}, versions={}, found=[], marked=[], raw=r.stdout)
+    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, composers={}, names={}, facts={}, versions={}, found=[], marked=[], raw=r.stdout)
     for line in r.stdout.splitlines():
         kind, _, rest = line.partition(' ')
         if kind == 'known':
@@ -54,6 +54,9 @@ def scan(idx, arg='', search='', order=0, kind='library', down=0, arg0='/'):
         if kind == 'names':
             title, _, links = rest.partition(' | ')
             d['names'][title] = links
+        if kind == 'facts':
+            title, label, links = rest.split(' | ')
+            d['facts'][title] = (label, links)
         if kind == 'version':
             shown, p, *more = rest.split(' | ')
             d['versions'].setdefault(shown, []).append((os.path.relpath(p, arg0), *more))
@@ -165,6 +168,32 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
         plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
     scan(gi)
     check('names of tags: older index', tagged(), want)
+    # Labels: which tag counts, names separated by ";" or " / ", capitals ignored, one for all tracks or discs, cue sheet before tags.
+    g, gi = f'{t}/labels', f'{t}/idx_labels'
+    for d, tags in dict(A=dict(label='Nordlys', publisher='A Shop'), B=dict(organization='NORDLYS'), C=dict(publisher='Alto;Nordlys / Old Oak'), D=dict(label=' ', publisher='Nordlys Records')).items():
+        make(f'{g}/{d}/1.flac', 'stereo', album=d, date=1984 if d < 'C' else 1985, **tags)
+    make(f'{g}/W/1.wv', 'stereo', album='W', LABEL='AC/DC Discs')
+    for n, l in enumerate(({}, dict(label='Alto'), dict(label='alto'), dict(label='Old Oak;Alto'))):
+        make(f'{g}/Mix/{n}.flac', 'stereo', album='Mix', track=n + 1, **l)
+    for n, l in enumerate(('Alto', 'Nordlys')):
+        make(f'{g}/Set/disc{n + 1}/1.flac', 'stereo', album='Set', label=l, date=1984 + n)
+    make(f'{g}/Cue/a.wv', 'stereo', album='x', label='Wrong')
+    with open(f'{g}/Cue/a.cue', 'w') as f:
+        f.write('REM LABEL "Alto"\nTITLE "Cue"\nFILE "a.wv" WAVE\n  TRACK 01 AUDIO\n    TITLE "T"\n    REM LABEL Track\n    INDEX 01 00:00:00\n')
+    make(f'{g}/None/1.flac', 'stereo', album='None')
+    want = {'A': ('Nordlys', '1984 (2) + Nordlys (4)'), 'B': ('NORDLYS', '1984 (2) + NORDLYS (4)'), 'C': ('Alto; Nordlys; Old Oak', '1985 (2) + Alto (4) + Nordlys (4) + Old Oak (2)'),
+            'D': ('Nordlys Records', '1985 (2) + Nordlys Records (1)'), 'W': ('AC/DC Discs', 'AC/DC Discs (1)'), 'Mix': ('Alto; Old Oak', 'Alto (4) + Old Oak (2)'),
+            'Set': ('Alto; Nordlys', 'Alto (4) + Nordlys (4)'), 'Cue': ('Alto', 'Alto (4)'), 'None': ('-', '')}
+    check('labels and years', scan(gi, g)['facts'], want)
+    check('search: label', sorted(scan(gi, search='nordlys 1984')['titles']), ['A', 'B'])
+    with open(f'{gi}/index.plist', 'rb') as f:
+        d = plistlib.load(f)
+    check('labels: kept, also if there is none', [a['title'] for a in d['albums'] if 'label' not in a], [])
+    for a in d['albums']:   # an index from before
+        del a['label']
+    with open(f'{gi}/index.plist', 'wb') as f:
+        plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
+    check('labels: older index', scan(gi)['facts'], want)
     check('index remembered', scan(idx)['known'], 6)
     check('folder within a folder', 'already there' in scan(idx, f'{lib}/a')['raw'], True)
 

@@ -7,8 +7,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface AlbumPage : NSView
 /// playing: the open item's path and track, to mark it.
-/// artists: the names in the album's artist that can be clicked.
-- (void)showAlbum:(LibraryAlbum *)a artists:(NSArray<LibraryFilter *> *)artists cover:(nullable NSImage *)cover playing:(nullable NSString *)path track:(NSUInteger)track;
+/// artists, year, labels: what can be clicked, with ranges in the album's artist, year and label.
+- (void)showAlbum:(LibraryAlbum *)a artists:(NSArray<LibraryFilter *> *)artists year:(nullable LibraryFilter *)year labels:(NSArray<LibraryFilter *> *)labels cover:(nullable NSImage *)cover playing:(nullable NSString *)path track:(NSUInteger)track;
 @property (readonly, nullable) LibraryAlbum *album;
 @property (copy, nullable) NSString *versions;   // title of the button that lists them, nil: no button; set before showAlbum:
 @property (copy, nullable) void (^onVersions)(NSView *button);
@@ -17,7 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)scrollToPlaying;
 @property (nonatomic, copy, null_resettable) NSString *backTitle;   // where the button at the top leads; nil: "Albums"
 @property (copy, nullable) void (^onBack)(void), (^onFinder)(void);
-@property (copy, nullable) void (^onArtist)(LibraryFilter *);
+@property (copy, nullable) void (^onFilter)(LibraryFilter *);
 @property (copy, nullable) void (^onPlay)(BOOL add);
 @property (copy, nullable) void (^onTrack)(NSUInteger disc, NSUInteger track);
 @property (readonly) NSView *keyView;       // the list, for the keyboard

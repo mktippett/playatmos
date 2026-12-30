@@ -46,6 +46,10 @@ int main(int argc, char **argv) { @autoreleasepool {
             if (argc > 4) for (NSString *t in [a.tracks objectsAtIndexes:[a allTracksMatching:@(argv[4])]]) printf("marked %s\n", t.UTF8String);
             if ([l allVersionsOf:a].count > 1) for (LibraryAlbum *v in [l allVersionsOf:a])
                 printf("version %s | %s | %s%s\n", a.paths[0].UTF8String, v.paths[0].UTF8String, v.details.UTF8String ?: "-", [l isTakenOut:v] ? " | out" : "");
+            NSMutableArray *facts = [NSMutableArray array];   // the year and labels, likewise
+            for (LibraryFilter *f in [[l yearOf:a] ? @[[l yearOf:a]] : @[] arrayByAddingObjectsFromArray:[l labelsOf:a]])
+                [facts addObject:[NSString stringWithFormat:@"%@ (%lu)", f.name, (unsigned long)[l albumsMatching:@"" within:f order:0 descending:NO].count]];
+            printf("facts %s | %s | %s\n", a.title.UTF8String, a.label.UTF8String ?: "-", [facts componentsJoinedByString:@" + "].UTF8String);
             NSMutableArray *names = [NSMutableArray array];   // that can be clicked, and how many albums each shows
             for (LibraryFilter *f in [l artistsOf:a]) [names addObject:[NSString stringWithFormat:@"%@ (%lu)", f.name, (unsigned long)[l albumsMatching:@"" within:f order:0 descending:NO].count]];
             printf("names %s | %s\n", a.title.UTF8String, [names componentsJoinedByString:@" + "].UTF8String);

@@ -14,6 +14,8 @@ in the tags, with a tag editor. This page says what a well-tagged album looks li
   folder wins unless it has fewer pixels.
 - **Artist:** the performers, separated by `;` if there are several. A composer belongs here only if they also perform.
 - **Year:** the album's first release rather than the reissue's. `ORIGINALDATE` wins over `DATE`. Use the same year on every track.
+- **Label:** the record label, not the shop, in one spelling: "Chandos" and "Chandos Records" are two labels to PlayAtmos (only capitals don't matter).
+  Several are separated by `;`. Optional.
 - **Composer:** on every track of a classical album; several names are separated by `;`. Other music doesn't need it.
 - **Titles of classical works:** `Work: Movement`, for example `Quartet No. 9: I. Allegro`. Neighboring tracks are
   grouped under the work if the text before the colon is exactly the same.
@@ -29,6 +31,7 @@ in the tags, with a tag editor. This page says what a well-tagged album looks li
 | `TRACKNUMBER` | if it is missing or repeated on any track, the file names decide the order of all: start them with `01`, `02`, … |
 | `DISCNUMBER` | if several discs share a folder |
 | `DATE` or `ORIGINALDATE` | |
+| `LABEL` | else `ORGANIZATION`, else `PUBLISHER` (some shops put their own name there) |
 | `COMPOSER` | for classical music |
 
 These are the names in FLAC and WavPack files; `Album Artist`, `Track` and `Disc` work as well. DSF files have ID3 tags, for which tag editors show similar names.
@@ -38,7 +41,7 @@ All tracks need the same sample rate and channel layout; otherwise the folder ca
 ## One file per track: WAV
 
 The same applies, but WAV is the weakest format for tags. Its basic kind (RIFF INFO), as written by FFmpeg, holds title,
-artist, album, track and date, but not album artist, disc or composer. WavPack is just as lossless and holds them all.
+artist, album, track and date, but not album artist, disc, label or composer. WavPack is just as lossless and holds them all.
 
 Composers can be given in a text file `album.txt` in the folder instead, also for the other formats:
 
@@ -57,6 +60,7 @@ the file's tags.
 
 ```
 REM DATE 1984
+REM LABEL "Some Label"
 PERFORMER "Some Quartet"
 TITLE "Late Quartets"
 FILE "Album.wv" WAVE
@@ -88,6 +92,7 @@ Artist - Album (Year)/
 
 ```
 REM DATE 1984
+REM LABEL "Some Label"
 PERFORMER "Some Quartet"
 TITLE "Late Quartets"
 FILE "Album.iso" BINARY

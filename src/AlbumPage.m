@@ -2,29 +2,35 @@
 #import "TrackList.h"
 #import "Tracks.h"
 
-// The artist, with names that can be clicked. Up to two lines. (A text field handles links only while its text can be
+// The artist, or the facts below, with names that can be clicked. (A text field handles links only while its text can be
 // selected, and then takes the keyboard from the track list.)
-@interface ArtistLine : NSView
+@interface LinkLine : NSView
+- (instancetype)initWithSize:(CGFloat)size color:(NSColor *)color lines:(NSUInteger)lines;
+@property (readonly) NSString *text;
 - (void)showText:(NSString *)text links:(NSArray<LibraryFilter *> *)links;
 @property (copy, nullable) void (^onClick)(LibraryFilter *);
 @property (readonly) NSArray<LibraryFilter *> *links;
 - (nullable LibraryFilter *)linkAt:(NSPoint)p;
 - (NSRect)rectOf:(LibraryFilter *)link;   // its first line; empty if it is cut off
 @end
-@implementation ArtistLine {
+@implementation LinkLine {
     NSTextStorage *_text;
     NSLayoutManager *_layout;
     NSTextContainer *_box;
     LibraryFilter *_pressed;
+    NSFont *_font;
+    NSColor *_color;
 }
-- (instancetype)initWithFrame:(NSRect)r {
-    if (!(self = [super initWithFrame:r])) return nil;
+- (instancetype)initWithSize:(CGFloat)size color:(NSColor *)color lines:(NSUInteger)lines {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    _font = [NSFont systemFontOfSize:size];
+    _color = color;
     _links = @[];
     _text = [NSTextStorage new];
     _layout = [NSLayoutManager new];
     _box = [[NSTextContainer alloc] initWithSize:NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX)];
     _box.lineFragmentPadding = 0;
-    _box.maximumNumberOfLines = 2;
+    _box.maximumNumberOfLines = lines;
     _box.lineBreakMode = NSLineBreakByTruncatingTail;
     [_text addLayoutManager:_layout];
     [_layout addTextContainer:_box];
@@ -32,20 +38,21 @@
     [self setContentHuggingPriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationVertical];
     return self;
 }
+- (NSString *)text { return _text.string; }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }   // like the covers
 - (void)showText:(NSString *)text links:(NSArray<LibraryFilter *> *)links {
-    NSMutableAttributedString *s = [[NSMutableAttributedString alloc] initWithString:text attributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:16], NSForegroundColorAttributeName: NSColor.labelColor }];
+    NSMutableAttributedString *s = [[NSMutableAttributedString alloc] initWithString:text attributes:@{ NSFontAttributeName: _font, NSForegroundColorAttributeName: _color }];
     for (LibraryFilter *l in links) [s addAttribute:NSForegroundColorAttributeName value:NSColor.controlAccentColor range:l.range];
     _links = links;
-    self.toolTip = links.count ? [text stringByAppendingString:@"\nClick a name to see all its albums"] : text;   // the text may be cut off
+    self.toolTip = links.count ? [text stringByAppendingFormat:@"\nClick %@ to see all its albums", links[0].kind == LibraryFilterArtist ? @"a name" : links[0].kind == LibraryFilterLabel ? @"the label" : links.count > 1 ? @"the year or label" : @"the year"] : text;   // the text may be cut off
     self.accessibilityElement = YES;
     self.accessibilityRole = NSAccessibilityStaticTextRole;
     self.accessibilityValue = text;
     NSMutableArray *actions = [NSMutableArray array];
-    __weak ArtistLine *ws = self;
+    __weak LinkLine *ws = self;
     for (LibraryFilter *l in links)
-        [actions addObject:[[NSAccessibilityCustomAction alloc] initWithName:[@"Show albums by " stringByAppendingString:l.name] handler:^BOOL { ArtistLine *v = ws; if (v.onClick) v.onClick(l); return YES; }]];
+        [actions addObject:[[NSAccessibilityCustomAction alloc] initWithName:[@"Show " stringByAppendingString:l.albums] handler:^BOOL { LinkLine *v = ws; if (v.onClick) v.onClick(l); return YES; }]];
     self.accessibilityCustomActions = actions;
     if ([s isEqualToAttributedString:_text]) return;
     [_text setAttributedString:s];
@@ -97,9 +104,9 @@
 @end
 
 @implementation AlbumPage {
-    ArtistLine *_artist;
+    LinkLine *_artist, *_facts;
     NSImageView *_cover;
-    NSTextField *_title, *_facts, *_composer;   // _composer: over the tracks, if it is the same for all
+    NSTextField *_title, *_composer;   // _composer: over the tracks, if it is the same for all
     NSButton *_versionsButton, *_back;
     NSLayoutConstraint *_listUnderCover, *_listUnderComposer;
     TrackListView *_list;
@@ -139,8 +146,8 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
         [_cover setContentHuggingPriority:1 forOrientation:o.integerValue];
     }
     _title = text(24, NSFontWeightBold, NSColor.labelColor, 2);
-    _artist = [ArtistLine new];
-    _facts = text(12, NSFontWeightRegular, NSColor.secondaryLabelColor, 1);
+    _artist = [[LinkLine alloc] initWithSize:16 color:NSColor.labelColor lines:2];
+    _facts = [[LinkLine alloc] initWithSize:12 color:NSColor.secondaryLabelColor lines:1];
     NSButton *play = button(@"Play", @"play.fill", self, @selector(play:));
     play.bezelColor = NSColor.controlAccentColor;
     NSStackView *buttons = [NSStackView stackViewWithViews:@[play, button(@"Add to Queue", @"text.badge.plus", self, @selector(queue:)),
@@ -161,7 +168,7 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     _composer = text(12, NSFontWeightRegular, NSColor.secondaryLabelColor, 2);
     _list = [TrackListView new];
     __weak AlbumPage *ws = self;
-    _artist.onClick = ^(LibraryFilter *f) { AlbumPage *s = ws; if (s.onArtist) s.onArtist(f); };
+    _artist.onClick = _facts.onClick = ^(LibraryFilter *f) { AlbumPage *s = ws; if (s.onFilter) s.onFilter(f); };
     _list.onPlay = ^(ListRow *r) { AlbumPage *s = ws; if (s.onTrack) s.onTrack(r.disc, r.track); };
     _back = back;
     for (NSView *v in @[back, _cover, words, _composer, _list]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self addSubview:v]; }
@@ -184,7 +191,7 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     return self;
 }
 
-- (void)showAlbum:(LibraryAlbum *)a artists:(NSArray<LibraryFilter *> *)artists cover:(NSImage *)cover playing:(NSString *)path track:(NSUInteger)track {
+- (void)showAlbum:(LibraryAlbum *)a artists:(NSArray<LibraryFilter *> *)artists year:(LibraryFilter *)year labels:(NSArray<LibraryFilter *> *)labels cover:(NSImage *)cover playing:(NSString *)path track:(NSUInteger)track {
     if (![a.paths[0] isEqualToString:_album.paths[0]]) _list.rows = @[];   // another album: from the top, nothing selected
     _album = a;
     _title.stringValue = a.title;
@@ -193,12 +200,19 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     _versionsButton.title = _versions ?: @"";
     _versionsButton.hidden = !_versions;
     NSMutableArray *f = [NSMutableArray array];
+    NSMutableArray<LibraryFilter *> *links = [NSMutableArray array];
     if (a.year) [f addObject:a.year];
+    if (year) [links addObject:year];
+    if (a.label) {
+        NSUInteger before = a.year ? a.year.length + 3 : 0;   // " · "
+        for (LibraryFilter *l in labels) [links addObject:[l movedBy:before]];
+        [f addObject:a.label];
+    }
     if (a.discs.count > 1) [f addObject:[NSString stringWithFormat:@"%lu discs", (unsigned long)a.discs.count]];
     if (a.tracks.count > 1) [f addObject:[NSString stringWithFormat:@"%lu tracks", (unsigned long)a.tracks.count]];
     [f addObject:trackClock(a.duration)];
     if (a.format) [f addObject:a.format];
-    _facts.stringValue = [f componentsJoinedByString:@" · "];
+    [_facts showText:[f componentsJoinedByString:@" · "] links:links];
     _cover.image = cover ?: [[NSImage imageWithSystemSymbolName:@"music.note" accessibilityDescription:@"No cover"]
                              imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:64 weight:NSFontWeightLight]];
     _cover.imageAlignment = cover ? NSImageAlignTopLeft : NSImageAlignCenter;
@@ -273,7 +287,7 @@ static NSString *_Nullable composerOf(LibraryAlbum *d) { return commonComposer(d
         NSString *by = x.note;
         [r addObject:[NSString stringWithFormat:@"%@%@%@%@ %@", x.playing ? @">" : @"", x.found ? @"*" : @"", x.title, by ? [NSString stringWithFormat:@" (%@)", by] : @"", x.detail]];
     }
-    return [NSString stringWithFormat:@"%@ | %@ | %@%@", _title.stringValue, _facts.stringValue,
+    return [NSString stringWithFormat:@"%@ | %@ | %@%@", _title.stringValue, _facts.text,
             _composer.hidden ? @"" : [_composer.stringValue stringByAppendingString:@" | "], [r componentsJoinedByString:@", "]];
 }
 

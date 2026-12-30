@@ -192,6 +192,9 @@ inside an `.idx` is its own track.
   ("Tom Petty & The Heartbreakers"), which loses nothing, as each would show the same albums. "Brautigam, Ronald" and
   "Ronald Brautigam" are the same name, because the words are compared in any order. Different forms of a name ("Seattle Symphony", "Seattle
   Symphony Orchestra") are not matched, and "Various Artists" is no link.
+- **Year and label** on an album's page are links, too. The label is `LABEL`, else `ORGANIZATION`, else `PUBLISHER` (which may be the shop), or `REM LABEL` of
+  a cue sheet, which wins. `;` and ` / ` separate several; tracks or discs with different labels give all of them. Names are compared as in a search, ignoring
+  capitals, accents and punctuation; other forms of a name are not matched.
 - **Versions of an album** are grouped if they have the same title (ignoring case, accents and punctuation), a name in
   common in their artists (or both "Various Artists"), as many tracks, and lengths within 40 s. In a library
   of 1,272 albums that gave 44 groups, none of them wrong. A search or an artist filter shows the first version that fits it,

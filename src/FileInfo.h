@@ -13,6 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly, nullable) NSString *albumArtist;
 /// Of the first release if the tags say so; not from the folder name (folderYear).
 @property (readonly, nullable) NSString *year;
+@property (readonly, nullable) NSString *label;   // see tagLabel
 /// Encoded image: embedded, or an image file in the media file's folder if none is or if that one is named as a cover and not smaller.
 @property (readonly, nullable) NSData *coverArt;
 /// Name of that image file; nil when the cover is embedded or there is none.
@@ -29,6 +30,8 @@ NSString *describeMediaFile(AVFormatContext *fmt, NSString *path, NSString *_Nul
 NSString *_Nullable commonTag(const AVFormatContext *fmt, const char *name);
 /// The year in a file's tags: the original release if given, else the date.
 NSString *_Nullable tagYear(const AVFormatContext *fmt);
+/// The record label in a file's tags: LABEL, else ORGANIZATION, else PUBLISHER, which may be the shop.
+NSString *_Nullable tagLabel(const AVFormatContext *fmt);
 /// The year in an album folder's name, "Artist - Album (1984)"; of the folder above for "disc 2".
 NSString *_Nullable folderYear(NSString *folder);
 

@@ -49,7 +49,7 @@ NSString *_Nullable yearIn(NSString *_Nullable date);
 @interface CueSheet : NSObject
 @property (readonly) NSString *path;        // the .cue
 @property (readonly) NSString *audioPath;
-@property (readonly, nullable) NSString *title, *performer, *year, *composer;   // year: REM DATE; composer: SONGWRITER
+@property (readonly, nullable) NSString *title, *performer, *year, *label, *composer;   // year: REM DATE; label: REM LABEL; composer: SONGWRITER
 @property (readonly) NSArray<MediaTrack *> *tracks;   // of a disc image: times may be wrong, and there may be none
 
 /// Open a .cue. The audio file is looked up by name in the cue's own folder; fails if it

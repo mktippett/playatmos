@@ -43,7 +43,7 @@ directly with FFmpeg's C API, which is simplest from C/Objective-C.
 - `tools/sacdtest.py`: checks sound, tracks, text and library entries of made-up SACD images, also damaged ones (offline)
 - `tools/dsftest.py`: the same for `.dsf` files, one by one and as gapless albums
 - `tools/librarytest.py`: checks how the library finds albums and films and follows changes (offline)
-- `tools/queuetest.py`: checks the queue, the track list, "last played", the library window, its player bar and queue, album pages, versions and artist filter in a scratch copy of the app
+- `tools/queuetest.py`: checks the queue, the track list, "last played", the library window, its player bar and queue, album pages, versions and the artist, year and label filters in a scratch copy of the app
   (silent, about half a minute); `--shots <folder>` draws the windows to PNGs instead, to look at after a change of layout
 - `tools/formattest.py`: checks the format line shown in the player and the library for nine kinds of file (offline)
 - `tools/subtest.m`: list subtitle tracks, print active cues at given times, optionally

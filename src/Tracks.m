@@ -164,7 +164,7 @@ NSString *shownName(NSString *path) {
 
 @implementation CueSheet
 
-+ (NSArray<CueFile *> *)parse:(NSString *)text title:(NSString **)title performer:(NSString **)performer year:(NSString **)year composer:(NSString **)composer {
++ (NSArray<CueFile *> *)parse:(NSString *)text title:(NSString **)title performer:(NSString **)performer year:(NSString **)year label:(NSString **)label composer:(NSString **)composer {
     NSMutableArray<CueFile *> *files = [NSMutableArray array];
     NSString *tTitle = nil, *tPerf = nil, *tComp = nil;
     int number = 0;          // current TRACK, 0 outside audio tracks
@@ -189,6 +189,9 @@ NSString *shownName(NSString *path) {
             if (inTracks) tTitle = v; else *title = v;
         } else if ([key isEqualToString:@"REM"] && !inTracks && [arg.uppercaseString hasPrefix:@"DATE "]) {
             *year = yearIn([arg substringFromIndex:5]);
+        } else if ([key isEqualToString:@"REM"] && !inTracks && [arg.uppercaseString hasPrefix:@"LABEL "]) {
+            NSString *v = unquote([arg substringFromIndex:6]);
+            if (v.length) *label = v;
         } else if ([key isEqualToString:@"PERFORMER"]) {
             NSString *v = unquote(arg);
             if (!v.length) continue;
@@ -212,8 +215,8 @@ NSString *shownName(NSString *path) {
     return files;
 }
 
-- (instancetype)initWithPath:(NSString *)path audio:(NSString *)audio file:(CueFile *)f title:(NSString *)title performer:(NSString *)performer year:(NSString *)year composer:(NSString *)composer {
-    if ((self = [super init])) { _path = path; _audioPath = audio; _tracks = [f->tracks copy]; _title = title; _performer = spacedNames(performer); _year = year; _composer = composer; }
+- (instancetype)initWithPath:(NSString *)path audio:(NSString *)audio file:(CueFile *)f title:(NSString *)title performer:(NSString *)performer year:(NSString *)year label:(NSString *)label composer:(NSString *)composer {
+    if ((self = [super init])) { _path = path; _audioPath = audio; _tracks = [f->tracks copy]; _title = title; _performer = spacedNames(performer); _year = year; _label = label; _composer = composer; }
     return self;
 }
 
@@ -239,9 +242,9 @@ static NSMutableArray<MediaTrack *> *wellTimed(NSArray<MediaTrack *> *tracks) {
 }
 
 + (instancetype)sheetWithPath:(NSString *)path error:(NSError **)error {
-    NSString *text = readCue(path), *title = nil, *perf = nil, *year = nil, *comp = nil;
+    NSString *text = readCue(path), *title = nil, *perf = nil, *year = nil, *label = nil, *comp = nil;
     NSString *msg = nil, *audio = nil;
-    NSArray<CueFile *> *files = text ? [self parse:text title:&title performer:&perf year:&year composer:&comp] : nil;
+    NSArray<CueFile *> *files = text ? [self parse:text title:&title performer:&perf year:&year label:&label composer:&comp] : nil;
     if (files.count == 1) audio = findAudio(path.stringByDeletingLastPathComponent, files[0]->name, path.lastPathComponent.stringByDeletingPathExtension);
     // For a disc image only the names count, also those of the album alone.  What was found decides, not what the sheet names:
     // it may be older than a conversion of the image.
@@ -255,7 +258,7 @@ static NSMutableArray<MediaTrack *> *wellTimed(NSArray<MediaTrack *> *tracks) {
     else if (!audio)
         msg = [NSString stringWithFormat:@"The cue sheet's audio file “%@” is not in the same folder.", files[0]->name];
     if (msg) { if (error) *error = cueError(msg); return nil; }
-    return [[self alloc] initWithPath:path audio:audio file:files[0] title:title performer:perf year:year composer:comp];
+    return [[self alloc] initWithPath:path audio:audio file:files[0] title:title performer:perf year:year label:label composer:comp];
 }
 
 + (instancetype)sheetBesideAudio:(NSString *)audioPath {

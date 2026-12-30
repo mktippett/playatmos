@@ -222,7 +222,7 @@ def library(tmp):
         d = f'{root}/{name}'; os.makedirs(d)
         for i in images: image(f'{d}/{i}.iso', [(b'TWOCHTOC', 2, bits, 0)])
         return d
-    def cue(d, title): open(f'{d}/a.cue', 'w').write(f'REM DATE 1984\nPERFORMER "Quartet;Singer"\nTITLE "{title}"\nFILE "a.iso" BINARY\n  TRACK 01 AUDIO\n    TITLE "W: I"\n    SONGWRITER "Bach"\n    INDEX 01 05:00:00\n')
+    def cue(d, title): open(f'{d}/a.cue', 'w').write(f'REM DATE 1984\nREM LABEL "Nordlys"\nPERFORMER "Quartet;Singer"\nTITLE "{title}"\nFILE "a.iso" BINARY\n  TRACK 01 AUDIO\n    TITLE "W: I"\n    SONGWRITER "Bach"\n    INDEX 01 05:00:00\n')
     def scan(what, want, no=()):
         rc, out = run('library', idx, root)
         if rc: bad.append(f'{what}: {rc} {out[-300:]}')
@@ -234,7 +234,7 @@ def library(tmp):
     os.makedirs(f'{root}/Other'); open(f'{root}/Other/x.iso', 'wb').write(bytes(4 << 20))
     both = folder('Both', 'a')
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'anoisesrc=d=1', '-metadata', 'album=Converted', f'{both}/a.flac'], check=True)
-    want = ['| Late |', 'Quartet; Singer', '1984', '| Früh |', '1999', 'Stereo · DSD64', '| Converted |', 'a.iso | 0 2.68 6.53', 'Bach', 'Zoë B', '2 disc images in one folder']
+    want = ['| Late |', 'Quartet; Singer', '1984', '| Nordlys | 1984 (1) + Nordlys (1)', '| Früh |', '1999', 'Stereo · DSD64', '| Converted |', 'a.iso | 0 2.68 6.53', 'Bach', 'Zoë B', '2 disc images in one folder']
     scan('first', want, ['Two/a.iso', 'Two/b.iso', 'Both/a.iso'])
     if sum(l.startswith('problem ') for l in run('library', idx, root)[1].splitlines()) != 2: bad.append('not two problems')
     cue(named, 'Later'); scan('sheet changed', ['| Later |'], ['| Late |'])

@@ -21,6 +21,7 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 @property (readonly) NSString *folder;           // where it lies
 @property (readonly) NSString *title;
 @property (readonly, nullable) NSString *artist, *year;
+@property (readonly, nullable) NSString *label;     // several with "; " between them
 @property (readonly) NSArray<NSString *> *tracks;   // titles
 @property (readonly) NSArray<NSNumber *> *starts;   // of the tracks, seconds; empty for a set of discs
 @property (readonly) NSArray<NSString *> *composers;   // of the tracks, see trackComposers
@@ -32,7 +33,7 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 @property (readonly) NSDate *date;               // of its newest audio file
 @property (readonly, nullable) NSString *thumb;  // small copy of the cover, on this Mac
 @property (readonly, nullable) NSString *poster; // likewise, a film's poster from TMDB
-/// The tracks a search found the album by; none if its title, artist, year and format are enough.
+/// The tracks a search found the album by; none if its title, artist, year, label and format are enough.
 - (NSIndexSet *)tracksMatching:(NSString *)text;
 /// The first of them for the line under the cover: its title, or its composer if that is what fits. nil if none.
 - (nullable NSString *)matchFor:(NSString *)text;
@@ -43,12 +44,14 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 /// Small letters without accents, and one space before each word.
 NSString *searchForm(NSString *text);
 
-/// Shows only some albums. So far: those of an artist; for composers or folders, add a kind.
-typedef NS_ENUM(NSInteger, LibraryFilterKind) { LibraryFilterArtist };
+/// Shows only some albums. For composers or folders, add a kind.
+typedef NS_ENUM(NSInteger, LibraryFilterKind) { LibraryFilterArtist, LibraryFilterYear, LibraryFilterLabel };
 @interface LibraryFilter : NSObject
 @property (readonly) LibraryFilterKind kind;
 @property (readonly) NSString *name;
 @property (readonly) NSRange range;      // of the name in the text it was found in
+@property (readonly) NSString *albums;   // "albums by Ida Berg", "albums of 1984", "albums on BIS"
+- (LibraryFilter *)movedBy:(NSUInteger)n;   // for a text with n characters more before it
 @end
 
 typedef NS_ENUM(NSInteger, LibraryOrder) { LibraryByArtist, LibraryByTitle, LibraryByYear, LibraryByDate };
@@ -83,6 +86,8 @@ typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
 - (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text within:(nullable LibraryFilter *)filter order:(LibraryOrder)order descending:(BOOL)descending;
 /// One for each name in the album's artist; names with "," or "&" between them that never occur without each other share one.
 - (NSArray<LibraryFilter *> *)artistsOf:(LibraryAlbum *)album;
+- (nullable LibraryFilter *)yearOf:(LibraryAlbum *)album;
+- (NSArray<LibraryFilter *> *)labelsOf:(LibraryAlbum *)album;
 
 /// Versions of an album: the same title, a name in common in the artist, as many tracks and nearly the same length. The
 /// first is the primary one, shown for all: the user's choice, else the one with the most channels, then the highest

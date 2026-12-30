@@ -88,8 +88,8 @@ HOOK = r'''
                         windowNumber:_library.window.windowNumber context:nil eventNumber:0 clickCount:i pressure:up ? 0 : 1];
                     if (up) [NSApp postEvent:ev atStart:YES]; else [NSApp sendEvent:ev];
                 } }
-            if ([k isEqual:@"name"]) {   // the mouse, on a name in the page's artist; args: which, times
-                NSView *v = [[_library valueForKey:@"_page"] valueForKey:@"_artist"]; [_library.window makeKeyAndOrderFront:nil]; [_library.window layoutIfNeeded];
+            if ([k isEqual:@"name"]) {   // the mouse, on a name in the page's artist; args: which, times, 1 for the year and labels instead
+                NSView *v = [[_library valueForKey:@"_page"] valueForKey:[c[@"args"] count] > 2 ? @"_facts" : @"_artist"]; [_library.window makeKeyAndOrderFront:nil]; [_library.window layoutIfNeeded];
                 NSRect f = [(id)v rectOf:[[v valueForKey:@"_links"] objectAtIndex:[c[@"args"][0] unsignedIntegerValue]]];
                 NSPoint at = [v convertPoint:NSMakePoint(NSMidX(f), NSMidY(f)) toView:nil];
                 NSEvent *(^mouse)(BOOL, int) = ^(BOOL up, int n) { return [NSEvent mouseEventWithType:up ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown location:at modifierFlags:0
@@ -241,6 +241,8 @@ def media(tmp):
                 '  TRACK 02 AUDIO\n    TITLE "B"\n    INDEX 01 00:04:00\n')
     for title, artist in (('Duo', 'Ida Berg;Olaf Lind'), ('Solo', 'Berg, Ida'), ('Trio', 'Olaf Lind & Una Voss'), ('Mix', 'Various Artists')):
         make(f'names/{title}/1.flac', 5, [f'album={title}', f'artist={artist}', 'track=1'])
+    for title, year, label in (('L1', 1984, 'Nordlys;Alto'), ('L2', 1984, 'Nordlys'), ('L3', 1985, 'Alto')):
+        make(f'labels/{title}/1.flac', 5, [f'album={title}', f'artist={title}', f'date={year}', f'label={label}'])
     for d, layout, artist in (('Same (stereo)', 'stereo', 'Ida Berg'), ('Same (5.1)', '5.1', 'Ida Berg;Olaf Lind')):
         os.makedirs(f'{tmp}/vers/{d}')
         for n in (1, 2):
@@ -412,6 +414,11 @@ def cases(t):
             (8.6, 'page', [0], {}), (8.8, 'name', [0, 1], {'filter': 'Berg, Ida'}), (9.4, 'all', [], {'filter': '', 'back': False}),
             (9.6, 'page', [0], {}), (9.8, 'name', [0, 1], {'filter': 'Berg, Ida'}), (10.4, 'section', [1], {'filter': '', 'back': False}), (10.6, 'section', [0], {'filter': '', 'items': [], 'albums': ['Solo', 'Duo', 'Trio', 'Mix']}),
             (10.8, 'page', [0], {}), (11, 'name', [0, 1], {'filter': 'Berg, Ida'}), (11.8, 'back', [], {}), (12.2, 'state', [], {'filter': '', 'page': lambda p: p.startswith('Solo'), 'items': []})]],
+        'year and label': [[
+            (.5, 'library', [f'{t}/labels'], {}), (3, 'page', [0], {'albums': ['L1', 'L2', 'L3'], 'page': lambda p: p.startswith('L1 | 1984 · Nordlys; Alto · ')}),
+            (3.2, 'name', [2, 1, 1], {'albums': ['L1', 'L3'], 'filter': 'Alto', 'page': ''}), (3.8, 'goback', [], {'filter': '', 'page': lambda p: p.startswith('L1')}),
+            (4.2, 'name', [0, 2, 1], {}), (5, 'state', [], {'albums': ['L1', 'L2'], 'filter': '1984', 'items': []}),
+            (5.2, 'key', ['\x1b'], {'filter': '', 'albums': ['L1', 'L2', 'L3']}), (5.4, 'search', ['nordl'], {'albums': ['L1', 'L2']})]],
         'filter while scanning': [[
             (.5, 'library', [f'{t}/filt/a'], {}), (3, 'page', [0], {}), (3.3, 'namehold', [], {'albums': ['Solo'], 'filter': 'Moe, Kit', 'page': ''}),
             (3.6, 'library', [f'{t}/filt/b'], {}), (6, 'state', [], {'albums': ['Solo'], 'filter': 'Moe, Kit'}), (6.2, 'all', [], {'albums': ['Kit', 'Solo']})]],

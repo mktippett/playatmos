@@ -370,7 +370,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _page = [AlbumPage new];
     _page.hidden = YES;
     _page.onBack = ^{ [ws leavePage]; };
-    _page.onArtist = ^(LibraryFilter *f) { [ws showOnly:f]; };
+    _page.onFilter = ^(LibraryFilter *f) { [ws showOnly:f]; };
     _page.onPlay = ^(BOOL add) { LibraryWindow *s = ws; if (s) [s openAlbum:s->_page.album add:add]; };
     _page.onFinder = ^{ LibraryWindow *s = ws; if (s) [s reveal:s->_page.album]; };
     _page.onTrack = ^(NSUInteger disc, NSUInteger track) { [ws playDisc:disc track:track]; };
@@ -643,7 +643,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     NSUInteger n = [_lib versionsOf:a].count;
     _page.versions = n > 1 ? plural(n, @"Version") : [_lib allVersionsOf:a].count > 1 ? @"Versions" : nil;   // the latter: some were taken out
     _page.search = _search.stringValue;
-    [_page showAlbum:a artists:[_lib artistsOf:a] cover:[self pictureOf:a] playing:_playingPath track:_playingTrack];
+    [_page showAlbum:a artists:[_lib artistsOf:a] year:[_lib yearOf:a] labels:[_lib labelsOf:a] cover:[self pictureOf:a] playing:_playingPath track:_playingTrack];
     if (!_versionList.shown) return;
     if (_page.versions) [self fillVersions:(VersionList *)_versionList.contentViewController]; else [_versionList close];
 }
@@ -679,11 +679,11 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     [_versionList showRelativeToRect:button.bounds ofView:button preferredEdge:NSRectEdgeMinY];
 }
 
-// --- Only the albums of one artist ---
+// --- Only the albums of one artist, year or label ---
 - (void)updateFilter {
     _filterButton.hidden = !_filter;
     _filterButton.title = _filter.name ?: @"";
-    _filterButton.toolTip = _filter ? [NSString stringWithFormat:@"Only albums by %@. Click to see all again (Esc)", _filter.name] : nil;
+    _filterButton.toolTip = _filter ? [NSString stringWithFormat:@"Only %@. Click to see all again (Esc)", _filter.albums] : nil;
     _back.hidden = !_backs.count || !_page.hidden;   // the page has a button of its own
 }
 - (void)forgetFilter { _filter = nil; [_backs removeAllObjects]; [self updateFilter]; }

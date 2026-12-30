@@ -173,6 +173,15 @@ NSString *tagYear(const AVFormatContext *fmt) {
     return nil;
 }
 
+NSString *tagLabel(const AVFormatContext *fmt) {
+    for (NSString *k in @[@"label", @"organization", @"publisher"]) {
+        const AVDictionaryEntry *e = av_dict_get(fmt->metadata, k.UTF8String, NULL, 0);
+        NSString *l = e ? [tagString(e->value) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+        if (l.length) return l;
+    }
+    return nil;
+}
+
 // Only in brackets: a bare number may belong to the title.
 NSString *folderYear(NSString *folder) {
     NSString *n = folder.lastPathComponent;
@@ -220,6 +229,7 @@ static NSInteger pixelsOf(NSData *data) {
     _album = tag("album");
     _composer = tag("composer");
     _year = tagYear(fmt);
+    _label = tagLabel(fmt);
 
     // Cover: an attached picture (FFmpeg turns Matroska image attachments into these),
     // else any image attachment; a picture named "cover…" wins.
