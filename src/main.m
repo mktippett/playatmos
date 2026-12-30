@@ -1313,8 +1313,8 @@ static NSString *mediaInfoPath(void) {
     }
     // The album's name stands over its tracks; a single song goes by its own.
     [self openItem].name = (seg.hasVideo || !_tracks.count ? nil : _cue.title ?: seg.album) ?: [self fileTitle];
-    if (!seg.hasVideo && isDiscFolder(_openedURL.path))   // the discs of a set have the same title
-        [self openItem].name = [NSString stringWithFormat:@"%@ · %@", [self openItem].name, _openedURL.lastPathComponent];
+    NSString *disc = seg.hasVideo ? nil : discName(_openedURL.path, _tracks.count > 0);
+    if (disc) [self openItem].name = [NSString stringWithFormat:@"%@ · %@", [self openItem].name, disc];   // the discs of a set have the same title
     [self updateCommands];
     _hint.hidden = YES;
     _player = [AVPlayer playerWithURL:srv.playlistURL];

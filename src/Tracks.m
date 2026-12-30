@@ -1,5 +1,6 @@
 #import "Tracks.h"
 #import "SACD.h"
+#import "Album.h"
 
 static const unsigned long long kMaxCueBytes = 1 << 20;
 static const double kStartSlack = 0.005;   // a seek may land a hair before the track's start
@@ -99,8 +100,13 @@ NSString *yearIn(NSString *date) {
     return r.location == NSNotFound ? nil : [date substringWithRange:NSMakeRange(r.location, 4)];
 }
 
+static const NSInteger kUnread = 3;   // the sheet, or the folder it names a file of
 static NSError *cueError(NSString *msg) {
     return [NSError errorWithDomain:@"PlayAtmos" code:2 userInfo:@{NSLocalizedDescriptionKey: msg}];
+}
+
+static BOOL tooLarge(NSString *path) {
+    return [NSFileManager.defaultManager attributesOfItemAtPath:path.stringByResolvingSymlinksInPath error:nil].fileSize > kMaxCueBytes;
 }
 
 // Cue sheets carry no encoding: UTF-8 (or UTF-16 with a BOM) if valid, else Windows Latin 1.
@@ -157,8 +163,18 @@ BOOL isDiscFolder(NSString *folder) {
     return [folder.lastPathComponent rangeOfString:@"(\\b|_)(disc|disk|cd)[ _.-]*\\d+|^\\d{1,2}$" options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location != NSNotFound;
 }
 
+NSString *discName(NSString *path, BOOL albumFile) {
+    NSString *above = path.stringByDeletingLastPathComponent;
+    if (albumFile && isDiscFolder(above)) return above.lastPathComponent;
+    return isDiscFolder(path) ? path.lastPathComponent : nil;
+}
+
 NSString *shownName(NSString *path) {
-    NSString *n = path.lastPathComponent ?: @"";
+    NSString *n = path.lastPathComponent ?: @"", *ext = path.pathExtension.lowercaseString, *above = path.stringByDeletingLastPathComponent;
+    if (isDiscFolder(above)) {
+        if ([@[@"iso", @"cue"] containsObject:ext]) return shownName(above);
+        if ([albumFileTypes() containsObject:ext]) return [NSString stringWithFormat:@"%@ · %@", n, above.lastPathComponent];   // the whole disc or a track of it
+    }
     return isDiscFolder(path) ? [NSString stringWithFormat:@"%@ · %@", path.stringByDeletingLastPathComponent.lastPathComponent, n] : n;
 }
 
@@ -257,16 +273,25 @@ static NSMutableArray<MediaTrack *> *wellTimed(NSArray<MediaTrack *> *tracks) {
     else if (!files[0]->tracks.count && !image) msg = @"The cue sheet has no audio tracks.";
     else if (!audio)
         msg = [NSString stringWithFormat:@"The cue sheet's audio file “%@” is not in the same folder.", files[0]->name];
-    if (msg) { if (error) *error = cueError(msg); return nil; }
+    if (msg) {
+        BOOL unread = !text ? !tooLarge(path) : files.count == 1 && !audio && ![NSFileManager.defaultManager contentsOfDirectoryAtPath:path.stringByDeletingLastPathComponent error:nil];
+        if (error) *error = unread ? [NSError errorWithDomain:@"PlayAtmos" code:kUnread userInfo:@{NSLocalizedDescriptionKey: msg}] : cueError(msg);
+        return nil;
+    }
     return [[self alloc] initWithPath:path audio:audio file:files[0] title:title performer:perf year:year label:label composer:comp];
 }
 
-+ (instancetype)sheetBesideAudio:(NSString *)audioPath {
++ (instancetype)sheetBesideAudio:(NSString *)audioPath { BOOL unread; return [self sheetBesideAudio:audioPath unread:&unread]; }
++ (instancetype)sheetBesideAudio:(NSString *)audioPath unread:(BOOL *)unread {
     NSString *dir = audioPath.stringByDeletingLastPathComponent, *stem = audioPath.lastPathComponent.stringByDeletingPathExtension;
-    for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+    NSArray<NSString *> *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
+    *unread = !names;
+    for (NSString *n in names) {
         if (![n.pathExtension.lowercaseString isEqualToString:@"cue"] ||
             [n.stringByDeletingPathExtension caseInsensitiveCompare:stem] != NSOrderedSame) continue;
-        CueSheet *c = [self sheetWithPath:[dir stringByAppendingPathComponent:n] error:nil];
+        NSError *e;
+        CueSheet *c = [self sheetWithPath:[dir stringByAppendingPathComponent:n] error:&e];
+        *unread |= e.code == kUnread;
         // compare:, not isEqualToString: a path from a URL has its accents decomposed, a name read from the folder may not.
         if (c && [c.audioPath.lastPathComponent compare:audioPath.lastPathComponent] == NSOrderedSame) return c;
     }

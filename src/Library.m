@@ -41,6 +41,9 @@ static const double kSaveEvery = 15;     // seconds, while a scan finds new thin
 @property (readonly) NSInteger channels, rate, bits;   // 0 in an index from before they were kept
 @end
 
+// For what was read only in part, as when a share fails: matches nothing, so the next scan reads it again.
+static NSString *readAgain(NSString *signature) { return [signature stringByAppendingString:@"-again"]; }
+
 // For searching: small letters without accents, and one space before each word: "Don't Stop!" -> " dont stop".
 static NSString *plain(NSString *s) {
     NSMutableString *m = [s mutableCopy];
@@ -148,7 +151,7 @@ static BOOL has(NSString *plainText, NSString *word) { return [plainText rangeOf
         if (!has(_plainHead, w) && has(title, w)) return found.count > 1 ? [NSString stringWithFormat:@"%@  +%lu", _tracks[i], (unsigned long)found.count - 1] : _tracks[i];
     return _composers[i];
 }
-- (NSIndexSet *)allTracksMatching:(NSString *)text {
+- (NSIndexSet *)everyTrackMatching:(NSString *)text {
     NSMutableIndexSet *r = [[self tracksMatching:text] mutableCopy];
     NSArray<NSString *> *words = searchWords(text);
     for (NSUInteger i = 0; words.count && i < _plainTracks.count; i++) {
@@ -156,8 +159,13 @@ static BOOL has(NSString *plainText, NSString *word) { return [plainText rangeOf
         for (NSString *w in words) all &= has(_plainTracks[i], w);
         if (all) [r addIndex:i];
     }
+    return r;
+}
+- (NSIndexSet *)allTracksMatching:(NSString *)text {
+    NSIndexSet *r = [self everyTrackMatching:text];
     return r.count < _plainTracks.count ? r : [NSIndexSet indexSet];
 }
+- (NSUInteger)firstTrackMatching:(NSString *)text { return [self everyTrackMatching:text].firstIndex; }
 - (NSIndexSet *)tracksWith:(NSArray<NSString *> *)missing {
     NSMutableIndexSet *all = [NSMutableIndexSet indexSet], *some = [NSMutableIndexSet indexSet];
     for (NSUInteger i = 0; missing.count && i < _plainTracks.count; i++) {
@@ -526,7 +534,7 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
         if (f.format.length) d[@"format"] = f.format;
         NSData *image = poster ? [NSData dataWithContentsOfFile:poster] : f.cover;
         d[@"thumb"] = image ? [self saveThumb:image name:signature] : f.still ? [self saveImage:f.still name:signature pixels:kStillPixels] : nil;
-        if (f.incomplete || (poster && !image)) d[@"signature"] = [signature stringByAppendingString:@"-again"];   // matches nothing: the next scan reads it again
+        if (f.incomplete || (poster && !image)) d[@"signature"] = readAgain(signature);
         a = [[LibraryAlbum alloc] initWithDictionary:d];
     }
     @synchronized (self) {
@@ -633,7 +641,9 @@ static NSString *detailsOf(AlbumPart *p) {
     LibraryAlbum *r = nil;
     {
         FileTags *t = [[FileTags alloc] initWithFormat:f path:path];
-        CueSheet *c = [CueSheet sheetBesideAudio:path];
+        BOOL unread;
+        CueSheet *c = [CueSheet sheetBesideAudio:path unread:&unread];
+        if (unread) signature = readAgain(signature);
         double secs = p->count / (double)p->rate;
         NSString *tag = c.composer ?: t.composer;
         NSArray<NSString *> *composers = trackComposers(c.tracks ?: @[], tag);
@@ -658,7 +668,9 @@ static NSString *detailsOf(AlbumPart *p) {
     p->dsf.bitRate = 2822400;   // DSD64, as every SACD
     av_channel_layout_copy(&p->layout, &f->streams[0]->codecpar->ch_layout);
     avformat_free_context(f);
-    CueSheet *c = [CueSheet sheetBesideAudio:path];
+    BOOL unread;
+    CueSheet *c = [CueSheet sheetBesideAudio:path unread:&unread];
+    if (unread || disc.readFailed) signature = readAgain(signature);
     NSString *artist = c.performer ?: t.albumArtist;
     NSArray<MediaTrack *> *tracks = [disc tracksNamedBy:c artist:artist];
     NSArray<NSString *> *composers = trackComposers(tracks, c.composer);

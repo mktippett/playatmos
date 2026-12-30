@@ -39,6 +39,8 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 - (nullable NSString *)matchFor:(NSString *)text;
 /// The same, and the tracks that have all the words themselves; none if that is every track, since marking them all would say nothing.
 - (NSIndexSet *)allTracksMatching:(NSString *)text;
+/// The first of them, also if every track has the words; NSNotFound if none has.
+- (NSUInteger)firstTrackMatching:(NSString *)text;
 @end
 
 /// Small letters without accents, and one space before each word.

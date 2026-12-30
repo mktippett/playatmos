@@ -225,6 +225,11 @@ def media(tmp):
         os.makedirs(f'{tmp}/set/Box/disc{d}')
         for n in (1, 2):
             make714(f'set/Box/disc{d}/{n}.wv', [f'title=D{d} T{n}', 'album=Box', 'artist=Cy', f'track={n}'])
+    for d in (1, 2):
+        os.makedirs(f'{tmp}/cueset/Disc {d}')
+        make714(f'cueset/Disc {d}/a.wv', ['artist=Cy'])
+        with open(f'{tmp}/cueset/Disc {d}/a.cue', 'w') as f:
+            f.write('PERFORMER "Cy"\nTITLE "Late"\nFILE "a.wv" WAVE\n  TRACK 01 AUDIO\n    TITLE "A"\n    INDEX 01 00:00:00\n')
     for x in (1, 2):   # 40 tracks each
         make714(f'long{x}.wv', [])
         os.makedirs(f'{tmp}/long/{x}')
@@ -415,10 +420,16 @@ def cases(t):
             (9.6, 'page', [0], {}), (9.8, 'name', [0, 1], {'filter': 'Berg, Ida'}), (10.4, 'section', [1], {'filter': '', 'back': False}), (10.6, 'section', [0], {'filter': '', 'items': [], 'albums': ['Solo', 'Duo', 'Trio', 'Mix']}),
             (10.8, 'page', [0], {}), (11, 'name', [0, 1], {'filter': 'Berg, Ida'}), (11.8, 'back', [], {}), (12.2, 'state', [], {'filter': '', 'page': lambda p: p.startswith('Solo'), 'items': []})]],
         'year and label': [[
-            (.5, 'library', [f'{t}/labels'], {}), (3, 'page', [0], {'albums': ['L1', 'L2', 'L3'], 'page': lambda p: p.startswith('L1 | 1984 · Nordlys; Alto · ')}),
+            (.5, 'library', [f'{t}/labels'], {}), (3, 'page', [0], {'albums': ['L1', 'L2', 'L3'], 'page': lambda p: p.startswith('L1 | 1984 · 0:05 · ') and ' kHz · Nordlys; Alto | ' in p}),
             (3.2, 'name', [2, 1, 1], {'albums': ['L1', 'L3'], 'filter': 'Alto', 'page': ''}), (3.8, 'goback', [], {'filter': '', 'page': lambda p: p.startswith('L1')}),
             (4.2, 'name', [0, 2, 1], {}), (5, 'state', [], {'albums': ['L1', 'L2'], 'filter': '1984', 'items': []}),
             (5.2, 'key', ['\x1b'], {'filter': '', 'albums': ['L1', 'L2', 'L3']}), (5.4, 'search', ['nordl'], {'albums': ['L1', 'L2']})]],
+        'search: every track fits': [[   # none is tinted, the first is still selected, and Return plays it
+            (.5, 'library', [f'{t}/lib'], {}), (3, 'search', ['part'], {'albums': ['Two']}), (3.2, 'page', [0], {'picked': 0, 'page': lambda p: '*' not in p}),
+            (3.6, 'key', ['\r'], {'opening': True}), (6, 'state', [], {'playing': True, 'track': 0})]],
+        'discs of one file each': [[
+            (.5, 'library', [f'{t}/cueset'], {}), (3, 'open', [0, False], {'albums': ['Late'], 'names': lambda n: n[1] == 'a.wv · Disc 2'}), (6, 'state', [], {'names': lambda n: n[0] == 'Late · Disc 1'}),
+            (6.2, 'next', [], {}), (9, 'state', [], {'names': ['Late · Disc 1', 'Late · Disc 2'], 'playing': True}), (9.2, 'play', [f'{t}/cueset/Disc 1/a.cue'], {'title': 'cueset · Disc 1'})]],
         'filter while scanning': [[
             (.5, 'library', [f'{t}/filt/a'], {}), (3, 'page', [0], {}), (3.3, 'namehold', [], {'albums': ['Solo'], 'filter': 'Moe, Kit', 'page': ''}),
             (3.6, 'library', [f'{t}/filt/b'], {}), (6, 'state', [], {'albums': ['Solo'], 'filter': 'Moe, Kit'}), (6.2, 'all', [], {'albums': ['Kit', 'Solo']})]],

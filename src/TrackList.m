@@ -105,7 +105,7 @@ static CGFloat rowHeight(ListRow *r) { return r.kind == ListRowItem || r.kind ==
 }
 - (NSView *)keyView { return _table; }
 - (void)selectFirstFound {
-    for (NSUInteger i = 0; i < _rows.count; i++) if (_rows[i].found) {
+    for (NSUInteger i = 0; i < _rows.count; i++) if (_rows[i].firstFound) {
         [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:i] byExtendingSelection:NO];
         [_table scrollRowToVisible:(NSInteger)i];
         return;

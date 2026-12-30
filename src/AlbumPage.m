@@ -203,15 +203,15 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     NSMutableArray<LibraryFilter *> *links = [NSMutableArray array];
     if (a.year) [f addObject:a.year];
     if (year) [links addObject:year];
-    if (a.label) {
-        NSUInteger before = a.year ? a.year.length + 3 : 0;   // " · "
-        for (LibraryFilter *l in labels) [links addObject:[l movedBy:before]];
-        [f addObject:a.label];
-    }
     if (a.discs.count > 1) [f addObject:[NSString stringWithFormat:@"%lu discs", (unsigned long)a.discs.count]];
     if (a.tracks.count > 1) [f addObject:[NSString stringWithFormat:@"%lu tracks", (unsigned long)a.tracks.count]];
     [f addObject:trackClock(a.duration)];
     if (a.format) [f addObject:a.format];
+    if (a.label) {   // last, since it may be long and the end is cut off
+        NSUInteger before = [f componentsJoinedByString:@" · "].length + 3;
+        for (LibraryFilter *l in labels) [links addObject:[l movedBy:before]];
+        [f addObject:a.label];
+    }
     [_facts showText:[f componentsJoinedByString:@" · "] links:links];
     _cover.image = cover ?: [[NSImage imageWithSystemSymbolName:@"music.note" accessibilityDescription:@"No cover"]
                              imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:64 weight:NSFontWeightLight]];
@@ -236,6 +236,7 @@ static NSString *_Nullable composerOf(LibraryAlbum *d) { return commonComposer(d
 - (NSArray<ListRow *> *)rowsPlaying:(NSString *)path track:(NSUInteger)track {
     NSMutableArray<ListRow *> *rows = [NSMutableArray array];
     NSIndexSet *found = [_album allTracksMatching:_search ?: @""];   // counted through all discs
+    const NSUInteger first = [_album firstTrackMatching:_search ?: @""];
     NSUInteger before = 0;
     for (NSUInteger d = 0; d < _album.discs.count; d++) {
         LibraryAlbum *disc = _album.discs[d];
@@ -268,6 +269,7 @@ static NSString *_Nullable composerOf(LibraryAlbum *d) { return commonComposer(d
             r.note = composers[k].length ? composers[k] : nil;
             r.playing = open && k == track;
             r.found = [found containsIndex:before + k];
+            r.firstFound = before + k == first;
         }
         before += t.count;
     }

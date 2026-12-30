@@ -30,6 +30,7 @@ typedef NS_ENUM(NSInteger, ListRowKind) {
 @property NSUInteger disc;                       // on an album's page: which disc of the set
 @property BOOL playing, past;                    // past: an item before the open one
 @property BOOL found;                            // by the library's search: tinted
+@property BOOL firstFound;                       // the first one found, also where no track is tinted since all were
 @end
 
 @interface TrackListView : NSView

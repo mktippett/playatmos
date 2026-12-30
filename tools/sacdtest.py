@@ -243,6 +243,34 @@ def library(tmp):
     return bad
 
 
+def unread(tmp):
+    """What could not be read during a scan is read again by the next one, though no file has changed."""
+    root, idx, bad = f'{tmp}/unread', f'{tmp}/unreadidx', []
+    os.makedirs(root)
+    bits = np.zeros(((LEAD + TOTAL + TAIL) * FB * 8, 6), np.uint8)
+    image(f'{root}/a.iso', [(b'TWOCHTOC', 2, bits[:, :2], 0), (b'MULCHTOC', 6, bits, 0)])
+    with open(f'{root}/a.cue', 'w') as f: f.write('REM LABEL Nordlys\nTITLE "Late"\nFILE "a.iso" BINARY\n')
+    with open(f'{tmp}/fail.c', 'w') as f: f.write('''#include <unistd.h>
+#include <stdlib.h>
+#include <errno.h>
+static ssize_t p(int fd, void *b, size_t n, off_t at) { const char *e = getenv("FAILAT"); if (e && at == atoll(e)) { errno = EIO; return -1; } return pread(fd, b, n, at); }
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *a, *b; } ip = { (void *)p, (void *)pread };
+''')
+    subprocess.run(['clang', '-dynamiclib', f'{tmp}/fail.c', '-o', f'{tmp}/fail.dylib'], check=True)
+    with open(f'{root}/a.iso', 'rb') as f: f.seek(510 * SEC); m = f.read(SEC)
+    def scan(at=None):
+        env = dict(os.environ, **({'DYLD_INSERT_LIBRARIES': f'{tmp}/fail.dylib', 'FAILAT': str(at)} if at else {}))
+        return subprocess.run([TOOL, 'library', idx, root], env=env, capture_output=True, text=True).stdout
+    def expect(what, out, *want): bad.extend(f'{what}: missing {w!r} in\n{out}' for w in want if w not in out)
+    expect('area not read', scan(struct.unpack('>I', m[72:76])[0] * SEC), '| Late |', 'Stereo · DSD64')
+    expect('area read again', scan(), '| Late |', '5.1 · DSD64')
+    os.remove(f'{idx}/index.plist'); os.chmod(f'{root}/a.cue', 0)
+    out = scan(); os.chmod(f'{root}/a.cue', 0o644)
+    if '| Late |' in out: bad.append('the sheet could be read')
+    expect('sheet read again', scan(), '| Late |', 'Nordlys')
+    return bad
+
+
 def damaged(tmp):
     rng = np.random.default_rng(1); bad = []
     bits = rng.integers(0, 2, ((LEAD + TOTAL + TAIL) * FB * 8, 2), np.uint8)
@@ -303,7 +331,7 @@ def cutshort(tmp):
 
 def main():
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(3) as ex:
-        jobs = [('tracks and text', ex.submit(tracks, tmp)), ('cue sheet', ex.submit(sheet, tmp)), ('library', ex.submit(library, tmp)), ('damaged images', ex.submit(damaged, tmp)), ('compressed audio cut short', ex.submit(cutshort, tmp))]
+        jobs = [('tracks and text', ex.submit(tracks, tmp)), ('cue sheet', ex.submit(sheet, tmp)), ('library', ex.submit(library, tmp)), ('read errors in a scan', ex.submit(unread, tmp)), ('damaged images', ex.submit(damaged, tmp)), ('compressed audio cut short', ex.submit(cutshort, tmp))]
         jobs += [(n, ex.submit(sound, tmp, n.replace(' ', '-'), c, d)) for n, c, d in
                  (('stereo', 2, 0), ('5.0', 5, 0), ('5.1 beside stereo', 6, 0), ('stereo DST', 2, 1), ('5.0 DST', 5, 1))]
         fails = 0

@@ -60,7 +60,7 @@ static int pickLanguage(const uint8_t *count, const uint8_t *list) {
 - (int)rate { return kRate; }
 - (int64_t)samples { return _frames * kFrameOut; }
 
-// All of it, or NO.  A failed read is tried again once, as the image may be on a network share.
+// All of it, or NO: errno is then 0 if the file ends before.  A failed read is tried again once, as the image may be on a network share.
 - (BOOL)read:(uint8_t *)buf sectors:(uint32_t)n at:(uint32_t)sector {
     for (int try = 0; try < 2; try++) {
         if (try) usleep(250000);
@@ -68,7 +68,7 @@ static int pickLanguage(const uint8_t *count, const uint8_t *list) {
         ssize_t r = 0;
         while (have < want && (r = pread(_fd, buf + have, want - have, (off_t)sector * kSector + (off_t)have)) > 0) have += (size_t)r;
         if (have == want) return YES;
-        if (r == 0) return NO;   // the end of the file
+        if (r == 0) { errno = 0; return NO; }   // the end of the file
     }
     return NO;
 }
@@ -87,7 +87,8 @@ static int pickLanguage(const uint8_t *count, const uint8_t *list) {
     for (int pass = 0; pass < 2; pass++)   // multichannel first
         for (int i = 0; i < 2; i++) {
             NSMutableData *toc = [NSMutableData dataWithLength:(NSUInteger)MAX(1, MIN(size[i], kMaxTocSectors)) * kSector];
-            if (!at[i] || !size[i] || ![d read:toc.mutableBytes sectors:(uint32_t)(toc.length / kSector) at:at[i]]) continue;
+            if (!at[i] || !size[i]) continue;
+            if (![d read:toc.mutableBytes sectors:(uint32_t)(toc.length / kSector) at:at[i]]) { d->_readFailed |= errno != 0; continue; }
             if (memcmp(toc.bytes, pass ? "TWOCHTOC" : "MULCHTOC", 8)) continue;
             areas++;
             if (d->_tracks) continue;
@@ -98,7 +99,9 @@ static int pickLanguage(const uint8_t *count, const uint8_t *list) {
     d->_otherArea = areas > 1 && d->_channels > 2;
 
     const int lang = pickLanguage(m + 128, m + 136);
-    if ([d read:text sectors:1 at:kMasterTOC + 1 + (uint32_t)lang] && !memcmp(text, "SACDText", 8)) {
+    const BOOL haveText = [d read:text sectors:1 at:kMasterTOC + 1 + (uint32_t)lang];
+    if (!haveText) d->_readFailed |= errno != 0;
+    if (haveText && !memcmp(text, "SACDText", 8)) {
         const int cs = m[136 + 4 * lang + 2];
         // Positions of title, artist, publisher, copyright; four phonetic ones; the same for the disc (of a set).
         d->_title = textAt(text, kSector, (size_t)be16(text + 16), cs) ?: textAt(text, kSector, (size_t)be16(text + 32), cs);

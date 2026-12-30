@@ -39,7 +39,9 @@ NSArray<NSString *> *composerNotes(NSArray<NSString *> *composers, NSArray<NSStr
 
 /// A folder for one disc of a set, by its name: "disc1", "CD 2", "02".
 BOOL isDiscFolder(NSString *folder);
-/// The file or folder name; for the disc of a set with the album's: "Box Set · disc1".
+/// The folder's name if what was opened is the disc of a set: such a folder, or the one file of the disc in it.
+NSString *_Nullable discName(NSString *path, BOOL albumFile);
+/// The file or folder name; for the disc of a set with the album's: "Box Set · disc1". Goes by the path alone.
 NSString *shownName(NSString *path);
 
 /// The year in a date tag ("1984", "1984-02-17", "19840217", "17/02/1984"), nil if there is none.
@@ -57,6 +59,8 @@ NSString *_Nullable yearIn(NSString *_Nullable date);
 + (nullable instancetype)sheetWithPath:(NSString *)path error:(NSError **)error;
 /// The cue sheet lying next to an audio file (same name, .cue) if it describes that file.
 + (nullable instancetype)sheetBesideAudio:(NSString *)audioPath;
+/// `*unread`: there may be one, but the folder or the sheet could not be read.
++ (nullable instancetype)sheetBesideAudio:(NSString *)audioPath unread:(BOOL *)unread;
 @end
 
 /// "4:39", "1:07:11"
