@@ -565,7 +565,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     LibraryAlbum *a = [self playingAlbum];
     if (!a) return NO;
     if (!_page.hidden && samePath(_page.album.paths[0], a.paths[0])) {
-        if (_leave) [self leavePage]; else [_page scrollToPlaying];
+        [self leavePage];
         return YES;
     }
     __weak LibraryWindow *ws = self;

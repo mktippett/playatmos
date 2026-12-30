@@ -36,7 +36,7 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 - (NSIndexSet *)tracksMatching:(NSString *)text;
 /// The first of them for the line under the cover: its title, or its composer if that is what fits. nil if none.
 - (nullable NSString *)matchFor:(NSString *)text;
-/// The same, and the tracks that have all the words themselves.
+/// The same, and the tracks that have all the words themselves; none if that is every track, since marking them all would say nothing.
 - (NSIndexSet *)allTracksMatching:(NSString *)text;
 @end
 

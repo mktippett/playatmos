@@ -122,6 +122,9 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
                              ('ete hiver', ['One'], ['Été', 'Hiver']), ('  -  ', everything, [])):
         s = scan(idx, search=q)
         check(f'search: {q!r}', (s['titles'], s['found']), (titles, found))
+    # Every track fits by itself: found by them, but marking all would say nothing.
+    s = scan(idx, search='part')
+    check('search: all tracks fit, none marked', (s['titles'], s['found'], s['marked']), (['Two'], ['Part 1', 'Part 2', 'Part 3'], []))
     # A track named like its album: marked on the page, but not what the album was found by.
     make(f'{t}/song/Song.wv', secs=2, artist='Q', album='Song')
     with open(f'{t}/song/Song.cue', 'w') as f:

@@ -124,7 +124,7 @@ static BOOL has(NSString *plainText, NSString *word) { return [plainText rangeOf
         for (NSString *w in words) all &= has(_plainTracks[i], w);
         if (all) [r addIndex:i];
     }
-    return r;
+    return r.count < _plainTracks.count ? r : [NSIndexSet indexSet];
 }
 - (NSIndexSet *)tracksWith:(NSArray<NSString *> *)missing {
     NSMutableIndexSet *all = [NSMutableIndexSet indexSet], *some = [NSMutableIndexSet indexSet];

@@ -346,7 +346,7 @@ def cases(t):
             (5.6, 'key', ['\x1b'], {'page': '', 'query': 'two', 'albums': ['Two']}),
             (5.8, 'page', [0], {'page': lambda p: p.startswith('Two')}), (6, 'bar', ['open'], {'page': lambda p: p.startswith('One'), 'backtitle': 'Back'}),
             (6.2, 'bar', ['open'], {'page': lambda p: p.startswith('Two'), 'backtitle': 'Albums', 'query': 'two'}), (6.4, 'page', [-1], {}), (6.5, 'search', [''], {}),
-            (6.6, 'page', [1], {'page': lambda p: p.startswith('One')}), (6.8, 'bar', ['open'], {'page': lambda p: p.startswith('One')}), (7, 'key', ['\x1b'], {'page': ''}),   # opened by hand: stays
+            (6.6, 'page', [1], {'page': lambda p: p.startswith('One')}), (6.8, 'bar', ['open'], {'page': '', 'section': 0}),   # opened by hand: back to the albums
             (7.2, 'section', [1], {}), (7.3, 'search', ['film'], {'albums': ['Little Film']}), (7.5, 'bar', ['open'], {'section': 0, 'page': lambda p: p.startswith('One'), 'backtitle': 'Movies'}),
             (7.7, 'name', [0, 1], {'filter': 'Zoë', 'page': ''}), (8, 'goback', [], {'page': lambda p: p.startswith('One'), 'backtitle': 'Movies'}),   # over the artist and back
             (8.2, 'bar', ['open'], {'section': 1, 'page': '', 'query': 'film', 'albums': ['Little Film']}), (8.4, 'section', [0], {}),
