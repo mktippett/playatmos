@@ -214,6 +214,35 @@ def sheet(tmp):
     return bad
 
 
+def library(tmp):
+    """The library lists a folder with one image, under the names the player shows, and follows changes."""
+    root, idx, bad = f'{tmp}/music', f'{tmp}/index', []
+    bits = np.zeros(((LEAD + TOTAL + TAIL) * FB * 8, 2), np.uint8)
+    def folder(name, *images):
+        d = f'{root}/{name}'; os.makedirs(d)
+        for i in images: image(f'{d}/{i}.iso', [(b'TWOCHTOC', 2, bits, 0)])
+        return d
+    def cue(d, title): open(f'{d}/a.cue', 'w').write(f'REM DATE 1984\nPERFORMER "Quartet;Singer"\nTITLE "{title}"\nFILE "a.iso" BINARY\n  TRACK 01 AUDIO\n    TITLE "W: I"\n    SONGWRITER "Bach"\n    INDEX 01 05:00:00\n')
+    def scan(what, want, no=()):
+        rc, out = run('library', idx, root)
+        if rc: bad.append(f'{what}: {rc} {out[-300:]}')
+        bad.extend(f'{what}: missing {w!r} in\n{out}' for w in want if w not in out)
+        bad.extend(f'{what}: has {w!r}' for w in no if w in out)
+    named = folder('Named (2001)', 'a'); cue(named, 'Late')
+    folder('Plain (1999)', 'b')
+    folder('Two', 'a', 'b')
+    os.makedirs(f'{root}/Other'); open(f'{root}/Other/x.iso', 'wb').write(bytes(4 << 20))
+    both = folder('Both', 'a')
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'anoisesrc=d=1', '-metadata', 'album=Converted', f'{both}/a.flac'], check=True)
+    want = ['| Late |', 'Quartet; Singer', '1984', '| Früh |', '1999', 'Stereo · DSD64', '| Converted |', 'a.iso | 0 2.68 6.53', 'Bach', 'Zoë B', '2 disc images in one folder']
+    scan('first', want, ['Two/a.iso', 'Two/b.iso', 'Both/a.iso'])
+    if sum(l.startswith('problem ') for l in run('library', idx, root)[1].splitlines()) != 2: bad.append('not two problems')
+    cue(named, 'Later'); scan('sheet changed', ['| Later |'], ['| Late |'])
+    os.remove(f'{named}/a.cue'); scan('sheet removed', ['Named (2001)/a.iso', '2001'], ['| Later |', 'Quartet'])
+    os.remove(f'{root}/Two/b.iso'); scan('one image left', ['Two/a.iso'], ['disc images in one folder'])
+    return bad
+
+
 def damaged(tmp):
     rng = np.random.default_rng(1); bad = []
     bits = rng.integers(0, 2, ((LEAD + TOTAL + TAIL) * FB * 8, 2), np.uint8)
@@ -274,7 +303,7 @@ def cutshort(tmp):
 
 def main():
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(3) as ex:
-        jobs = [('tracks and text', ex.submit(tracks, tmp)), ('cue sheet', ex.submit(sheet, tmp)), ('damaged images', ex.submit(damaged, tmp)), ('compressed audio cut short', ex.submit(cutshort, tmp))]
+        jobs = [('tracks and text', ex.submit(tracks, tmp)), ('cue sheet', ex.submit(sheet, tmp)), ('library', ex.submit(library, tmp)), ('damaged images', ex.submit(damaged, tmp)), ('compressed audio cut short', ex.submit(cutshort, tmp))]
         jobs += [(n, ex.submit(sound, tmp, n.replace(' ', '-'), c, d)) for n, c, d in
                  (('stereo', 2, 0), ('5.0', 5, 0), ('5.1 beside stereo', 6, 0), ('stereo DST', 2, 1), ('5.0 DST', 5, 1))]
         fails = 0

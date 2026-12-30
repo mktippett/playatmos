@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #import "Library.h"
 #import "Album.h"
+#import "SACD.h"
 #import "FileInfo.h"
 #import "Films.h"
 #import "Names.h"
@@ -413,7 +414,7 @@ static NSArray<LibraryAlbum *> *joinDiscs(NSArray<LibraryAlbum *> *all) {
             if (fstatat(dirfd(d), e->d_name, &s, AT_SYMLINK_NOFOLLOW) == 0) type = S_ISDIR(s.st_mode) ? DT_DIR : S_ISREG(s.st_mode) ? DT_REG : DT_LNK;
         }
         if (type == DT_DIR) [subs addObject:n];
-        else if (type == DT_REG) { [files addObject:n]; if (kind == LibraryMovies ? isFilmFile(n) : isMusicFile(n)) media = YES; }
+        else if (type == DT_REG) { [files addObject:n]; if (kind == LibraryMovies ? isFilmFile(n) : isMusicFile(n) || [SACDisc isImage:n]) media = YES; }
     }
     _why = errno;
     closedir(d);
@@ -504,6 +505,7 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
     NSMutableString *sig = [NSMutableString string], *text = [NSMutableString string];
     NSDate *newest = NSDate.distantPast;     // audio file
     NSMutableSet<NSString *> *cues = [NSMutableSet set];
+    NSMutableArray<NSString *> *images = [NSMutableArray array];   // of SACDs
     NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *byType = [NSMutableDictionary dictionary];
     for (NSString *t in albumFileTypes()) byType[t] = [NSMutableArray array];
     NSSet *matter = [NSSet setWithArray:[albumFileTypes() arrayByAddingObjectsFromArray:@[@"cue", @"jpg", @"jpeg", @"png"]]];
@@ -512,6 +514,7 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
         named |= isCoverName(n);
         NSString *ext = n.pathExtension.lowercaseString;
         struct stat s;
+        if ([SACDisc isImage:n]) [images addObject:n];
         if ([n isEqualToString:@"album.txt"]) [text appendString:fileSignature([folder stringByAppendingPathComponent:n], &s)];
         if (![matter containsObject:ext] && !isCoverName(n)) continue;
         [sig appendString:fileSignature([folder stringByAppendingPathComponent:n], &s)];
@@ -528,6 +531,16 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
     BOOL sheet = NO;
     for (NSString *n in wvs) sheet |= [cues containsObject:n.stringByDeletingPathExtension];
     for (NSString *t in albumFileTypes()) if (!sheet && byType[t].count > wvs.count) wvs = byType[t];
+    if (!wvs.count) {   // as in albumInFolder:, an image counts only without other files
+        if (images.count > 1) {
+            [problems addObject:[LibraryProblem at:folder name:folder.lastPathComponent reason:[NSString stringWithFormat:@"%lu disc images in one folder; each needs a folder of its own", (unsigned long)images.count]]];
+            return;
+        }
+        struct stat s;
+        [sig appendString:fileSignature([folder stringByAppendingPathComponent:images[0]], &s)];
+        newest = [NSDate dateWithTimeIntervalSince1970:s.st_mtimespec.tv_sec];
+        wvs = images;
+    }
     BOOL own = wvs.count == 1;
     for (NSString *n in wvs) if ([cues containsObject:n.stringByDeletingPathExtension]) own = YES;
     if (!own) [sig appendString:text];   // composers; not read for single files
@@ -566,6 +579,7 @@ static NSString *formatOf(AlbumPart *p) {
 }
 // In the order of the player's format line (describeBrief in Segmenter.m).
 static NSString *detailsOf(AlbumPart *p) {
+    if ([SACDisc isImage:p->path]) return [layoutBrief(&p->layout) stringByAppendingString:@" · SACD · DSD64"];
     if (p->dsf.bitRate) return formatOf(p);
     NSString *codec = p->codec == AV_CODEC_ID_WAVPACK ? @"WavPack" : p->codec == AV_CODEC_ID_FLAC ? @"FLAC" : @"WAV", *f = formatOf(p);
     NSUInteger i = [f rangeOfString:@" · "].location;
@@ -574,6 +588,7 @@ static NSString *detailsOf(AlbumPart *p) {
 }
 
 - (nullable LibraryAlbum *)readFile:(NSString *)path folder:(NSString *)folder date:(NSDate *)newest signature:(NSString *)signature problem:(NSString **)problem {
+    if ([SACDisc isImage:path]) return [self readImage:path folder:folder date:newest signature:signature problem:problem];
     AlbumPart *p = probePart(path);
     AVFormatContext *f = NULL;
     if (!p || avformat_open_input(&f, path.fileSystemRepresentation, NULL, NULL) < 0) { *problem = @"could not be read"; return nil; }
@@ -590,6 +605,29 @@ static NSString *detailsOf(AlbumPart *p) {
     }
     avformat_close_input(&f);
     return r;
+}
+
+// Names, year and composers as in the player (Segmenter.m).
+- (nullable LibraryAlbum *)readImage:(NSString *)path folder:(NSString *)folder date:(NSDate *)newest signature:(NSString *)signature problem:(NSString **)problem {
+    NSString *message = nil;
+    SACDisc *disc = [SACDisc discAtPath:path message:&message];
+    AVFormatContext *f = [disc newFormat];
+    if (!f) { *problem = message ?: @"could not be read"; return nil; }
+    FileTags *t = [[FileTags alloc] initWithFormat:f path:path];
+    AlbumPart *p = [AlbumPart new];
+    p->path = path;
+    p->rate = disc.rate;
+    p->dsf.bitRate = 2822400;   // DSD64, as every SACD
+    av_channel_layout_copy(&p->layout, &f->streams[0]->codecpar->ch_layout);
+    avformat_free_context(f);
+    CueSheet *c = [CueSheet sheetBesideAudio:path];
+    NSString *artist = c.performer ?: t.albumArtist;
+    NSArray<MediaTrack *> *tracks = [disc tracksNamedBy:c artist:artist];
+    NSArray<NSString *> *composers = trackComposers(tracks, c.composer);
+    return [self albumWith:path folder:folder date:newest title:c.title ?: t.album ?: path.lastPathComponent.stringByDeletingPathExtension
+                    artist:artist year:c.year ?: t.year ?: folderYear(folder) ?: disc.year
+                    tracks:[tracks valueForKey:@"title"] starts:[tracks valueForKey:@"start"] composers:composers composer:composers.count ? nil : composerNames(c.composer)
+                  duration:disc.samples / (double)disc.rate part:p cover:t.coverArt signature:signature];
 }
 
 - (nullable LibraryAlbum *)readFolder:(NSString *)folder date:(NSDate *)newest signature:(NSString *)signature problem:(NSString **)problem {

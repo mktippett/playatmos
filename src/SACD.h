@@ -16,6 +16,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly, nullable) NSString *title, *artist;
 @property (readonly, nullable) NSString *year;    // of the disc, not of the recording
 @property (readonly) NSArray<MediaTrack *> *tracks;
+/// The tracks as shown: with the names of the cue sheet, if there is one. `artist`: the album's, not repeated for its tracks.
+- (NSArray<MediaTrack *> *)tracksNamedBy:(nullable CueSheet *)sheet artist:(nullable NSString *)artist;
 @property (readonly) int channels;                // 2, 5 or 6
 @property (readonly) BOOL compressed;             // DST
 @property (readonly) BOOL otherArea;              // the disc also has a stereo area, which isn't played

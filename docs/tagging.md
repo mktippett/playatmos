@@ -107,7 +107,31 @@ FILE "Album.iso" BINARY
 - **Info** (⌘I) names the sheet in use, and says so if its number of tracks isn't the disc's.
 - PlayAtmos doesn't read the checksum or the booklet.
 
-Open the image, its cue sheet or the folder: all three play the same. The library doesn't list these images yet.
+Open the image, its cue sheet or the folder: all three play the same. The library lists the image under the sheet's names; a folder with
+several images is in its list of problems instead.
+
+**An album of two or more discs** has a folder for each disc in the album's folder:
+
+```
+Artist - Album (Year)/
+  Disc 1/
+    Album.iso
+    Album.cue
+    cover.jpg
+  Disc 2/
+    Album.iso
+    Album.cue
+    cover.jpg
+  booklet.pdf
+```
+
+- The library shows them as one album if the sheets have the same `TITLE`; an ending such as "(Disc 1)" is ignored.
+- Give the sheets the same `PERFORMER` and `REM DATE` at the top, too. If they differ, the album has "Various Artists" or no
+  year. Who plays on one disc only goes under its tracks.
+- Track numbers start at 01 on each disc.
+- Put the cover in each disc's folder. One in the album's folder is found as well, but **Look for Changes** doesn't notice
+  when it is replaced.
+- The discs play one after the other, with a short gap between them.
 
 ## Sets of several discs
 

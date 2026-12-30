@@ -1287,7 +1287,7 @@ static NSString *mediaInfoPath(void) {
         Subtitles *subs = seg && !seg.isAlbum ? [[Subtitles alloc] initWithPath:media] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self->_openGen != gen) { [subs stop]; return; }   // another file was opened meanwhile
-            if (seg && (image || !seg.isAlbum)) self->_url = [NSURL fileURLWithPath:media];
+            if (seg && (!seg.isAlbum || [SACDisc isImage:media])) self->_url = [NSURL fileURLWithPath:media];
             [self setTracksFrom:cue segmenter:seg];
             if (!seg) { [self openFailed:err.localizedDescription]; return; }
             self->_subs = subs;

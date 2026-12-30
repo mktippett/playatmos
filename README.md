@@ -99,7 +99,7 @@ the Atmos. With `mediainfo` installed (`brew install media-info`), a button adds
 - **SACD disc image** (`.iso`): open the file or its folder. Its multichannel version plays, or the stereo one if that is
   all there is, with the tracks and titles from the disc, or from a cue sheet beside it
   ([how](docs/tagging.md#sacd-disc-images)). The sound is converted to 88.2 kHz PCM while
-  playing. The library doesn't list these images yet.
+  playing.
 
 Playback is gapless in all cases. The window shows the cover, the current track and a track list;
 double-click a track to play it. Composers are shown if the files are tagged with them. The **Tracks**
@@ -123,7 +123,7 @@ grayed out. Nothing is written to your folders: the index and small copies of th
 `~/Library/Application Support/PlayAtmos`. What could not be added is listed under **problems** at
 the top of the window. To remove a folder, open its submenu in **Folders**.
 
-- **Music** lists WavPack, FLAC, WAV and DSF albums, from stereo to 7.1.4; search for `7.1.4` to see only
+- **Music** lists WavPack, FLAC, WAV and DSF albums and SACD disc images (one per folder), from stereo to 7.1.4; search for `7.1.4` to see only
   those. The first look through a large folder on a share takes a few minutes.
   - Click a cover to see its tracks, double-click it to play the album, or ⌥-double-click to queue it.
   - Click an artist's name above the tracks to see only their albums; Esc shows all again.

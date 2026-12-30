@@ -1,5 +1,5 @@
 // The library: folders the user added, and an index of what is in them: albums
-// (WavPack, FLAC, WAV or DSF), or films.  Each kind has a library of its own.  Knows nothing about playing: an album is only paths that main.m opens like any others.
+// (WavPack, FLAC, WAV, DSF or SACD images), or films.  Each kind has a library of its own.  Knows nothing about playing: an album is only paths that main.m opens like any others.
 
 #import <Foundation/Foundation.h>
 

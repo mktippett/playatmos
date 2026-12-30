@@ -182,6 +182,27 @@ static int pickLanguage(const uint8_t *count, const uint8_t *list) {
     return dc != NULL;
 }
 
+// The disc knows best where its tracks start, the cue sheet what they are called: matched by number, so times in the
+// sheet don't matter.  What the sheet doesn't say comes from the disc.
+- (NSArray<MediaTrack *> *)tracksNamedBy:(CueSheet *)sheet artist:(NSString *)artist {
+    NSMutableDictionary<NSNumber *, MediaTrack *> *named = [NSMutableDictionary dictionary];
+    for (MediaTrack *t in sheet.tracks) named[@(t.number)] = t;
+    NSMutableArray<MediaTrack *> *r = [NSMutableArray array];
+    // A list of composers doesn't say who wrote which track; the disc may.
+    const BOOL composer = isOneComposer(sheet.composer) || (sheet.composer && _tracks.count == 1);
+    for (MediaTrack *t in _tracks) {
+        MediaTrack *c = named[@(t.number)];
+        // The sheet's artist and composer at the top are for all its tracks without one, or for the whole disc if it lists none.
+        const BOOL listed = c || (sheet && !sheet.tracks.count);
+        NSString *by = c.performer ?: listed && sheet.performer ? nil : t.performer;
+        MediaTrack *u = [[MediaTrack alloc] initWithNumber:t.number title:c && !c.untitled ? c.title : t.title
+                                                 performer:[by isEqualToString:artist ?: @""] ? nil : by start:t.start];
+        u.composer = c.composer ?: listed && composer ? nil : t.composer;
+        [r addObject:u];
+    }
+    return r;
+}
+
 - (AVFormatContext *)newFormat {
     AVFormatContext *f = avformat_alloc_context();
     AVStream *st = f ? avformat_new_stream(f, NULL) : NULL;

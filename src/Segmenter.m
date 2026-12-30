@@ -310,7 +310,7 @@ static int audioScore(const AVStream *s) {
         _title = _album = _sheet.title ?: _album ?: _path.lastPathComponent.stringByDeletingPathExtension;
         if (_sheet.performer) _artist = _albumArtist = _sheet.performer;
         _composer = _sheet.composer;
-        _discTracks = [self tracksOfDisc];
+        _discTracks = [_sacd tracksNamedBy:_sheet artist:_artist];
         _year = _sheet.year ?: _year ?: _sacd.year;   // the folder's first: a reissue has the year of the disc
     }
     if (_duration <= 0) return @"File has unknown duration.";
@@ -345,27 +345,6 @@ static int audioScore(const AVStream *s) {
     }
     _chapters = _discTracks ?: ch;
     return nil;
-}
-
-// The disc knows best where its tracks start, the cue sheet what they are called: matched by number, so times in the
-// sheet don't matter.  What the sheet doesn't say comes from the disc.
-- (NSArray<MediaTrack *> *)tracksOfDisc {
-    NSMutableDictionary<NSNumber *, MediaTrack *> *named = [NSMutableDictionary dictionary];
-    for (MediaTrack *t in _sheet.tracks) named[@(t.number)] = t;
-    NSMutableArray<MediaTrack *> *r = [NSMutableArray array];
-    // A list of composers doesn't say who wrote which track; the disc may.
-    const BOOL composer = isOneComposer(_sheet.composer) || (_sheet.composer && _sacd.tracks.count == 1);
-    for (MediaTrack *t in _sacd.tracks) {
-        MediaTrack *c = named[@(t.number)];
-        // The sheet's artist and composer at the top are for all its tracks without one, or for the whole disc if it lists none.
-        const BOOL listed = c || (_sheet && !_sheet.tracks.count);
-        NSString *by = c.performer ?: listed && _sheet.performer ? nil : t.performer;
-        MediaTrack *u = [[MediaTrack alloc] initWithNumber:t.number title:c && !c.untitled ? c.title : t.title
-                                                 performer:[by isEqualToString:_artist ?: @""] ? nil : by start:t.start];
-        u.composer = c.composer ?: listed && composer ? nil : t.composer;
-        [r addObject:u];
-    }
-    return r;
 }
 
 // First what is heard, then the source: sample rate and depth if it is lossless, else its bitrate.

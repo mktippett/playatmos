@@ -518,7 +518,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     if (_problems.hidden) [_problemList close];
 
     NSString *e = @"";
-    if (!_lib.roots.count) e = [self films] ? @"Add the folder that holds your films, or drop it here." : @"Add the folder that holds your albums (WavPack, FLAC, WAV or DSF), or drop it here.";
+    if (!_lib.roots.count) e = [self films] ? @"Add the folder that holds your films, or drop it here." : @"Add the folder that holds your albums (WavPack, FLAC, WAV, DSF or SACD images), or drop it here.";
     else if (!_shown.count && _lib.albums.count) e = [self films] ? @"No film matches." : @"No album matches.";
     else if (!_shown.count && !_lib.scanning) e = [self allOffline] ? @"The library's folders can't be reached now." : [self films] ? @"No films in the library's folders." : @"No albums in the library's folders.";
     _empty.stringValue = e;
@@ -792,7 +792,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     p.canChooseFiles = NO;
     p.canChooseDirectories = YES;
     p.allowsMultipleSelection = YES;
-    p.message = [self films] ? @"Choose folders with films. Folders inside them are searched too; nothing in them is changed." : @"Choose folders with albums (WavPack, FLAC, WAV or DSF). Folders inside them are searched too; nothing in them is changed.";
+    p.message = [self films] ? @"Choose folders with films. Folders inside them are searched too; nothing in them is changed." : @"Choose folders with albums (WavPack, FLAC, WAV, DSF or SACD images). Folders inside them are searched too; nothing in them is changed.";
     p.prompt = @"Add to Library";
     if ([p runModal] == NSModalResponseOK) [self addFolders:p.URLs];
 }
