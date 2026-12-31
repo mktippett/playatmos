@@ -4,7 +4,8 @@
 #   tools/mbalbum.sh [-f] [-d disc] [-t A-B] [-o release] <release id or URL> <dir> [file.mkv]
 #
 # Writes <dir>/album.txt for `atmos2wav.sh -m`: ARTIST, ALBUM, YEAR (the album's first release),
-# MUSICBRAINZ_ALBUMID, DISCOGS_RELEASE_ID if MusicBrainz links one, COMMENT (the source disc) and
+# LABEL and CATALOGNUMBER (of this release, if MusicBrainz has them), MUSICBRAINZ_ALBUMID,
+# DISCOGS_RELEASE_ID if MusicBrainz links one, COMMENT (the source disc) and
 # GENRE, for classical music the composers (COMPOSER, or COMPOSER.NN-NN for each stretch of tracks), and
 # one "NN Title" line per track (typographic quotes straightened), and <dir>/Cover.jpg (the Cover
 # Art Archive's front image) if there is one and <dir> has no Cover.jpg yet.  The file is a draft:
@@ -160,6 +161,7 @@ mkdir -p "$dir"
 jq -r --arg genre "$genre" --arg artist "$artist" --arg composers "$composers"  --arg q "'" --slurpfile orig <(printf '%s\n' "$ojson") --argjson tracks "$tracks" --argjson lead "$lead" --argjson tail "$tail" --arg atmos "$isatmos" '
     def straight: gsub("[\u2018\u2019]"; $q) | gsub("[\u201c\u201d]"; "\"") | gsub("\u2010"; "-");
     def blank: if . == null or . == "" then null else . end;
+    def once: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
     $orig[0] as $o |      # from a file: a big box is too long for an argument
     ($o."release-group"."first-release-date" | blank // $o.date | blank // "") as $first |
     def two: tostring | if length < 2 then "0" + . else . end;
@@ -173,6 +175,8 @@ jq -r --arg genre "$genre" --arg artist "$artist" --arg composers "$composers"  
     "YEAR=" + $first[0:4],
     "GENRE=\($genre)",
     (if $composers == "" then empty else $composers end),
+    ([."label-info"[]? | .label.name? | blank // empty | select(. != "[no label]") | straight] | once | join("; ") | blank // empty | "LABEL=" + .),
+    ([."label-info"[]? | ."catalog-number"? | blank // empty | select(. != "[none]") | straight] | once | join("; ") | blank // empty | "CATALOGNUMBER=" + .),
     "MUSICBRAINZ_ALBUMID=\(.id)",
     ([.relations[]?.url.resource? // empty | capture("discogs\\.com/release/(?<i>[0-9]+)").i][0] // empty | "DISCOGS_RELEASE_ID=\(.)"),
     (if $atmos == "true" or (.date // "")[0:4] != $first[0:4] then
