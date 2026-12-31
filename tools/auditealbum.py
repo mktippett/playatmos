@@ -96,7 +96,7 @@ def main():
     lines = [
         f"# Draft from audite.de: {root.findtext('Url') or a.src}: check before use",
         f"# {root.get('medium', '?')} | released {rel or '?'} | composers: {', '.join(composers)}",
-        f"ARTIST={', '.join(artists)}",
+        f"ARTIST={'; '.join(artists)}",
         f"ALBUM={root.findtext('Title', '').strip()}",
         f"YEAR={rel[:4]}",
     ]

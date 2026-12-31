@@ -17,7 +17,7 @@
 #          stubs of some discs), whose audio is trimmed off; the tracks are numbered without them.
 #          With ARTIST and ALBUM, <outdir> is a library root: the files go into the album folder
 #          <outdir>/<Artist - Album (Year)> (FOLDER=… overrides that name) and are named
-#          "Artist - Album"; F is copied there as album.txt, and a Cover.jpg next to F too.
+#          "Artist - Album" (several artists: "A; B" in F and the tags, "A, B" in these names); F is copied there as album.txt, and a Cover.jpg next to F too.
 #          Without -m, the files go straight into <outdir>, named after the MKV.
 #   -w     also cut one WAV per chapter (default: .wv + .cue only)
 #
@@ -130,8 +130,9 @@ case $(printf %s "$genre" | tr '[:upper:]' '[:lower:]') in *classical*)
 esac
 
 if [ -n "$artist" ] && [ -n "$album" ]; then
-    name=$(printf %s "$artist - $album" | tr '/:' '--')
-    [ -n "$folder" ] || folder="$artist - $album${year:+ ($year)}"
+    shown=${artist//;/,}   # "A; B" in the tags, "A, B" in names of files and folders
+    name=$(printf %s "$shown - $album" | tr '/:' '--')
+    [ -n "$folder" ] || folder="$shown - $album${year:+ ($year)}"
     outdir="$outdir/$(printf %s "$folder" | tr '/:' '--')"
 else
     name=$(basename "${in%.*}")

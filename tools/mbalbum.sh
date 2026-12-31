@@ -18,6 +18,8 @@
 # ARTIST is the performers only: of a "composers; performers" credit, usual for classical releases,
 # the first part is left out.  Without the semicolon the credit is kept, and for classical music a
 # message says so if it names a composer.
+# Several artists are separated by ";", the only separator that PlayAtmos never takes for part of a name.
+# A credit such as "Prince and The Revolution" stays as it is; " & " between two is replaced for classical music only.
 #
 # Tracks: all discs in one sequence.  If some are marked as Atmos mixes, only those are taken and
 # the mark is removed from their titles.
@@ -147,7 +149,10 @@ artist=$(jq -r --arg genre "$genre" '
     ([$c | to_entries[] | select(.value.joinphrase // "" | contains(";")) | .key][0]) as $semi |
     (if $semi != null and $semi + 1 < ($c | length) and all($c[:$semi + 1][]; .artist.id | IN($composers[]))
      then $c[$semi + 1:] else $c end) as $kept |
-    ($kept | map(.name + (.joinphrase // "")) | join("")),
+    def between: (.joinphrase // "") | gsub("^\\s+|\\s+$"; "") | ascii_downcase;
+    any($kept[:-1][]; between | test("^[,;/]")) as $list |
+    ([$kept[:-1][] | .name + (if ($list and (between | test("^([,;/&+]|,? ?and|, ?&)$"))) or ($genre != "" and between == "&") then "; " else .joinphrase // "" end)]
+     + [$kept[-1:][] | .name + (.joinphrase // "")] | join("")),
     ($genre != "" and ($kept | length) == ($c | length) and any($c[]; .artist.id | IN($composers[])))' <<<"$json")
 mixed=${artist##*$'\n'}; artist=${artist%$'\n'*}
 

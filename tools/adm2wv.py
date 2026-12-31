@@ -251,7 +251,7 @@ def main():
     artist, album, year = keys.pop("ARTIST", ""), keys.pop("ALBUM", ""), keys.pop("YEAR", "")
     folder = keys.pop("FOLDER", "")
     if artist and album:
-        outdir = os.path.join(outdir, safe(folder or f"{artist} - {album}" + (f" ({year})" if year else "")))
+        outdir = os.path.join(outdir, safe(folder or f"{artist.replace(';', ',')} - {album}" + (f" ({year})" if year else "")))
     common = ["-map_metadata", "-1"]
     if artist:
         common += ["-metadata", f"artist={artist}", "-metadata", f"album_artist={artist}"]
