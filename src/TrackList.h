@@ -31,7 +31,7 @@ typedef NS_ENUM(NSInteger, ListRowKind) {
 @property (nullable) QueueItem *item;            // the item this row is or belongs to
 @property NSUInteger track;                      // ListRowTrack: index of the track
 @property NSUInteger disc;                       // on an album's page: which disc of the set
-@property BOOL inWork;                           // a movement, under its work's heading: indented, so that a single piece after it stands apart
+@property BOOL inWork;                           // a movement, under its work's heading: indented. Other tracks beside works are works themselves and look like them
 @property BOOL playing, past;                    // past: an item before the open one
 @property BOOL found;                            // by the library's search: tinted
 @property BOOL firstFound;                       // the first one found, also where no track is tinted since all were

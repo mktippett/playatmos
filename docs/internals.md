@@ -223,7 +223,8 @@ inside an `.idx` is its own track.
 - **Films while playing** have the title and year of the library; the window's title is the file name.
 - **Works:** neighboring tracks whose titles share the text before a colon ("Quartet No. 9: I.
   Allegro") are grouped under that work in the track list. Movements are indented under
-  their work, so that a single piece after it stands apart.
+  their work; on an album with works, a piece of one track looks like a work's heading (bold, same place), so that it
+  doesn't seem to belong to the work before it. Track numbers stay in one column.
 - **Composers** come from the `COMPOSER` tag, or `SONGWRITER` in a cue sheet (for a track or the album), which
   wins. Without a tag nothing is shown; the genre isn't guessed. Several names are separated by semicolons (a
   comma may be part of a name); dates of birth and death in brackets are left out. One composer for the whole

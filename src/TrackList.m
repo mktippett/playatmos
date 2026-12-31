@@ -50,6 +50,7 @@ static CGFloat rowHeight(ListRow *r) { return r.kind == ListRowItem || r.kind ==
 @end
 @implementation TrackListView {
     NSScrollView *_scroll;
+    BOOL _works;   // some row is a work's heading
     ListTable *_table;
 }
 - (instancetype)initWithFrame:(NSRect)r {
@@ -87,6 +88,8 @@ static CGFloat rowHeight(ListRow *r) { return r.kind == ListRowItem || r.kind ==
 - (void)setRows:(NSArray<ListRow *> *)rows {
     ListRow *was = [self playingRow], *picked = _table.selectedRow >= 0 && _table.selectedRow < (NSInteger)_rows.count ? _rows[(NSUInteger)_table.selectedRow] : nil;
     _rows = [rows copy];
+    _works = NO;
+    for (ListRow *r in _rows) _works |= r.kind == ListRowWork;
     [_table reloadData];   // drops the selection
     for (NSUInteger i = 0; picked && i < _rows.count; i++) {
         ListRow *r = _rows[i];
@@ -121,9 +124,11 @@ static CGFloat rowHeight(ListRow *r) { return r.kind == ListRowItem || r.kind ==
     _table.action = b ? @selector(clicked:) : NULL;
     _table.doubleAction = b ? NULL : @selector(play:);   // else a double click would play twice
 }
+- (BOOL)isPiece:(ListRow *)r { return _works && r.kind == ListRowTrack && !r.inWork; }   // a work of one track
+- (CGFloat)heightOf:(ListRow *)r { return [self isPiece:r] ? kHeading : rowHeight(r); }
 - (CGFloat)naturalHeight {
     CGFloat h = 2 * kPad;
-    for (ListRow *r in _rows) h += rowHeight(r);
+    for (ListRow *r in _rows) h += [self heightOf:r];
     return h;
 }
 
@@ -139,7 +144,7 @@ static CGFloat rowHeight(ListRow *r) { return r.kind == ListRowItem || r.kind ==
 - (void)clear:(id)s { if (self.onClear) self.onClear(); }
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)t { return (NSInteger)_rows.count; }
-- (CGFloat)tableView:(NSTableView *)t heightOfRow:(NSInteger)k { return rowHeight(_rows[(NSUInteger)k]); }
+- (CGFloat)tableView:(NSTableView *)t heightOfRow:(NSInteger)k { return [self heightOf:_rows[(NSUInteger)k]]; }
 - (BOOL)tableView:(NSTableView *)t shouldSelectRow:(NSInteger)k {
     ListRowKind kind = _rows[(NSUInteger)k].kind;
     return kind == ListRowItem || kind == ListRowTrack;
@@ -164,7 +169,7 @@ static NSTextField *label(NSString *s, NSFont *f, NSColor *c) {
     BOOL heading = r.kind != ListRowItem && r.kind != ListRowTrack;
     const CGFloat in = r.inWork ? 20 : 0;
     NSColor *gray = NSColor.secondaryLabelColor, *main = r.past || r.item.problem ? gray : NSColor.labelColor;
-    NSFont *f = [NSFont systemFontOfSize:13 weight:heading || r.playing ? NSFontWeightSemibold : NSFontWeightRegular];
+    NSFont *f = [NSFont systemFontOfSize:13 weight:heading || r.playing || [self isPiece:r] ? NSFontWeightSemibold : NSFontWeightRegular];
     NSView *v = [NSView new];
     v.toolTip = r.item.problem ?: r.kind == ListRowItem ? r.item.url.path : [[NSArray arrayWithObjects:r.title, r.note, nil] componentsJoinedByString:@"\n"];
 
@@ -185,9 +190,9 @@ static NSTextField *label(NSString *s, NSFont *f, NSColor *c) {
     [right setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
     for (NSView *s in @[num, title, right]) { [v addSubview:s]; [s.centerYAnchor constraintEqualToAnchor:v.centerYAnchor].active = YES; }
     [NSLayoutConstraint activateConstraints:@[
-        [num.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:10 + in],
+        [num.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:10],
         [num.widthAnchor constraintEqualToConstant:28],
-        [title.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:heading ? 16 : 48 + in],
+        [title.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:r.kind == ListRowWork ? 48 : heading ? 16 : 48 + in],
         [right.trailingAnchor constraintEqualToAnchor:v.trailingAnchor constant:-18],
         [title.trailingAnchor constraintLessThanOrEqualToAnchor:right.leadingAnchor constant:-12],
     ]];
