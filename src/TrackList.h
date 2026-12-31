@@ -3,6 +3,8 @@
 
 #import <Cocoa/Cocoa.h>
 
+@class LibraryFilter;
+
 NS_ASSUME_NONNULL_BEGIN
 
 /// Something the user opened or queued: a file, a folder or a cue sheet.
@@ -25,9 +27,11 @@ typedef NS_ENUM(NSInteger, ListRowKind) {
 @property ListRowKind kind;
 @property (copy) NSString *title, *detail;       // detail: a time or total, at the right
 @property (copy, nullable) NSString *number, *note;   // note: after the title, in gray
+@property (copy, nullable) NSArray<LibraryFilter *> *links;   // names in the note that can be clicked, on an album's page; may be empty
 @property (nullable) QueueItem *item;            // the item this row is or belongs to
 @property NSUInteger track;                      // ListRowTrack: index of the track
 @property NSUInteger disc;                       // on an album's page: which disc of the set
+@property BOOL inWork;                           // a movement, under its work's heading: indented, so that a single piece after it stands apart
 @property BOOL playing, past;                    // past: an item before the open one
 @property BOOL found;                            // by the library's search: tinted
 @property BOOL firstFound;                       // the first one found, also where no track is tinted since all were
@@ -35,6 +39,7 @@ typedef NS_ENUM(NSInteger, ListRowKind) {
 
 @interface TrackListView : NSView
 @property (copy) void (^onPlay)(ListRow *);      // double-click or Return
+@property (copy, nullable) void (^onLink)(LibraryFilter *);
 @property (copy) void (^onClear)(void);          // Clear Upcoming
 @property (nonatomic, copy) NSArray<ListRow *> *rows;
 @property (readonly) NSView *keyView;            // takes the keyboard

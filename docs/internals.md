@@ -203,7 +203,8 @@ inside an `.idx` is its own track.
   Symphony Orchestra") are not matched, and "Various Artists" is no link.
 - **Composer:** the names in "Composed by …" over the tracks, shown if they are the same for all, are links as well, split by the same rules but judged by the
   composers of all tracks in the library. They show every album with a track by that composer; on the page of one with other composers, too, their tracks are
-  tinted unless there is a search. The names in the track list are no links, and neither are "Traditional" and "Anonymous".
+  tinted unless there is a search. The names in the page's track list are links, too, but look like plain text until the mouse is over them; a click beside
+  a name goes to the row as before. "Traditional" and "Anonymous" are no links, nor are names in the player's list and the queue.
 - **Year and label** on an album's page are links, too. The label is `LABEL`, else `ORGANIZATION`, else `PUBLISHER` (which may be the shop), or `REM LABEL` of
   a cue sheet, which wins. `;` and ` / ` separate several; tracks or discs with different labels give all of them. Names are compared as in a search, ignoring
   capitals, accents and punctuation; other forms of a name are not matched.
@@ -221,7 +222,8 @@ inside an `.idx` is its own track.
   is a source mixed down, `Atmos bed only, 5.1` TrueHD Atmos without DRP. How the audio is served is only in Info.
 - **Films while playing** have the title and year of the library; the window's title is the file name.
 - **Works:** neighboring tracks whose titles share the text before a colon ("Quartet No. 9: I.
-  Allegro") are grouped under that work in the track list.
+  Allegro") are grouped under that work in the track list. Movements are indented under
+  their work, so that a single piece after it stands apart.
 - **Composers** come from the `COMPOSER` tag, or `SONGWRITER` in a cue sheet (for a track or the album), which
   wins. Without a tag nothing is shown; the genre isn't guessed. Several names are separated by semicolons (a
   comma may be part of a name); dates of birth and death in brackets are left out. One composer for the whole

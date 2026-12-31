@@ -91,8 +91,8 @@ typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
 - (NSArray<LibraryFilter *> *)artistsOf:(LibraryAlbum *)album;
 - (nullable LibraryFilter *)yearOf:(LibraryAlbum *)album;
 - (NSArray<LibraryFilter *> *)labelsOf:(LibraryAlbum *)album;
-/// The names in the album's composerOfAll, as for artists; none for "Traditional" or "Anonymous".
-- (NSArray<LibraryFilter *> *)composersOf:(LibraryAlbum *)album;
+/// The names in a composer tag, of a track or a whole album, as for artists; none for "Traditional" or "Anonymous".
+- (NSArray<LibraryFilter *> *)composersIn:(nullable NSString *)tag;
 /// The tracks by the filter's composer; none if that is every track, or for other filters.
 - (NSIndexSet *)tracksOf:(LibraryAlbum *)album by:(nullable LibraryFilter *)filter;
 

@@ -992,10 +992,10 @@ static NSSet<NSString *> *composerTags(LibraryAlbum *a) {
     for (LibraryAlbum *a in _albums) [tags unionSet:composerTags(a)];
     return _composers = [[NameIndex alloc] initWithTags:tags.allObjects];
 }
-- (NSArray<LibraryFilter *> *)composersOf:(LibraryAlbum *)a {
+- (NSArray<LibraryFilter *> *)composersIn:(NSString *)tag {
     NSSet<NSString *> *nobody = [NSSet setWithObjects:@"traditional", @"trad", @"anonymous", @"anon", @"unknown", nil];
     NSMutableArray *r = [NSMutableArray array];
-    for (NameLink *n in [[self composers] linksIn:a.composerOfAll])
+    for (NameLink *n in [[self composers] linksIn:tag])
         if (![n.keys isSubsetOfSet:nobody]) [r addObject:[[LibraryFilter alloc] initWithKind:LibraryFilterComposer name:n.name range:n.range keys:n.keys]];
     return r;
 }

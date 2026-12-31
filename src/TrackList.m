@@ -1,6 +1,7 @@
 #import "TrackList.h"
 
 #import "Films.h"
+#import "LinkLine.h"
 #import "Tracks.h"
 
 @implementation QueueItem
@@ -161,6 +162,7 @@ static NSTextField *label(NSString *s, NSFont *f, NSColor *c) {
 - (NSView *)tableView:(NSTableView *)tv viewForTableColumn:(NSTableColumn *)col row:(NSInteger)k {
     ListRow *r = _rows[(NSUInteger)k];
     BOOL heading = r.kind != ListRowItem && r.kind != ListRowTrack;
+    const CGFloat in = r.inWork ? 20 : 0;
     NSColor *gray = NSColor.secondaryLabelColor, *main = r.past || r.item.problem ? gray : NSColor.labelColor;
     NSFont *f = [NSFont systemFontOfSize:13 weight:heading || r.playing ? NSFontWeightSemibold : NSFontWeightRegular];
     NSView *v = [NSView new];
@@ -183,14 +185,23 @@ static NSTextField *label(NSString *s, NSFont *f, NSColor *c) {
     [right setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
     for (NSView *s in @[num, title, right]) { [v addSubview:s]; [s.centerYAnchor constraintEqualToAnchor:v.centerYAnchor].active = YES; }
     [NSLayoutConstraint activateConstraints:@[
-        [num.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:10],
+        [num.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:10 + in],
         [num.widthAnchor constraintEqualToConstant:28],
-        [title.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:heading ? 16 : 48],
+        [title.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:heading ? 16 : 48 + in],
         [right.trailingAnchor constraintEqualToAnchor:v.trailingAnchor constant:-18],
         [title.trailingAnchor constraintLessThanOrEqualToAnchor:right.leadingAnchor constant:-12],
     ]];
     if (r.note) {   // stays when a long title is cut, but leaves the title some room
-        NSTextField *note = label((NSString *_Nonnull)r.note, [NSFont systemFontOfSize:12], gray);
+        NSView *note;
+        if (r.links) {   // also without any: a text field shows the same gray brighter
+            LinkLine *l = [[LinkLine alloc] initWithSize:12 color:gray lines:1];
+            l.quiet = YES;
+            l.translatesAutoresizingMaskIntoConstraints = NO;
+            [l showText:(NSString *_Nonnull)r.note links:(NSArray *_Nonnull)r.links];
+            __weak TrackListView *ws = self;
+            l.onClick = ^(LibraryFilter *f) { TrackListView *s = ws; if (s.onLink) s.onLink(f); };
+            note = l;
+        } else note = label((NSString *_Nonnull)r.note, [NSFont systemFontOfSize:12], gray);
         [note setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow + 10 forOrientation:NSLayoutConstraintOrientationHorizontal];
         [v addSubview:note];
         NSLayoutConstraint *room = [title.widthAnchor constraintGreaterThanOrEqualToConstant:MIN(ceil(title.intrinsicContentSize.width), 220)];

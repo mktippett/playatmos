@@ -912,6 +912,7 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
             NSString *performer = t.performer && ![t.performer isEqualToString:_cue.performer ?: _seg.albumArtist] ? t.performer : nil;
             r.note = !composers[k].length ? performer : performer && ![performer isEqualToString:composers[k]] ? [NSString stringWithFormat:@"%@ · %@", composers[k], performer] : composers[k];
             r.track = k;
+            r.inWork = work.length > 0;
             r.playing = k == _trackIndex;
         }
     }

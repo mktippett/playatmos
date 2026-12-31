@@ -98,6 +98,18 @@ HOOK = r'''
                 if ([c[@"args"][1] intValue] > 1) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{   // when the grid has been drawn
                     [NSApp postEvent:mouse(YES, 2) atStart:YES]; [NSApp sendEvent:mouse(NO, 2)]; });   // the grid waits for the release
             }
+            if ([k isEqual:@"rowname"]) {   // the mouse, in a row of the page's list; args: row, which name (-1: just after the note, -2: on the title), times
+                NSTableView *v = (NSTableView *)((AlbumPage *)[_library valueForKey:@"_page"]).keyView; NSInteger r = [c[@"args"][0] integerValue], n = [c[@"args"][1] integerValue];
+                [_library.window makeKeyAndOrderFront:nil]; [_library.window layoutIfNeeded];
+                NSView *cell = [v viewAtColumn:0 row:r makeIfNecessary:YES], *line = nil; [cell layoutSubtreeIfNeeded];
+                for (NSView *x in cell.subviews) if ([x isKindOfClass:NSClassFromString(@"LinkLine")]) line = x;
+                NSRect f = n >= 0 ? [(id)line rectOf:[[line valueForKey:@"_links"] objectAtIndex:(NSUInteger)n]] : NSZeroRect;
+                NSPoint at = n >= 0 ? [line convertPoint:NSMakePoint(NSMidX(f), NSMidY(f)) toView:nil] : [cell convertPoint:NSMakePoint(n == -1 ? NSMaxX(line.frame) + 10 : 55, NSMidY(cell.bounds)) toView:nil];
+                if (n < 0 || line) for (int i = 1; i <= [c[@"args"][2] intValue]; i++) for (int up = 1; up >= 0; up--) {   // the table waits for the release, a name gets it afterwards
+                    NSEvent *ev = [NSEvent mouseEventWithType:up ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                        windowNumber:_library.window.windowNumber context:nil eventNumber:0 clickCount:i pressure:up ? 0 : 1];
+                    if (up) [NSApp postEvent:ev atStart:YES]; else [NSApp sendEvent:ev];
+                } }
             if ([k isEqual:@"namehold"]) {   // the page is filled again between press and release, as during a scan
                 NSView *v = [[_library valueForKey:@"_page"] valueForKey:@"_artist"]; [_library.window layoutIfNeeded];
                 NSRect f = [(id)v rectOf:[[v valueForKey:@"_links"] objectAtIndex:0]];
@@ -441,6 +453,15 @@ def cases(t):
             (4.4, 'goback', [], {'page': ''}), (4.6, 'page', [2], {'page': lambda p: p.startswith('One') and '*' not in p}), (4.8, 'goback', [], {}),
             (5, 'search', ['song'], {'albums': ['Mixed']}), (5.2, 'page', [0], {'page': lambda p: '*Song' in p and p.count('*') == 1}),   # the search counts
             (5.4, 'key', ['\x1b'], {'page': ''}), (5.6, 'all', [], {'filter': ''})]],
+        'composers in the track list': [[   # a click beside a name or on a title is not one on the link (that it selects or plays needs the real mouse: the table ignores made-up clicks)
+            (.5, 'library', [f'{t}/comp'], {}), (3, 'page', [1], {'page': lambda p: p.startswith('Mixed') and 'Trio (Ada Bell)' in p}),
+            (4, 'rowname', [3, -1, 1], {}), (4.6, 'state', [], {'filter': '', 'items': [], 'page': lambda p: p.startswith('Mixed')}),
+            (4.8, 'rowname', [4, 0, 1], {}), (5.6, 'state', [], {'albums': ['List', 'Mixed'], 'filter': 'Cy Fox', 'page': '', 'items': []}),
+            (5.8, 'page', [1], {'page': lambda p: '*Song' in p and '*Air' in p and p.count('*') == 2}), (6, 'goback', [], {'page': ''}),
+            (6.2, 'goback', [], {'filter': '', 'page': lambda p: p.startswith('Mixed')}),
+            (7, 'rowname', [0, 0, 1], {}), (7.8, 'state', [], {'albums': ['List', 'Mixed', 'One'], 'filter': 'Ada Bell', 'page': '', 'items': []}),   # on the heading of a work
+            (8, 'goback', [], {'filter': '', 'page': lambda p: p.startswith('Mixed')}),
+            (9, 'rowname', [3, -2, 1], {}), (9.6, 'state', [], {'filter': '', 'page': lambda p: p.startswith('Mixed')})]],
         'search: every track fits': [[   # none is tinted, the first is still selected, and Return plays it
             (.5, 'library', [f'{t}/lib'], {}), (3, 'search', ['part'], {'albums': ['Two']}), (3.2, 'page', [0], {'picked': 0, 'page': lambda p: '*' not in p}),
             (3.6, 'key', ['\r'], {'opening': True}), (6, 'state', [], {'playing': True, 'track': 0})]],

@@ -644,7 +644,8 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     _page.versions = n > 1 ? plural(n, @"Version") : [_lib allVersionsOf:a].count > 1 ? @"Versions" : nil;   // the latter: some were taken out
     _page.search = _search.stringValue;
     _page.marked = [_lib tracksOf:a by:_filter];
-    [_page showAlbum:a artists:[_lib artistsOf:a] year:[_lib yearOf:a] labels:[_lib labelsOf:a] composers:[_lib composersOf:a] cover:[self pictureOf:a] playing:_playingPath track:_playingTrack];
+    Library *lib = _lib;
+    [_page showAlbum:a artists:[_lib artistsOf:a] year:[_lib yearOf:a] labels:[_lib labelsOf:a] composers:^(NSString *tag) { return [lib composersIn:tag]; } cover:[self pictureOf:a] playing:_playingPath track:_playingTrack];
     if (!_versionList.shown) return;
     if (_page.versions) [self fillVersions:(VersionList *)_versionList.contentViewController]; else [_versionList close];
 }

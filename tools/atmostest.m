@@ -54,7 +54,7 @@ int main(int argc, char **argv) { @autoreleasepool {
             for (LibraryFilter *f in [l artistsOf:a]) [names addObject:[NSString stringWithFormat:@"%@ (%lu)", f.name, (unsigned long)[l albumsMatching:@"" within:f order:0 descending:NO].count]];
             printf("names %s | %s\n", a.title.UTF8String, [names componentsJoinedByString:@" + "].UTF8String);
             NSMutableArray *by = [NSMutableArray array];   // composers, likewise; in brackets: which tracks are marked there
-            for (LibraryFilter *f in [l composersOf:a]) {
+            for (LibraryFilter *f in [l composersIn:a.composerOfAll]) {
                 NSMutableArray *shown = [NSMutableArray array];
                 for (LibraryAlbum *x in [l albumsMatching:@"" within:f order:0 descending:NO]) {
                     NSMutableArray *n = [NSMutableArray array];

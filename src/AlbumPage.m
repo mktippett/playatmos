@@ -1,107 +1,7 @@
 #import "AlbumPage.h"
+#import "LinkLine.h"
 #import "TrackList.h"
 #import "Tracks.h"
-
-// The artist, the facts below, or the composer over the tracks, with names that can be clicked. (A text field handles links only while its text can be
-// selected, and then takes the keyboard from the track list.)
-@interface LinkLine : NSView
-- (instancetype)initWithSize:(CGFloat)size color:(NSColor *)color lines:(NSUInteger)lines;
-@property (readonly) NSString *text;
-- (void)showText:(NSString *)text links:(NSArray<LibraryFilter *> *)links;
-@property (copy, nullable) void (^onClick)(LibraryFilter *);
-@property (readonly) NSArray<LibraryFilter *> *links;
-- (nullable LibraryFilter *)linkAt:(NSPoint)p;
-- (NSRect)rectOf:(LibraryFilter *)link;   // its first line; empty if it is cut off
-@end
-@implementation LinkLine {
-    NSTextStorage *_text;
-    NSLayoutManager *_layout;
-    NSTextContainer *_box;
-    LibraryFilter *_pressed;
-    NSFont *_font;
-    NSColor *_color;
-}
-- (instancetype)initWithSize:(CGFloat)size color:(NSColor *)color lines:(NSUInteger)lines {
-    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
-    _font = [NSFont systemFontOfSize:size];
-    _color = color;
-    _links = @[];
-    _text = [NSTextStorage new];
-    _layout = [NSLayoutManager new];
-    _box = [[NSTextContainer alloc] initWithSize:NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX)];
-    _box.lineFragmentPadding = 0;
-    _box.maximumNumberOfLines = lines;
-    _box.lineBreakMode = NSLineBreakByTruncatingTail;
-    [_text addLayoutManager:_layout];
-    [_layout addTextContainer:_box];
-    [self setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
-    [self setContentHuggingPriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationVertical];
-    return self;
-}
-- (NSString *)text { return _text.string; }
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }   // like the covers
-- (void)showText:(NSString *)text links:(NSArray<LibraryFilter *> *)links {
-    NSMutableAttributedString *s = [[NSMutableAttributedString alloc] initWithString:text attributes:@{ NSFontAttributeName: _font, NSForegroundColorAttributeName: _color }];
-    for (LibraryFilter *l in links) [s addAttribute:NSForegroundColorAttributeName value:NSColor.controlAccentColor range:l.range];
-    _links = links;
-    self.toolTip = links.count ? [text stringByAppendingFormat:@"\nClick %@ to see all its albums", links[0].kind == LibraryFilterArtist || links[0].kind == LibraryFilterComposer ? @"a name" : links[0].kind == LibraryFilterLabel ? @"the label" : links.count > 1 ? @"the year or label" : @"the year"] : text;   // the text may be cut off
-    self.accessibilityElement = YES;
-    self.accessibilityRole = NSAccessibilityStaticTextRole;
-    self.accessibilityValue = text;
-    NSMutableArray *actions = [NSMutableArray array];
-    __weak LinkLine *ws = self;
-    for (LibraryFilter *l in links)
-        [actions addObject:[[NSAccessibilityCustomAction alloc] initWithName:[@"Show " stringByAppendingString:l.albums] handler:^BOOL { LinkLine *v = ws; if (v.onClick) v.onClick(l); return YES; }]];
-    self.accessibilityCustomActions = actions;
-    if ([s isEqualToAttributedString:_text]) return;
-    [_text setAttributedString:s];
-    [self invalidateIntrinsicContentSize];
-    [self.window invalidateCursorRectsForView:self];
-    self.needsDisplay = YES;
-}
-- (NSSize)intrinsicContentSize {
-    CGFloat w = ceil(_text.size.width) + 1;
-    _box.size = NSMakeSize(self.bounds.size.width > 0 ? MIN(w, self.bounds.size.width) : w, CGFLOAT_MAX);
-    [_layout ensureLayoutForTextContainer:_box];
-    return NSMakeSize(w, ceil(NSMaxY([_layout usedRectForTextContainer:_box])));
-}
-- (void)setFrameSize:(NSSize)s {
-    BOOL other = s.width != self.frame.size.width;
-    [super setFrameSize:s];
-    if (!other) return;
-    _box.size = NSMakeSize(s.width, CGFLOAT_MAX);
-    [self invalidateIntrinsicContentSize];   // may need another line now
-    [self.window invalidateCursorRectsForView:self];
-    self.needsDisplay = YES;
-}
-- (void)drawRect:(NSRect)r { [_layout drawGlyphsForGlyphRange:[_layout glyphRangeForTextContainer:_box] atPoint:NSZeroPoint]; }
-- (void)eachRectOf:(LibraryFilter *)l do:(void (^)(NSRect))f {
-    NSRange g = NSIntersectionRange([_layout glyphRangeForCharacterRange:l.range actualCharacterRange:NULL], [_layout glyphRangeForTextContainer:_box]);
-    if (g.length) [_layout enumerateEnclosingRectsForGlyphRange:g withinSelectedGlyphRange:NSMakeRange(NSNotFound, 0) inTextContainer:_box usingBlock:^(NSRect r, BOOL *stop) {
-        r = NSIntersectionRect(r, self.bounds);
-        if (!NSIsEmptyRect(r)) f(r);
-    }];
-}
-- (NSRect)rectOf:(LibraryFilter *)link {
-    __block NSRect first = NSZeroRect;
-    [self eachRectOf:link do:^(NSRect r) { if (NSIsEmptyRect(first)) first = r; }];
-    return first;
-}
-- (LibraryFilter *)linkAt:(NSPoint)p {
-    __block LibraryFilter *hit = nil;
-    for (LibraryFilter *l in _links) [self eachRectOf:l do:^(NSRect r) { if (NSPointInRect(p, r)) hit = l; }];
-    return hit;
-}
-- (void)resetCursorRects { for (LibraryFilter *l in _links) [self eachRectOf:l do:^(NSRect r) { [self addCursorRect:r cursor:NSCursor.pointingHandCursor]; }]; }
-- (void)mouseDown:(NSEvent *)e { _pressed = [self linkAt:[self convertPoint:e.locationInWindow fromView:nil]]; }
-- (void)mouseUp:(NSEvent *)e {
-    LibraryFilter *l = _pressed;
-    _pressed = nil;
-    LibraryFilter *now = [self linkAt:[self convertPoint:e.locationInWindow fromView:nil]];   // another object if the page was filled again meanwhile
-    if (l && now && [now.name isEqualToString:l.name] && NSEqualRanges(now.range, l.range) && _onClick) _onClick(now);
-}
-@end
 
 @implementation AlbumPage {
     LinkLine *_artist, *_facts, *_composer;   // _composer: over the tracks, if it is the same for all
@@ -169,6 +69,7 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     _list = [TrackListView new];
     __weak AlbumPage *ws = self;
     _artist.onClick = _facts.onClick = _composer.onClick = ^(LibraryFilter *f) { AlbumPage *s = ws; if (s.onFilter) s.onFilter(f); };
+    _list.onLink = _artist.onClick;
     _list.onPlay = ^(ListRow *r) { AlbumPage *s = ws; if (s.onTrack) s.onTrack(r.disc, r.track); };
     _back = back;
     for (NSView *v in @[back, _cover, words, _composer, _list]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self addSubview:v]; }
@@ -191,7 +92,7 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     return self;
 }
 
-- (void)showAlbum:(LibraryAlbum *)a artists:(NSArray<LibraryFilter *> *)artists year:(LibraryFilter *)year labels:(NSArray<LibraryFilter *> *)labels composers:(NSArray<LibraryFilter *> *)composers cover:(NSImage *)cover playing:(NSString *)path track:(NSUInteger)track {
+- (void)showAlbum:(LibraryAlbum *)a artists:(NSArray<LibraryFilter *> *)artists year:(LibraryFilter *)year labels:(NSArray<LibraryFilter *> *)labels composers:(NSArray<LibraryFilter *> *(^)(NSString *))composers cover:(NSImage *)cover playing:(NSString *)path track:(NSUInteger)track {
     if (![a.paths[0] isEqualToString:_album.paths[0]]) _list.rows = @[];   // another album: from the top, nothing selected
     _album = a;
     _title.stringValue = a.title;
@@ -220,12 +121,14 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     BOOL shown = common && ![common isEqualToString:a.artist ?: @""];
     NSString *by = @"Composed by ";
     [links removeAllObjects];
-    if (shown) for (LibraryFilter *l in composers) [links addObject:[l movedBy:by.length]];
+    if (shown) for (LibraryFilter *l in composers((NSString *_Nonnull)common)) [links addObject:[l movedBy:by.length]];
     [_composer showText:shown ? [by stringByAppendingString:(NSString *_Nonnull)common] : @"" links:[links copy]];
     _composer.hidden = !shown;
     (shown ? _listUnderCover : _listUnderComposer).active = NO;
     (shown ? _listUnderComposer : _listUnderCover).active = YES;
-    _list.rows = [self rowsPlaying:path track:track];
+    NSArray<ListRow *> *rows = [self rowsPlaying:path track:track];
+    for (ListRow *r in rows) if (r.note) r.links = composers((NSString *_Nonnull)r.note);   // the notes here are always composers
+    _list.rows = rows;
 }
 - (NSArray<ListRow *> *)rowsPlaying:(NSString *)path track:(NSUInteger)track {
     NSMutableArray<ListRow *> *rows = [NSMutableArray array];
@@ -261,6 +164,7 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
             ListRow *r = add(ListRowTrack, work.length ? [t[k].title substringFromIndex:work.length + 2] : t[k].title, times ? trackClock(end(k) - t[k].start) : @"");
             r.number = [NSString stringWithFormat:@"%lu", (unsigned long)k + 1];
             r.track = k;
+            r.inWork = work.length > 0;
             r.note = composers[k].length ? composers[k] : nil;
             r.playing = open && k == track;
             r.found = [found containsIndex:before + k];

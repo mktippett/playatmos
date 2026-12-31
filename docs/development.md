@@ -21,6 +21,7 @@ directly with FFmpeg's C API, which is simplest from C/Objective-C.
 - `src/Tracks.[hm]`: cue sheet reader, tracks (cue sheet or chapters) and their grouping into works
 - `src/TrackList.[hm]`: the track list, in the player window, on an album's page and in the queue of the player bar
 - `src/Library.[hm]`: the library's folders, the scan for albums and their index
+- `src/LinkLine.[hm]`: a line of text with names that can be clicked, for the album page and its track list
 - `src/Names.[hm]`: the names within artist and composer tags, for the library's filters
 - `src/Films.[hm]`: title, year, format and picture of a film for the library
 - `src/Posters.[hm]`: film posters from TMDB
