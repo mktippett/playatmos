@@ -1076,6 +1076,7 @@ static const CGFloat kCardHeight = 260, kListMin = 100, kListMax = 380;
     MediaTrack *t = _tracks[k];
     os_log(OS_LOG_DEFAULT, "PlayAtmos: track %lu/%lu at %.3f: %{public}s", (unsigned long)k + 1, (unsigned long)_tracks.count, [self position], t.title.UTF8String);
     [self updateCommands];
+    if (_seg && !_opening) [self updateSubtitle];
     if (![self shownTrack] || _card.hidden) return;   // not ready yet: waitForReady shows it
     [self showCard];
     [self showNowPlaying];
@@ -1096,7 +1097,9 @@ static const CGFloat kCardHeight = 260, kListMin = 100, kListMax = 380;
 }
 // The format as shown on the card, in the bar and under the window's title.
 - (NSString *)formatLine {
-    return _atmosMissed ? [_seg.audioBrief stringByReplacingOccurrencesOfString:@"Dolby Atmos" withString:@"Atmos not recognized by macOS"] : _seg.audioBrief;
+    // Of the current track: an album may have several.
+    NSString *brief = [_seg audioBriefAt:_trackIndex < _tracks.count ? _tracks[_trackIndex].start : 0];
+    return _atmosMissed ? [brief stringByReplacingOccurrencesOfString:@"Dolby Atmos" withString:@"Atmos not recognized by macOS"] : brief;
 }
 - (void)updateSubtitle { _win.subtitle = _note ? [NSString stringWithFormat:@"%@ — %@", _note, [self formatLine]] : [self formatLine]; }
 // A note that has been read for a while makes room again.

@@ -114,8 +114,8 @@ static int parseRange(NSString *spec, long long len, long long *from, long long 
         NSData *body = nil; NSString *type = @"application/octet-stream";
         if ([path isEqualToString:@"/index.m3u8"]) {
             body = [_seg.playlist dataUsingEncoding:NSUTF8StringEncoding]; type = @"application/vnd.apple.mpegurl";
-        } else if ([path isEqualToString:@"/init.mp4"]) {
-            body = _seg.initializationSegment; type = @"video/mp4";
+        } else if ([path hasPrefix:@"/init"] && [path hasSuffix:@".mp4"]) {   // init.mp4, init1.mp4, ...
+            body = [_seg initializationSegment:(NSUInteger)MAX(0, [path substringWithRange:NSMakeRange(5, path.length - 9)].integerValue)]; type = @"video/mp4";
         } else if ([path hasPrefix:@"/seg"] && [path hasSuffix:@".m4s"]) {
             NSUInteger k = (NSUInteger)[[path substringWithRange:NSMakeRange(4, path.length - 8)] integerValue];
             body = [_seg mediaSegment:k]; type = @"video/iso.segment";

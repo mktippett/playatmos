@@ -266,6 +266,8 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
         shutil.move(f'{t}/x.flac', f'{m}/flac/{n}.flac')
         make(f'{m}/both/{n}.flac', layout='stereo', title=f'S{n}', album='Both', artist='B', track=n)
         make(f'{m}/mixed/{n}.flac', layout=('5.1', 'stereo')[n - 1], album='Mixed')
+    for n, (rate, layout) in enumerate(((44100, '5.1'), (96000, '5.1'), (96000, 'stereo')), 1):   # but numbered, and of one album
+        make(f'{m}/rates/{n}.flac', layout=layout, rate=rate, bits=24, title=f'R{n}', album='Rates', artist='E', track=n)
     make(f'{m}/both/1.wav', layout='stereo', album='Both')   # fewer: a leftover
     make(f'{m}/high/1.wv', album='High', artist='C')
     for n in (1, 2, 3):   # the tracks, not the one file of another type
@@ -275,7 +277,8 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     os.chmod(f'{m}/locked', 0)
     s = scan(mi, m)
     check('formats', [(a[1], a[3], a[4], a[5], a[6]) for a in s['albums']],
-          [('Flac', '2', '2.0', 'cover', '5.1 · 48 kHz'), ('Both', '2', '2.0', '-', 'Stereo · 48 kHz'), ('High', '0', '1.0', '-', '7.1.4 · 48 kHz'), ('Stray', '3', '3.0', '-', 'Stereo · 48 kHz')])
+          [('Flac', '2', '2.0', 'cover', '5.1 · 48 kHz'), ('Both', '2', '2.0', '-', 'Stereo · 48 kHz'), ('High', '0', '1.0', '-', '7.1.4 · 48 kHz'), ('Stray', '3', '3.0', '-', 'Stereo · 48 kHz'), ('Rates', '3', '3.0', '-', '5.1 and Stereo · 44.1 and 96 kHz')])
+    check('formats: starts of tracks in several rates', s['starts'][f'{m}/rates'], [0, 1, 2])
     check('formats: problems', sorted(p.split(' (')[0] for p in s['problems']),
           ["locked: the folder can't be read", "mixed: 5.1 at 48 kHz and Stereo at 48 kHz can't be played as one album"])
     os.chmod(f'{m}/locked', 0o755)
@@ -437,6 +440,9 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     album('Set/disc1', title='Set')                  # alike, but a set
     album('Set/disc2', title='Set')
     album('whole', n=4, title='Set', layout='5.1')   # the same on one disc
+    for d, rates in (('low', (44100, 44100)), ('blend', (44100, 96000)), ('top', (96000, 96000))):   # the blend between the others
+        for n, rate in enumerate(rates, 1):
+            jobs.append((f'{v}/{d}/{n}.flac', '5.1', 1, dict(rate=rate, bits=24, title=f'B{n}', album='Blend', artist='Eve Hale', track=n)))
     with ThreadPoolExecutor(4) as ex:
         list(ex.map(lambda j: make(j[0], j[1], j[2], **j[3]), jobs))
     for k in (1, 2):
@@ -446,11 +452,12 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     s = scan(vi, v, arg0=v)
     best = ['twelve | 7.1.4 · WavPack · 48 kHz', 'six-hi24 | 5.1 · FLAC · 96 kHz · 24-bit', 'six-hi | 5.1 · FLAC · 96 kHz · 16-bit', 'six | 5.1 · FLAC · 48 kHz', 'stereo | Stereo · FLAC · 48 kHz']
     cut = lambda g: [x if '96 kHz' in x else x.rsplit(' · ', 1)[0] for x in g]   # the depth of the others is up to FFmpeg
-    check('versions: which are listed', listed(s), sorted(['twelve', 'three', 'long', 'near2', 'other', 'va2', 'va3', 'whole']))   # near2: the newer files
+    check('versions: which are listed', listed(s), sorted(['twelve', 'three', 'long', 'near2', 'other', 'va2', 'va3', 'whole', 'top']))   # near2: the newer files
     got = short(s)
     check('versions: the best first', cut(got.get('twelve', [])), best)
     check('versions: groups', sorted(sorted(x.split(' | ')[0] for x in g) for g in got.values()),
-          sorted([sorted(x.split(' | ')[0] for x in best), ['near', 'near2'], ['va1', 'va2'], ['Set/disc1', 'whole']]))
+          sorted([sorted(x.split(' | ')[0] for x in best), ['near', 'near2'], ['va1', 'va2'], ['Set/disc1', 'whole'], ['blend', 'low', 'top']]))
+    check('versions: several rates', got.get('top'), ['top | 5.1 · FLAC · 96 kHz · 24-bit', 'blend | 5.1 · FLAC · 44.1 and 96 kHz · 24-bit', 'low | 5.1 · FLAC · 44.1 kHz · 24-bit'])
     for q, want in (('5.1 same', 'six-hi24'), ('norse', 'six'), ('stereo same', 'stereo'), ('same bell', 'twelve')):
         check(f'versions: search {q!r} shows one that fits', want in listed(scan(vi, search=q)), True)
     check('versions: no more than one of them', [x for x in listed(scan(vi, search='same bell')) if x.startswith(('six', 'st', 'tw'))], ['twelve'])
@@ -479,7 +486,7 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     with open(f'{vi}/index.plist', 'wb') as f:
         plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
     n = scan(vi, arg0=v)
-    check('versions: older index', (n['known'], n['versions']), (len(s['albums']) + 4 + 3, s['versions']))
+    check('versions: older index', (n['known'], n['versions']), (len(s['albums']) + 4 + 3 + 2, s['versions']))
     with open(f'{vi}/versions.plist', 'w') as f:
         f.write('garbage')
     check('versions: damaged choices are ignored', first(scan(vi, arg0=v)), names5)

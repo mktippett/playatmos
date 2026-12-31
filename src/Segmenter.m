@@ -57,6 +57,13 @@ typedef struct {
     // Folder played as an album (nil for a single file).  Segments are filled from
     // whichever tracks they span; _fmt is the first track.
     Album *_folderAlbum;
+    // Tracks of different formats: _folderAlbum is only the first stretch of _wholeAlbum (else the same). Each of the
+    // others has a Segmenter of its own; the playlist joins them.
+    Album *_wholeAlbum;
+    NSArray<Segmenter *> *_later;
+    double _from;         // of such a later one: when it starts, in the whole album
+    BOOL _isLater;
+    NSString *_audioBrief, *_audioSummary;   // of the own stretch only; the properties cover all
     CueSheet *_sheet;                    // beside a disc image: its names go before the disc's text
     NSArray<MediaTrack *> *_discTracks;  // of a disc image: the disc's times, names from the sheet or the disc
     SACDisc *_sacd;   // disc image (nil otherwise): reads itself too; _fmt only describes it
@@ -188,13 +195,25 @@ static int audioScore(const AVStream *s) {
     return nil;
 }
 
+// Of a stretch after the first.
+- (nullable instancetype)initWithStretch:(Album *)stretch rearSpeakers:(BOOL)rear message:(NSString **)message {
+    if (!(self = [super init])) return nil;
+    _isLater = YES;
+    _folderAlbum = _wholeAlbum = stretch;
+    _from = stretch.parts[0]->start;
+    _path = stretch.parts[0]->path;
+    _rearSpeakers = rear;
+    return (*message = [self open]) ? nil : self;
+}
+
 - (NSString *)open {
     av_log_set_level(AV_LOG_ERROR);
     BOOL isDir = NO;
-    if ([NSFileManager.defaultManager fileExistsAtPath:_path isDirectory:&isDir] && isDir) {
+    if (!_isLater && [NSFileManager.defaultManager fileExistsAtPath:_path isDirectory:&isDir] && isDir) {
         NSString *single = nil, *e = nil;
-        _folderAlbum = [Album albumInFolder:_path single:&single message:&e];
-        if (!_folderAlbum && !single) return e;
+        _wholeAlbum = [Album albumInFolder:_path single:&single message:&e];
+        if (!_wholeAlbum && !single) return e;
+        _folderAlbum = _wholeAlbum.stretches[0];
         _path = single ?: _folderAlbum.parts[0]->path;
     }
     NSString *problem = nil;
@@ -288,14 +307,14 @@ static int audioScore(const AVStream *s) {
     }
 
     _hasVideo = _v.st >= 0;
-    FileTags *tags = [[FileTags alloc] initWithFormat:_fmt path:_path];
+    FileTags *tags = _isLater ? nil : [[FileTags alloc] initWithFormat:_fmt path:_path];
     _title = tags.title; _artist = tags.artist; _albumArtist = tags.albumArtist; _album = tags.album; _composer = tags.composer;
     _year = tags.year ?: folderYear(_path.stringByDeletingLastPathComponent);
     _coverArt = tags.coverArt; _coverFile = tags.coverFile;
     [self describeBrief];
     _duration = _fmt->duration > 0 ? _fmt->duration / (double)AV_TIME_BASE : 0;
     if (_folderAlbum) {
-        _duration = _folderAlbum.samples / (double)_folderAlbum.rate;
+        _duration = _wholeAlbum.duration;
         AlbumPart *p = _folderAlbum.parts[0];
         _album = p->album ?: _folderAlbum.folder.lastPathComponent;
         _title = _album;
@@ -303,7 +322,7 @@ static int audioScore(const AVStream *s) {
         _artist = _albumArtist = p->albumArtist ?: p->artist;
         // Tracks of different years (a compilation) have none in common: then the folder's, as in the library.
         NSMutableSet *years = [NSMutableSet set];
-        for (AlbumPart *q in _folderAlbum.parts) if (q->year) [years addObject:q->year];
+        for (AlbumPart *q in _wholeAlbum.parts) if (q->year) [years addObject:q->year];
         _year = years.count == 1 ? years.anyObject : folderYear(_folderAlbum.folder);
     }
     if (_sacd) {
@@ -316,11 +335,20 @@ static int audioScore(const AVStream *s) {
     if (_duration <= 0) return @"File has unknown duration.";
     [self buildSegments];
     [self findOrigin];
-    [self writePlaylist];
     [self prepareSilence];
     _cache = [NSCache new];
     _cache.countLimit = 6;
     if (![self buildInit]) return @"Could not generate MP4 initialization segment.";
+    NSMutableArray<Segmenter *> *later = [NSMutableArray array];
+    for (NSUInteger i = 1; i < (_isLater ? 0 : _wholeAlbum.stretches.count); i++) {
+        NSString *e = nil;
+        Segmenter *s = [[Segmenter alloc] initWithStretch:_wholeAlbum.stretches[i] rearSpeakers:_rearSpeakers message:&e];
+        if (!s) return e;
+        [later addObject:s];
+    }
+    _later = later;
+    if (_isLater) return nil;   // the first one has the names and the playlist
+    [self writePlaylist];
     _fileInfo = [self describeFile];
     NSMutableArray *ch = [NSMutableArray array];
     for (unsigned i = 0; i < _fmt->nb_chapters; i++) {
@@ -335,10 +363,10 @@ static int audioScore(const AVStream *s) {
     }
     if (_folderAlbum) {
         [ch removeAllObjects];
-        for (AlbumPart *p in _folderAlbum.parts) {
+        for (AlbumPart *p in _wholeAlbum.parts) {
             MediaTrack *t = [[MediaTrack alloc] initWithNumber:(int)ch.count + 1 title:p->title
                                                      performer:[p->artist isEqualToString:_artist ?: @""] ? nil : p->artist
-                                                         start:p->first / (double)_folderAlbum.rate];
+                                                         start:p->start];
             t.composer = p->composer;
             [ch addObject:t];
         }
@@ -384,7 +412,7 @@ static int audioScore(const AVStream *s) {
     [s appendFormat:@"Album      %@\n", _album];
     if (_artist) [s appendFormat:@"Artist     %@\n", _artist];
     NSMutableArray<NSString *> *composers = [NSMutableArray array];
-    for (AlbumPart *p in _folderAlbum.parts) [composers addObject:composerNames(p->composer) ?: @""];
+    for (AlbumPart *p in _wholeAlbum.parts) [composers addObject:composerNames(p->composer) ?: @""];
     if (_discTracks) {
         [composers addObjectsFromArray:trackComposers(_discTracks, _composer)];
         while (composers.count < _discTracks.count) [composers addObject:@""];
@@ -401,13 +429,17 @@ static int audioScore(const AVStream *s) {
     if (_folderAlbum) [s appendFormat:@"Folder     %@\n", _folderAlbum.folder];
     [s appendFormat:@"Duration   %@\n", hms(_duration)];
     if (_coverFile) [s appendFormat:@"Cover      %@ (from folder)\n", _coverFile];
-    [s appendFormat:@"\nPlaying\n  Format   %@\n  Audio    %@\n  Served   as one HLS stream, %lu segments of about %.0f s\n",
-                     _audioBrief, _audioSummary, (unsigned long)_nseg, kTargetSegmentSeconds];
+    [s appendString:@"\nPlaying\n"];
+    for (Segmenter *g in [self stretches]) {
+        if (_later.count) [s appendFormat:@"  From     %@\n", hms(g->_from)];
+        [s appendFormat:@"  Format   %@\n  Audio    %@\n", g->_audioBrief, g->_audioSummary];
+    }
+    [s appendFormat:@"  Served   as one HLS stream, %lu segments of about %.0f s\n", (unsigned long)self.segmentCount, kTargetSegmentSeconds];
     [s appendFormat:@"\nTracks (%lu)\n", (unsigned long)composers.count];
     int n = 0;
-    for (AlbumPart *p in _folderAlbum.parts) {
+    for (AlbumPart *p in _wholeAlbum.parts) {
         NSString *by = common ? @"" : composers[(NSUInteger)n];
-        [s appendFormat:@"  %2d  %@  %@%@%@  (%@)\n", n + 1, hms(p->first / (double)_folderAlbum.rate), p->title, by.length ? @" — " : @"", by, p->path.lastPathComponent];
+        [s appendFormat:@"  %2d  %@  %@%@%@  (%@)\n", n + 1, hms(p->start), p->title, by.length ? @" — " : @"", by, p->path.lastPathComponent];
         n++;
     }
     for (MediaTrack *t in _discTracks) {
@@ -551,15 +583,32 @@ static const int64_t kTrackGapUs = 15000000;
     if (us < _starts[1] && us < _end) _origin = us;
 }
 
-- (void)writePlaylist {
+- (double)lengthOf:(NSUInteger)i {
+    int64_t s0 = i == 0 ? _origin : _starts[i];
+    int64_t s1 = i + 1 < _nseg ? _starts[i + 1] : _end;
+    return (s1 - s0) / (double)AV_TIME_BASE;
+}
+- (double)longestSegment {
+    double r = 0;
+    for (NSUInteger i = 0; i < _nseg; i++) r = MAX(r, [self lengthOf:i]);
+    return r;
+}
+- (NSString *)entriesFrom:(NSUInteger)first {
     NSMutableString *m = [NSMutableString string];
-    double maxDur = 0;
-    for (NSUInteger i = 0; i < _nseg; i++) {
-        int64_t s0 = i == 0 ? _origin : _starts[i];
-        int64_t s1 = i + 1 < _nseg ? _starts[i + 1] : _end;
-        double d = (s1 - s0) / (double)AV_TIME_BASE;
-        maxDur = MAX(maxDur, d);
-        [m appendFormat:@"#EXTINF:%.6f,\nseg%lu.m4s\n", d, (unsigned long)i];
+    for (NSUInteger i = 0; i < _nseg; i++)
+        [m appendFormat:@"#EXTINF:%.6f,\nseg%lu.m4s\n", [self lengthOf:i], (unsigned long)(first + i)];
+    return m;
+}
+// Where the format changes, a discontinuity with an init segment of its own. AVPlayer plays on without a gap if only the
+// sample rate changes (measured).
+- (void)writePlaylist {
+    NSMutableString *m = [[self entriesFrom:0] mutableCopy];
+    double maxDur = [self longestSegment];
+    NSUInteger n = _nseg, i = 0;
+    for (Segmenter *s in _later) {
+        [m appendFormat:@"#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"init%lu.mp4\"\n%@", (unsigned long)++i, [s entriesFrom:n]];
+        maxDur = MAX(maxDur, [s longestSegment]);
+        n += s->_nseg;
     }
     _playlist = [NSString stringWithFormat:
                  @"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n"
@@ -645,12 +694,28 @@ static const int64_t kTrackGapUs = 15000000;
         _audioSummary = [_audioSummary stringByAppendingFormat:@" (silence added before audio starts at %.2f s)", _firstAudioUs / 1e6];
 }
 
-- (NSUInteger)segmentCount { return _nseg; }
+- (NSArray<Segmenter *> *)stretches { return [@[self] arrayByAddingObjectsFromArray:_later ?: @[]]; }
+- (NSUInteger)segmentCount { NSUInteger n = _nseg; for (Segmenter *s in _later) n += s->_nseg; return n; }
+- (NSString *)audioBrief {
+    NSMutableOrderedSet *all = [NSMutableOrderedSet orderedSetWithObject:_audioBrief];
+    for (Segmenter *s in _later) [all addObject:s->_audioBrief];
+    return [all.array componentsJoinedByString:@", then "];
+}
+- (NSString *)audioBriefAt:(double)t {
+    NSString *r = _audioBrief;
+    for (Segmenter *s in _later) if (t >= s->_from - 0.001) r = s->_audioBrief;
+    return r;
+}
+- (NSString *)audioSummary {
+    NSMutableOrderedSet *all = [NSMutableOrderedSet orderedSetWithObject:_audioSummary];
+    for (Segmenter *s in _later) [all addObject:s->_audioSummary];
+    return [all.array componentsJoinedByString:@", then "];
+}
 - (BOOL)drpRendering { return _drp; }
-- (BOOL)sendsPCM714 { return _dec.is714; }
+- (BOOL)sendsPCM714 { for (Segmenter *s in _later) if (s->_dec.is714) return YES; return _dec.is714; }
 - (double)preferredForwardBuffer { return _drp ? 15 : 0; }
 - (NSString *)playlist { return _playlist; }
-- (NSData *)initializationSegment { return _init; }
+- (NSData *)initializationSegment:(NSUInteger)i { return i ? i <= _later.count ? _later[i - 1]->_init : nil : _init; }
 
 // Matroska only: YES when a time is at or past the video track's last indexed keyframe.  With a
 // still picture as video, or a video that ends long before the audio, FFmpeg's seek on the
@@ -1455,7 +1520,11 @@ static int memWrite(void *opaque, const uint8_t *buf, int size) {
 
 // --- Media segment: moof (one traf per track) + mdat, written directly.
 - (NSData *)mediaSegment:(NSUInteger)k {
-    if (k >= _nseg) return nil;
+    if (k >= _nseg) {
+        k -= _nseg;
+        for (Segmenter *s in _later) { if (k < s->_nseg) return [s mediaSegment:k]; k -= s->_nseg; }
+        return nil;
+    }
     NSData *cached = [_cache objectForKey:@(k)];
     if (cached) return cached;
 

@@ -126,7 +126,9 @@ int main(int argc, char **argv) { @autoreleasepool {
             if (L.length) [pl appendFormat:@"%@\n", L];
         }
         [pl writeToFile:[dir stringByAppendingPathComponent:@"index.m3u8"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
-        [s.initializationSegment writeToFile:[dir stringByAppendingPathComponent:@"init.mp4"] atomically:YES];
+        NSData *init;
+        for (NSUInteger i = 0; (init = [s initializationSegment:i]); i++)
+            [init writeToFile:[dir stringByAppendingPathComponent:i ? [NSString stringWithFormat:@"init%lu.mp4", (unsigned long)i] : @"init.mp4"] atomically:YES];
         for (NSUInteger k = first; k < first + n && k < s.segmentCount; k++) {
             NSDate *ts = [NSDate date];
             NSData *d = [s mediaSegment:k];

@@ -13,8 +13,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface Segmenter : NSObject
 
-/// `path` is a media file, or a folder of lossless tracks (WavPack, FLAC, WAV or DSF, all in one
-/// format), which plays as one gapless album with the tracks as chapters.  So does an SACD disc image (.iso).
+/// `path` is a media file, or a folder of lossless tracks (WavPack, FLAC, WAV or DSF), which plays
+/// as one gapless album with the tracks as chapters; their format may change between them.  So does an SACD disc image (.iso).
 + (nullable instancetype)segmenterWithPath:(NSString *)path error:(NSError **)error;
 /// rear: the output device has rear speakers besides the side ones, so the back pair of quad goes there (else to the
 /// surrounds, like any 5.1).
@@ -38,7 +38,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) BOOL sendsPCM714;   // 12-channel PCM, which many output devices refuse
 /// What is heard and what it comes from, the same everywhere in the app: "7.1.4 · WavPack · 96 kHz · 24-bit",
 /// "7.1 → 5.1 · FLAC · 48 kHz · 24-bit", "Dolby Atmos · E-AC-3 · 768 kb/s".
+/// Of an album whose format changes: one after the other, each once.
 @property (readonly) NSString *audioBrief;
+/// What is heard at this player time.
+- (NSString *)audioBriefAt:(double)t;
 /// Container tags (Matroska TITLE/ARTIST/ALBUM), nil when absent.
 @property (readonly, nullable) NSString *title, *artist, *album;
 /// For a file that is shown as an album (one with tracks); `artist` is for a single song.
@@ -65,7 +68,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) NSString *fileInfo;
 
 - (NSString *)playlist;
-- (nullable NSData *)initializationSegment;
+/// For each stretch of one format, from 0 on; nearly always there is only one.
+- (nullable NSData *)initializationSegment:(NSUInteger)stretch;
 - (nullable NSData *)mediaSegment:(NSUInteger)index;
 
 @end

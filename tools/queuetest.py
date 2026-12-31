@@ -253,6 +253,9 @@ def media(tmp):
         for n in (1, 2):
             sh('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'anoisesrc=r=48000:d=5:a=0.01,pan={layout}|' + '|'.join(f'c{i}=c0' for i in range({'stereo': 2, '5.1': 6}[layout])),
                '-metadata', 'album=Same', '-metadata', f'artist={artist}', '-metadata', f'title=S{n}', '-metadata', f'track={n}', f'{tmp}/vers/{d}/{n}.flac')
+    os.makedirs(f'{tmp}/rates/Rates')
+    for n, rate in enumerate((44100, 44100, 96000), 1):
+        sh('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'sine=300:r={rate}:d=5', '-metadata', 'album=Rates', '-metadata', f'title=R{n}', '-metadata', f'track={n}', '-sample_fmt', 's16', f'{tmp}/rates/Rates/{n}.flac')
     make('filt/a/Solo/1.flac', 5, ['album=Solo', 'artist=Moe, Kit', 'track=1'])
     make('filt/b/Kit/1.flac', 5, ['album=Kit', 'artist=Kit', 'track=1'])   # splits the other's name
     make('comp/One/1.flac', 5, ['title=X', 'composer=Ada Bell (1801-1870)', 'album=One', 'artist=P', 'track=1'])
@@ -302,6 +305,13 @@ def cases(t):
             (11, 'next', [], {'cur': 1, 'opening': True}),
             (13, 'state', [], {'cur': 1, 'playing': True, 'rows': 'iiQii'}),
             (13.2, 'clear', [], {'items': ['Quartets (1974)', 'a2.flac'], 'rows': 'ii'})]],
+        'several sample rates': [[   # one item; the format shown is that of the track
+            (.5, 'library', [f'{t}/rates'], {}), (3, 'page', [0], {'albums': ['Rates'], 'page': lambda p: 'Mono · 44.1 and 96 kHz' in p}), (3.2, 'page', [-1], {}),
+            (3.4, 'open', [0, False], {'items': ['Rates']}),
+            (5.5, 'state', [], {'track': 0, 'playing': True, 'sub': lambda x: x.startswith('Mono · FLAC · 44.1 kHz')}),
+            (5.7, 'bar', ['next'], {'track': 1}), (9.7, 'state', [], {'track': 1, 'bar': lambda b: 'FLAC · 44.1 kHz' in b}),
+            (12.5, 'state', [], {'items': ['Rates'], 'track': 2, 'playing': True, 'bar': lambda b: 'FLAC · 96 kHz' in b, 'sub': lambda x: x.startswith('Mono · FLAC · 96 kHz')}),   # played into it
+            (12.7, 'bar', ['prev'], {}), (13.7, 'state', [], {'playing': True, 'sub': lambda x: '96 kHz' in x or '44.1 kHz' in x})]],
         'folder of folders': [[
             (.5, 'ask', ['open'], {}), (2, 'choose', [f'{t}/set/Box'], {}),
             (3.5, 'state', [], {'panel': 'Box', 'asks': lambda m: '“Box” has no tracks' in m, 'items': []}),   # goes on in there

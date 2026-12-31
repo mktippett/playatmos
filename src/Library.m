@@ -619,15 +619,45 @@ static NSString *fileSignature(NSString *path, struct stat *s) {
     if (_jobs.count >= 16) [self runJobs];   // not only at the end: listing a large library takes a while
 }
 
+static NSString *codecOf(AlbumPart *p) { return p->codec == AV_CODEC_ID_WAVPACK ? @"WavPack" : p->codec == AV_CODEC_ID_FLAC ? @"FLAC" : @"WAV"; }
+static NSString *layoutOf(AlbumPart *p) { return !p->heights ? layoutBrief(&p->layout) : p->layout.nb_channels == 10 ? @"5.1.4" : @"7.1.4"; }
+// "44.1, 88.2 and 96"
+static NSString *listed(NSArray<NSString *> *a) {
+    if (a.count < 2) return a.firstObject ?: @"";
+    return [NSString stringWithFormat:@"%@ and %@", [[a subarrayWithRange:NSMakeRange(0, a.count - 1)] componentsJoinedByString:@", "], a.lastObject];
+}
+// Of an album whose tracks have different formats, from the first track of each stretch: "5.1 · 44.1 and 96 kHz",
+// with details "5.1 · FLAC · 44.1 and 96 kHz · 24-bit". They are all of one file type.
+static NSString *mixedFormat(NSArray<AlbumPart *> *firsts, BOOL details) {
+    NSMutableOrderedSet<NSString *> *layouts = [NSMutableOrderedSet orderedSet];
+    NSMutableSet<NSNumber *> *rates = [NSMutableSet set], *bits = [NSMutableSet set];
+    const BOOL dsd = firsts[0]->dsf.bitRate > 0;
+    for (AlbumPart *p in firsts) {
+        [layouts addObject:layoutOf(p)];
+        [rates addObject:@(dsd ? dsdMultiple(p->dsf.bitRate) : p->rate)];
+        if (p->bits > 0) [bits addObject:@(p->bits)];
+    }
+    NSArray<NSString *> *(^text)(NSSet<NSNumber *> *, NSString *, double) = ^(NSSet<NSNumber *> *s, NSString *form, double by) {
+        NSMutableArray *r = [NSMutableArray array];
+        for (NSNumber *n in [s.allObjects sortedArrayUsingSelector:@selector(compare:)]) [r addObject:[NSString stringWithFormat:form, n.doubleValue / by]];
+        return r;
+    };
+    NSMutableArray *f = [NSMutableArray arrayWithObject:listed(layouts.array)];
+    if (dsd) { [f addObject:listed(text(rates, @"DSD%.0f", 1))]; return [f componentsJoinedByString:@" · "]; }
+    if (details) [f addObject:codecOf(firsts[0])];
+    [f addObject:[listed(text(rates, @"%.4g", 1000)) stringByAppendingString:@" kHz"]];
+    if (details && bits.count) [f addObject:[listed(text(bits, @"%.0f", 1)) stringByAppendingString:@"-bit"]];
+    return [f componentsJoinedByString:@" · "];
+}
 static NSString *formatOf(AlbumPart *p) {
     if (p->dsf.bitRate) return [NSString stringWithFormat:@"%@ · DSD%d", layoutBrief(&p->layout), dsdMultiple(p->dsf.bitRate)];
-    return [NSString stringWithFormat:@"%@ · %.4g kHz", !p->heights ? layoutBrief(&p->layout) : p->layout.nb_channels == 10 ? @"5.1.4" : @"7.1.4", p->rate / 1000.0];
+    return [NSString stringWithFormat:@"%@ · %.4g kHz", layoutOf(p), p->rate / 1000.0];
 }
 // In the order of the player's format line (describeBrief in Segmenter.m).
 static NSString *detailsOf(AlbumPart *p) {
     if ([SACDisc isImage:p->path]) return [layoutBrief(&p->layout) stringByAppendingString:@" · SACD · DSD64"];
     if (p->dsf.bitRate) return formatOf(p);
-    NSString *codec = p->codec == AV_CODEC_ID_WAVPACK ? @"WavPack" : p->codec == AV_CODEC_ID_FLAC ? @"FLAC" : @"WAV", *f = formatOf(p);
+    NSString *codec = codecOf(p), *f = formatOf(p);
     NSUInteger i = [f rangeOfString:@" · "].location;
     NSString *s = [NSString stringWithFormat:@"%@ · %@%@", [f substringToIndex:i], codec, [f substringFromIndex:i]];
     return p->bits > 0 ? [s stringByAppendingFormat:@" · %d-bit", p->bits] : s;
@@ -693,7 +723,7 @@ static NSString *detailsOf(AlbumPart *p) {
         [titles addObject:q->title];
         [composers addObject:composerNames(q->composer) ?: @""];
         composed |= [composers.lastObject length] > 0;
-        [starts addObject:@(q->first / (double)al.rate)];
+        [starts addObject:@(q->start)];
         if (q->albumArtist ?: q->artist) [artists addObject:q->albumArtist ?: q->artist];
         if (q->year) [years addObject:q->year];
         if (q->label) [labels addObject:q->label];
@@ -704,10 +734,24 @@ static NSString *detailsOf(AlbumPart *p) {
         cover = [[FileTags alloc] initWithFormat:f path:p->path].coverArt;
         avformat_close_input(&f);
     }
-    return [self albumWith:folder folder:folder date:newest title:p->album ?: folder.lastPathComponent
+    LibraryAlbum *r = [self albumWith:folder folder:folder date:newest title:p->album ?: folder.lastPathComponent
                     artist:artists.count > 1 ? @"Various Artists" : artists.anyObject
                       year:years.count == 1 ? years.anyObject : nil label:joinLabels(labels)
-                    tracks:titles starts:starts composers:composed ? composers : @[] composer:nil duration:al.samples / (double)al.rate part:p cover:cover signature:signature];
+                    tracks:titles starts:starts composers:composed ? composers : @[] composer:nil duration:al.duration part:p cover:cover signature:signature];
+    if (al.stretches.count == 1) return r;
+    // Among versions the averages count: better than one that is all in the lowest format, worse than one all in the highest.
+    double channels = 0, rate = 0, bits = 0;
+    NSMutableArray<AlbumPart *> *firsts = [NSMutableArray array];
+    for (Album *s in al.stretches) {
+        AlbumPart *q = s.parts[0];
+        const double share = s.duration / al.duration;
+        [firsts addObject:q];
+        channels += share * q->layout.nb_channels; rate += share * (q->dsf.bitRate ?: q->rate); bits += share * q->bits;
+    }
+    NSMutableDictionary *d = [r.dictionary mutableCopy];
+    d[@"format"] = mixedFormat(firsts, NO); d[@"details"] = mixedFormat(firsts, YES);
+    d[@"channels"] = @((NSInteger)(channels + 1e-6)); d[@"rate"] = @((NSInteger)rate); d[@"bits"] = @((NSInteger)(bits + 1e-6));
+    return [[LibraryAlbum alloc] initWithDictionary:d];
 }
 
 - (nullable LibraryAlbum *)albumWith:(NSString *)path folder:(NSString *)folder date:(NSDate *)newest title:(NSString *)title artist:(nullable NSString *)artist

@@ -125,6 +125,23 @@ AlbumPart *probePart(NSString *path) {
     // Opened on demand, few at a time: apps have a low open-file limit.
     NSMutableDictionary<NSNumber *, TrackReader *> *_readers;
     DSDStream *_dsd;   // reads .dsf files instead
+    NSArray<Album *> *_stretches;   // nil: all in one format
+}
+
+static const NSUInteger kMaxStretches = 32;   // each keeps a few files open, and apps have a low limit
+
+// With heights all play as 7.1.4, whatever the order of their channels in the file. "5.1" and "5.1(side)" are the
+// same to the listener, and many albums mix them: each track's decoder puts its surrounds in the same place.
+static BOOL sameFormat(AlbumPart *a, AlbumPart *b) {
+    return a->rate == b->rate && a->dsf.bitRate == b->dsf.bitRate && a->heights == b->heights
+        && (a->heights || [layoutBrief(&a->layout) isEqualToString:layoutBrief(&b->layout)]);
+}
+// The difference first: in the library's list the end is cut off.
+static NSString *differ(AlbumPart *a, AlbumPart *b) {
+    NSString *(^is)(AlbumPart *) = ^(AlbumPart *x) { return x->dsf.bitRate ? [NSString stringWithFormat:@"%@ DSD%d", layoutBrief(&x->layout), dsdMultiple(x->dsf.bitRate)]
+        : [NSString stringWithFormat:@"%@ at %.4g kHz", x->heights ? @"7.1.4" : layoutBrief(&x->layout), x->rate / 1000.0]; };
+    return [NSString stringWithFormat:@"%@ and %@ can't be played as one album (“%@” and “%@”), unless all tracks have the same album tag and a track number of their own.",
+            is(a), is(b), a->path.lastPathComponent, b->path.lastPathComponent];
 }
 
 // Composers from the folder's album.txt (docs/converting.md), for files whose tags lack them: COMPOSER.01-05=… for these
@@ -187,7 +204,9 @@ static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
     if (names.count == 1) { *single = [folder stringByAppendingPathComponent:names[0]]; return nil; }
 
     NSMutableArray<AlbumPart *> *parts = [NSMutableArray array];
-    NSMutableSet *slots = [NSMutableSet set];
+    NSMutableSet *slots = [NSMutableSet set], *titles = [NSMutableSet set];
+    BOOL untitled = NO;
+    AlbumPart *other = nil;   // the first in another format
     // Several at once: on a share most of the time is waiting.
     NSMutableArray *found = [NSMutableArray array];
     for (NSUInteger i = 0; i < names.count; i++) [found addObject:NSNull.null];
@@ -210,26 +229,49 @@ static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
         AlbumPart *p = found[i] == NSNull.null ? nil : found[i];
         if (!p) { *message = [NSString stringWithFormat:@"“%@” could not be read.", n]; return nil; }
         if (p->count <= 0) { *message = [NSString stringWithFormat:@"The exact length of “%@” is unknown, so the folder can't be played as an album.", n]; return nil; }
-        AlbumPart *f = parts.firstObject;
-        // With heights all play as 7.1.4, whatever the order of their channels in the file. "5.1" and "5.1(side)" are the
-        // same to the listener, and many albums mix them: each track's decoder puts its surrounds in the same place.
-        if (f && (p->rate != f->rate || p->dsf.bitRate != f->dsf.bitRate || p->heights != f->heights || (!p->heights && ![layoutBrief(&p->layout) isEqualToString:layoutBrief(&f->layout)]))) {
-            // The difference first: in the library's list the end is cut off.
-            NSString *(^is)(AlbumPart *) = ^(AlbumPart *x) { return x->dsf.bitRate ? [NSString stringWithFormat:@"%@ DSD%d", layoutBrief(&x->layout), dsdMultiple(x->dsf.bitRate)]
-                : [NSString stringWithFormat:@"%@ at %.4g kHz", x->heights ? @"7.1.4" : layoutBrief(&x->layout), x->rate / 1000.0]; };
-            *message = [NSString stringWithFormat:@"%@ and %@ can't be played as one album (“%@” and “%@”).", is(f), is(p), f->path.lastPathComponent, n];
-            return nil;
-        }
+        if (!other && parts.count && !sameFormat(parts[0], p)) other = p;
+        if (p->album.length) [titles addObject:p->album.precomposedStringWithCanonicalMapping];
+        untitled |= !p->album.length;
         if (p->track > 0) [slots addObject:@(p->disc * 10000 + p->track)];
         [parts addObject:p];
     }
     // Disc and track tags decide the order if every file has a place of its own, else file names.
-    if (slots.count == parts.count)
+    const BOOL numbered = slots.count == parts.count;
+    // Some shops sell albums in several sample rates: each work as it was recorded. But files that only happen to
+    // lie together, or the same music in two formats, are no album: the tags must say so.
+    if (other && (!numbered || untitled || titles.count != 1)) {
+        *message = differ(parts[0], other);
+        return nil;
+    }
+    if (numbered)
         [parts sortUsingComparator:^NSComparisonResult(AlbumPart *a, AlbumPart *b) {
             return [@(a->disc * 10000 + a->track) compare:@(b->disc * 10000 + b->track)];
         }];
     readComposers(folder, parts);
-    Album *s = [[Album alloc] init];
+    NSMutableArray<Album *> *stretches = [NSMutableArray array];
+    double at = 0;
+    for (NSUInteger i = 0, k; i < parts.count; i = k) {
+        for (k = i + 1; k < parts.count && sameFormat(parts[i], parts[k]); ) k++;
+        if (stretches.count == kMaxStretches) { *message = @"The format changes too often from track to track to play this folder as an album."; return nil; }
+        Album *s = [[Album alloc] initWithFolder:folder parts:[parts subarrayWithRange:NSMakeRange(i, k - i)] at:at];
+        if (!s) { *message = @"Could not open the DSD decoder."; return nil; }
+        [stretches addObject:s];
+        at += s.duration;
+    }
+    if (stretches.count == 1) return stretches[0];
+    Album *whole = [[Album alloc] init];
+    whole->_folder = folder;
+    whole->_parts = parts;
+    whole->_duration = at;
+    whole->_stretches = stretches;
+    return whole;
+}
+
+- (NSArray<Album *> *)stretches { return _stretches ?: @[self]; }
+
+// Tracks of one format; the first starts at `at` seconds in the whole album.
+- (nullable instancetype)initWithFolder:(NSString *)folder parts:(NSArray<AlbumPart *> *)parts at:(double)at {
+    if (!(self = [super init])) return nil;
     if (parts[0]->dsf.bitRate) {
         // One stretch of bits: a track may start between two samples of the PCM.
         NSMutableData *infos = [NSMutableData data];
@@ -240,15 +282,17 @@ static void readComposers(NSString *folder, NSArray<AlbumPart *> *parts) {
             bytes += p->dsf.bytes;
             p->count = dsdSamples(p->dsf.bitRate, bytes) - p->first;
         }
-        s->_dsd = [[DSDStream alloc] initWithPaths:[parts valueForKey:@"path"] infos:infos.bytes];
-        if (!s->_dsd) { *message = @"Could not open the DSD decoder."; return nil; }
-        s->_samples = s->_dsd.samples;
-    } else for (AlbumPart *p in parts) { p->first = s->_samples; s->_samples += p->count; }
-    s->_folder = folder;
-    s->_parts = parts;
-    s->_rate = parts[0]->rate;
-    s->_readers = [NSMutableDictionary dictionary];
-    return s;
+        _dsd = [[DSDStream alloc] initWithPaths:[parts valueForKey:@"path"] infos:infos.bytes];
+        if (!_dsd) return nil;
+        _samples = _dsd.samples;
+    } else for (AlbumPart *p in parts) { p->first = _samples; _samples += p->count; }
+    _folder = folder;
+    _parts = parts;
+    _rate = parts[0]->rate;
+    _duration = _samples / (double)_rate;
+    for (AlbumPart *p in parts) p->start = at + p->first / (double)_rate;
+    _readers = [NSMutableDictionary dictionary];
+    return self;
 }
 
 - (nullable TrackReader *)readerForPart:(NSUInteger)i like:(AudioDecoder *)like {

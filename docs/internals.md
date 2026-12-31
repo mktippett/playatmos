@@ -105,15 +105,24 @@ MKV ─libavformat demux─▶ Segmenter ─fMP4 segments (stream copy)─▶ HL
     exactly 6.02 dB quieter, as DSD is by its definition of full scale. The level isn't changed.
   - In the library their sample rate counts as that of the DSD (2.8 MHz), so of an album's versions with the same
     channels the DSF one comes first.
-  - Not handled: `.dff` files as albums, DSD64 and DSD128 in one folder.
+  - Not handled: `.dff` files as albums, a click where a folder changes from DSD64 to DSD128.
 - **Quad** (left, right and a back pair) goes to AVPlayer as 4-channel PCM if the output device has speakers labeled
   rear left and right (`hasRearSpeakers` in main.m, asked when an item is opened). In 5.1, the only way ALAC could carry
   it, macOS plays the back pair from the side speakers of a 7.1.4 device. The `chnl` box labels it as a back pair
   whether the file says back or side. Measured on virtual devices: 7.1.4 plays it from the rears at full level,
   a 5.1 device from the surrounds and stereo folded in, both 3 dB lower. Unlike 12-channel PCM, none refused it.
   Without rear speakers it still becomes 5.1, which keeps the level. Quad stored in a 5.1 file isn't recognized.
-- **Folder albums** need one sample rate and layout, but `5.1` and `5.1(side)` count as the same: many albums mix the two
-  labels, and both are decoded to the same channels. They are one HLS stream: a segment that spans a track boundary is filled from
+- **Folder albums** are one HLS stream, also if the format changes between tracks (some shops sell each work at the rate it was
+  recorded in). Neighboring tracks of one format make a stretch (`stretches` in Album.m), and each stretch after the first has a
+  `Segmenter` of its own; the playlist joins them with `EXT-X-DISCONTINUITY` and an init segment for each. Nothing is resampled
+  before AVPlayer.
+  - Measured on a 7.1.4 device at 48 kHz, with tones: from 44.1 to 96 kHz no gap over 0.5 ms, from 5.1 to stereo about 75 ms.
+  - Such a folder must have one album tag and different track numbers on all tracks, else it is refused: loose files, or
+    the same music in two formats, would pass for an album. No more than 32 stretches, since each keeps files open.
+  - In the library its channels, sample rate and bit depth are averages by length, so that among versions it comes after one
+    that is all in the higher format and before one all in the lower. The player shows the format of the current track.
+- `5.1` and `5.1(side)` count as the same format: many albums mix the two labels, and both are decoded to the same channels.
+- Within a stretch a segment that spans a track boundary is filled from
   both files, by sample position, before encoding, so AVPlayer never sees a join.
 
 ## TrueHD Atmos via the Dolby Reference Player

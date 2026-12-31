@@ -91,8 +91,9 @@ the Atmos. With `mediainfo` installed (`brew install media-info`), a button adds
   Without a cue sheet, the file's chapters are used. Cue sheets that span several audio files aren't
   supported.
 - **One file per track:** open the folder. WavPack, FLAC, WAV or DSF tracks play as one album, in the order
-  of their disc and track tags (or of the file names, if tags are missing or repeated). All tracks need
-  the same sample rate and channel layout, and subfolders aren't searched; choosing a folder that holds
+  of their disc and track tags (or of the file names, if tags are missing or repeated). Tracks may differ in
+  sample rate or channel layout, as some shops sell them, if the tags show that they are one album
+  ([how](docs/tagging.md)). Subfolders aren't searched; choosing a folder that holds
   only folders in **Open** shows what is in it. If there are several file
   types, the one with the most files is played.
 - **DSF files** (DSD): open one, or the folder of an album. The sound is converted to 88.2 kHz PCM while playing.
@@ -101,7 +102,7 @@ the Atmos. With `mediainfo` installed (`brew install media-info`), a button adds
   ([how](docs/tagging.md#sacd-disc-images)). The sound is converted to 88.2 kHz PCM while
   playing.
 
-Playback is gapless in all cases. The window shows the cover, the current track and a track list;
+Playback is gapless, except for a moment (under 0.1 s) where an album changes its channel layout, as from 5.1 to stereo. The window shows the cover, the current track and a track list;
 double-click a track to play it. Composers are shown if the files are tagged with them. The **Tracks**
 menu has the same list, and the chapters of films.
 

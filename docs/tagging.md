@@ -6,7 +6,7 @@ in the tags, with a tag editor. This page says what a well-tagged album looks li
 
 ## Every album
 
-- **One album per folder, in one format.** If a folder has several file types, they are taken to be the same music,
+- **One album per folder, in one file type.** If a folder has several file types, they are taken to be the same music,
   and only one type is used. Keep other versions (stereo, 5.1, 7.1.4) in folders of their own; the library groups them.
 - **Folder name:** `Artist - Album (Year)`. The year in brackets is used if the tags have none or the tracks differ, and the folder's name
   stands in for a missing album title.
@@ -36,7 +36,9 @@ in the tags, with a tag editor. This page says what a well-tagged album looks li
 
 These are the names in FLAC and WavPack files; `Album Artist`, `Track` and `Disc` work as well. DSF files have ID3 tags, for which tag editors show similar names.
 
-All tracks need the same sample rate and channel layout; otherwise the folder can't be played as an album.
+The tracks may have different sample rates or channel layouts: some shops sell albums with each work as it was recorded, and they
+are best left like that. The folder is then played as an album only if every track has the same `ALBUM` tag and a track number (with
+the disc number) of its own. Otherwise it could be a mere collection of files, or the same music twice.
 
 ## One file per track: WAV
 

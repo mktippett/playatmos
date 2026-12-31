@@ -42,6 +42,7 @@ directly with FFmpeg's C API, which is simplest from C/Objective-C.
 - `tools/heighttest.py`: checks that every channel of 7.1.4, 5.1.4 and quad files goes to its own speaker (offline)
 - `tools/sacdtest.py`: checks sound, tracks, text and library entries of made-up SACD images, also damaged ones (offline)
 - `tools/dsftest.py`: the same for `.dsf` files, one by one and as gapless albums
+- `tools/mixedtest.py`: checks albums whose tracks have different sample rates or channel layouts, bit by bit (offline)
 - `tools/librarytest.py`: checks how the library finds albums and films and follows changes (offline)
 - `tools/queuetest.py`: checks the queue, the track list, "last played", the library window, its player bar and queue, album pages, versions and the artist, year and label filters in a scratch copy of the app
   (silent, about half a minute); `--shots <folder>` draws the windows to PNGs instead, to look at after a change of layout
