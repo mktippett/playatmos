@@ -643,7 +643,8 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     NSUInteger n = [_lib versionsOf:a].count;
     _page.versions = n > 1 ? plural(n, @"Version") : [_lib allVersionsOf:a].count > 1 ? @"Versions" : nil;   // the latter: some were taken out
     _page.search = _search.stringValue;
-    [_page showAlbum:a artists:[_lib artistsOf:a] year:[_lib yearOf:a] labels:[_lib labelsOf:a] cover:[self pictureOf:a] playing:_playingPath track:_playingTrack];
+    _page.marked = [_lib tracksOf:a by:_filter];
+    [_page showAlbum:a artists:[_lib artistsOf:a] year:[_lib yearOf:a] labels:[_lib labelsOf:a] composers:[_lib composersOf:a] cover:[self pictureOf:a] playing:_playingPath track:_playingTrack];
     if (!_versionList.shown) return;
     if (_page.versions) [self fillVersions:(VersionList *)_versionList.contentViewController]; else [_versionList close];
 }
@@ -679,7 +680,7 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     [_versionList showRelativeToRect:button.bounds ofView:button preferredEdge:NSRectEdgeMinY];
 }
 
-// --- Only the albums of one artist, year or label ---
+// --- Only the albums of one artist, composer, year or label ---
 - (void)updateFilter {
     _filterButton.hidden = !_filter;
     _filterButton.title = _filter.name ?: @"";

@@ -38,7 +38,7 @@ def scan(idx, arg='', search='', order=0, kind='library', down=0, arg0='/'):
     r = subprocess.run([exe, kind, idx, arg, search, str(order), str(down)], capture_output=True, text=True, timeout=60)
     if r.returncode:
         sys.exit(f'atmostest failed ({r.returncode}): {r.stderr[-500:]}')
-    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, composers={}, names={}, facts={}, versions={}, found=[], marked=[], raw=r.stdout)
+    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, composers={}, names={}, facts={}, composed={}, versions={}, found=[], marked=[], raw=r.stdout)
     for line in r.stdout.splitlines():
         kind, _, rest = line.partition(' ')
         if kind == 'known':
@@ -54,6 +54,9 @@ def scan(idx, arg='', search='', order=0, kind='library', down=0, arg0='/'):
         if kind == 'names':
             title, _, links = rest.partition(' | ')
             d['names'][title] = links
+        if kind == 'composed':
+            title, _, links = rest.partition(' | ')
+            d['composed'][title] = links
         if kind == 'facts':
             title, label, links = rest.split(' | ')
             d['facts'][title] = (label, links)
@@ -342,6 +345,24 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     picture(f'{t}/v2/cover.jpg', 'blue', 1200)
     ff('-i', f'{t}/v/film.mp4', '-i', f'{t}/red.jpg', '-map', '0', '-map', '1', '-c', 'copy', '-disposition:v:1', 'attached_pic', f'{t}/v2/film.mp4')
     check('cover in a film stays', info(f'{t}/v2/film.mp4'), [])
+
+    # Links on composers: only names all tracks share; both forms of a name; which tracks are marked; nobody for "Traditional".
+    g, gi = f'{t}/composed', f'{t}/idx_composed'
+    for name, *who in (('A', 'Ada Bell', 'Ada Bell'), ('B', 'Bell, Ada (1801-1870)', 'Cy Fox;Bell, Ada', None), ('C', 'Cy Fox; Ada Bell'), ('D', 'Traditional', 'Traditional'),
+                       ('E', 'Cy Fox;Traditional'), ('F', 'Dot Lee, Eve Low', 'Dot Lee, Eve Low'), ('G', 'Adam Bell')):
+        for n, w in enumerate(who, 1):
+            make(f'{g}/{name}/{n}.wv', title=f'{name}{n}', album=name, artist='P', track=n, **({'composer': w} if w else {}))
+    for d, w in ((1, 'Cy Fox'), (2, 'Ada Bell')):
+        for n in (1, 2):
+            make(f'{g}/Set/disc{d}/{n}.wv', title=f'S{d}{n}', album='Set', artist='P', track=n, composer=w)
+    for d in (1, 2):
+        make(f'{g}/Same/disc{d}/1.wv', title=f'S{d}', album='Same', artist='P', track=1, composer='Ada Bell')
+    make(f'{g}/List/List.wv', secs=2, composer='Ada Bell; Gus Orr')
+    with open(f'{g}/List/List.cue', 'w') as f:
+        f.write('PERFORMER "P"\nTITLE "List"\nFILE "List.wv" WAVE\n  TRACK 01 AUDIO\n    TITLE "T1"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE "T2"\n    INDEX 01 00:01:00\n')
+    ada, cy = 'Ada Bell (A, B [1 2], C, List, Same, Set [3 4])', 'Cy Fox (B [2], C, E, Set [1 2])'
+    check('links on composers', scan(gi, g)['composed'], {'A': ada, 'B': '', 'C': f'{cy} + {ada}', 'D': '', 'E': cy, 'F': 'Dot Lee, Eve Low (F)', 'G': 'Adam Bell (G)',
+                                                       'Set': '', 'Same': ada, 'List': ''})
 
     # Composers: of each track, of all, or names that only the album has.
     c, ci = f'{t}/composers', f'{t}/idx_composers'

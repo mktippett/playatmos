@@ -201,6 +201,9 @@ inside an `.idx` is its own track.
   ("Tom Petty & The Heartbreakers"), which loses nothing, as each would show the same albums. "Brautigam, Ronald" and
   "Ronald Brautigam" are the same name, because the words are compared in any order. Different forms of a name ("Seattle Symphony", "Seattle
   Symphony Orchestra") are not matched, and "Various Artists" is no link.
+- **Composer:** the names in "Composed by …" over the tracks, shown if they are the same for all, are links as well, split by the same rules but judged by the
+  composers of all tracks in the library. They show every album with a track by that composer; on the page of one with other composers, too, their tracks are
+  tinted unless there is a search. The names in the track list are no links, and neither are "Traditional" and "Anonymous".
 - **Year and label** on an album's page are links, too. The label is `LABEL`, else `ORGANIZATION`, else `PUBLISHER` (which may be the shop), or `REM LABEL` of
   a cue sheet, which wins. `;` and ` / ` separate several; tracks or discs with different labels give all of them. Names are compared as in a search, ignoring
   capitals, accents and punctuation; other forms of a name are not matched.

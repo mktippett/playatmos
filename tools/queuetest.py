@@ -88,8 +88,8 @@ HOOK = r'''
                         windowNumber:_library.window.windowNumber context:nil eventNumber:0 clickCount:i pressure:up ? 0 : 1];
                     if (up) [NSApp postEvent:ev atStart:YES]; else [NSApp sendEvent:ev];
                 } }
-            if ([k isEqual:@"name"]) {   // the mouse, on a name in the page's artist; args: which, times, 1 for the year and labels instead
-                NSView *v = [[_library valueForKey:@"_page"] valueForKey:[c[@"args"] count] > 2 ? @"_facts" : @"_artist"]; [_library.window makeKeyAndOrderFront:nil]; [_library.window layoutIfNeeded];
+            if ([k isEqual:@"name"]) {   // the mouse, on a name in the page's artist; args: which, times, 1 for the year and labels instead, 2 for the composer
+                NSView *v = [[_library valueForKey:@"_page"] valueForKey:[c[@"args"] count] < 3 ? @"_artist" : [c[@"args"][2] intValue] == 1 ? @"_facts" : @"_composer"]; [_library.window makeKeyAndOrderFront:nil]; [_library.window layoutIfNeeded];
                 NSRect f = [(id)v rectOf:[[v valueForKey:@"_links"] objectAtIndex:[c[@"args"][0] unsignedIntegerValue]]];
                 NSPoint at = [v convertPoint:NSMakePoint(NSMidX(f), NSMidY(f)) toView:nil];
                 NSEvent *(^mouse)(BOOL, int) = ^(BOOL up, int n) { return [NSEvent mouseEventWithType:up ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown location:at modifierFlags:0
@@ -434,6 +434,13 @@ def cases(t):
             (3.2, 'name', [2, 1, 1], {'albums': ['L1', 'L3'], 'filter': 'Alto', 'page': ''}), (3.8, 'goback', [], {'filter': '', 'page': lambda p: p.startswith('L1')}),
             (4.2, 'name', [0, 2, 1], {}), (5, 'state', [], {'albums': ['L1', 'L2'], 'filter': '1984', 'items': []}),
             (5.2, 'key', ['\x1b'], {'filter': '', 'albums': ['L1', 'L2', 'L3']}), (5.4, 'search', ['nordl'], {'albums': ['L1', 'L2']})]],
+        'composer link': [[   # opening an album from the list marks the composer's tracks, unless all are theirs
+            (.5, 'library', [f'{t}/comp'], {}), (3, 'page', [2], {'albums': ['List', 'Mixed', 'One'], 'page': lambda p: p.startswith('One') and '| Composed by Ada Bell |' in p}),
+            (3.2, 'name', [0, 2, 2], {}), (4, 'state', [], {'albums': ['List', 'Mixed', 'One'], 'filter': 'Ada Bell', 'page': '', 'items': []}),
+            (4.2, 'page', [1], {'picked': 1, 'page': lambda p: '*I. Allegro' in p and '*II. Largo' in p and p.count('*') == 2}),
+            (4.4, 'goback', [], {'page': ''}), (4.6, 'page', [2], {'page': lambda p: p.startswith('One') and '*' not in p}), (4.8, 'goback', [], {}),
+            (5, 'search', ['song'], {'albums': ['Mixed']}), (5.2, 'page', [0], {'page': lambda p: '*Song' in p and p.count('*') == 1}),   # the search counts
+            (5.4, 'key', ['\x1b'], {'page': ''}), (5.6, 'all', [], {'filter': ''})]],
         'search: every track fits': [[   # none is tinted, the first is still selected, and Return plays it
             (.5, 'library', [f'{t}/lib'], {}), (3, 'search', ['part'], {'albums': ['Two']}), (3.2, 'page', [0], {'picked': 0, 'page': lambda p: '*' not in p}),
             (3.6, 'key', ['\r'], {'opening': True}), (6, 'state', [], {'playing': True, 'track': 0})]],

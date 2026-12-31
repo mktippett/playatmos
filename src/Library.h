@@ -26,6 +26,7 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 @property (readonly) NSArray<NSNumber *> *starts;   // of the tracks, seconds; empty for a set of discs
 @property (readonly) NSArray<NSString *> *composers;   // of the tracks, see trackComposers
 @property (readonly, nullable) NSString *composer;     // names known only for the whole album
+@property (readonly, nullable) NSString *composerOfAll;   // if it is the same for all tracks and discs; may be several names
 @property (readonly) NSArray<LibraryAlbum *> *discs;   // of a set; else only itself
 @property (readonly) double duration;            // seconds
 @property (readonly, nullable) NSString *format;    // "7.1.4 · 48 kHz"; films: "4K · Atmos"
@@ -46,13 +47,13 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 /// Small letters without accents, and one space before each word.
 NSString *searchForm(NSString *text);
 
-/// Shows only some albums. For composers or folders, add a kind.
-typedef NS_ENUM(NSInteger, LibraryFilterKind) { LibraryFilterArtist, LibraryFilterYear, LibraryFilterLabel };
+/// Shows only some albums. For folders, add a kind.
+typedef NS_ENUM(NSInteger, LibraryFilterKind) { LibraryFilterArtist, LibraryFilterYear, LibraryFilterLabel, LibraryFilterComposer };
 @interface LibraryFilter : NSObject
 @property (readonly) LibraryFilterKind kind;
 @property (readonly) NSString *name;
 @property (readonly) NSRange range;      // of the name in the text it was found in
-@property (readonly) NSString *albums;   // "albums by Ida Berg", "albums of 1984", "albums on BIS"
+@property (readonly) NSString *albums;   // "albums by Ida Berg", "albums of 1984", "albums on BIS", "albums with music by Ida Berg"
 - (LibraryFilter *)movedBy:(NSUInteger)n;   // for a text with n characters more before it
 @end
 
@@ -90,6 +91,10 @@ typedef NS_ENUM(NSInteger, LibraryKind) { LibraryMusic, LibraryMovies };
 - (NSArray<LibraryFilter *> *)artistsOf:(LibraryAlbum *)album;
 - (nullable LibraryFilter *)yearOf:(LibraryAlbum *)album;
 - (NSArray<LibraryFilter *> *)labelsOf:(LibraryAlbum *)album;
+/// The names in the album's composerOfAll, as for artists; none for "Traditional" or "Anonymous".
+- (NSArray<LibraryFilter *> *)composersOf:(LibraryAlbum *)album;
+/// The tracks by the filter's composer; none if that is every track, or for other filters.
+- (NSIndexSet *)tracksOf:(LibraryAlbum *)album by:(nullable LibraryFilter *)filter;
 
 /// Versions of an album: the same title, a name in common in the artist, as many tracks and nearly the same length. The
 /// first is the primary one, shown for all: the user's choice, else the one with the most channels, then the highest

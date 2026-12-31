@@ -2,7 +2,7 @@
 #import "TrackList.h"
 #import "Tracks.h"
 
-// The artist, or the facts below, with names that can be clicked. (A text field handles links only while its text can be
+// The artist, the facts below, or the composer over the tracks, with names that can be clicked. (A text field handles links only while its text can be
 // selected, and then takes the keyboard from the track list.)
 @interface LinkLine : NSView
 - (instancetype)initWithSize:(CGFloat)size color:(NSColor *)color lines:(NSUInteger)lines;
@@ -45,7 +45,7 @@
     NSMutableAttributedString *s = [[NSMutableAttributedString alloc] initWithString:text attributes:@{ NSFontAttributeName: _font, NSForegroundColorAttributeName: _color }];
     for (LibraryFilter *l in links) [s addAttribute:NSForegroundColorAttributeName value:NSColor.controlAccentColor range:l.range];
     _links = links;
-    self.toolTip = links.count ? [text stringByAppendingFormat:@"\nClick %@ to see all its albums", links[0].kind == LibraryFilterArtist ? @"a name" : links[0].kind == LibraryFilterLabel ? @"the label" : links.count > 1 ? @"the year or label" : @"the year"] : text;   // the text may be cut off
+    self.toolTip = links.count ? [text stringByAppendingFormat:@"\nClick %@ to see all its albums", links[0].kind == LibraryFilterArtist || links[0].kind == LibraryFilterComposer ? @"a name" : links[0].kind == LibraryFilterLabel ? @"the label" : links.count > 1 ? @"the year or label" : @"the year"] : text;   // the text may be cut off
     self.accessibilityElement = YES;
     self.accessibilityRole = NSAccessibilityStaticTextRole;
     self.accessibilityValue = text;
@@ -104,9 +104,9 @@
 @end
 
 @implementation AlbumPage {
-    LinkLine *_artist, *_facts;
+    LinkLine *_artist, *_facts, *_composer;   // _composer: over the tracks, if it is the same for all
     NSImageView *_cover;
-    NSTextField *_title, *_composer;   // _composer: over the tracks, if it is the same for all
+    NSTextField *_title;
     NSButton *_versionsButton, *_back;
     NSLayoutConstraint *_listUnderCover, *_listUnderComposer;
     TrackListView *_list;
@@ -165,10 +165,10 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     words.spacing = 6;
     [words setCustomSpacing:14 afterView:facts];
     words.detachesHiddenViews = YES;
-    _composer = text(12, NSFontWeightRegular, NSColor.secondaryLabelColor, 2);
+    _composer = [[LinkLine alloc] initWithSize:12 color:NSColor.secondaryLabelColor lines:2];
     _list = [TrackListView new];
     __weak AlbumPage *ws = self;
-    _artist.onClick = _facts.onClick = ^(LibraryFilter *f) { AlbumPage *s = ws; if (s.onFilter) s.onFilter(f); };
+    _artist.onClick = _facts.onClick = _composer.onClick = ^(LibraryFilter *f) { AlbumPage *s = ws; if (s.onFilter) s.onFilter(f); };
     _list.onPlay = ^(ListRow *r) { AlbumPage *s = ws; if (s.onTrack) s.onTrack(r.disc, r.track); };
     _back = back;
     for (NSView *v in @[back, _cover, words, _composer, _list]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self addSubview:v]; }
@@ -191,7 +191,7 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     return self;
 }
 
-- (void)showAlbum:(LibraryAlbum *)a artists:(NSArray<LibraryFilter *> *)artists year:(LibraryFilter *)year labels:(NSArray<LibraryFilter *> *)labels cover:(NSImage *)cover playing:(NSString *)path track:(NSUInteger)track {
+- (void)showAlbum:(LibraryAlbum *)a artists:(NSArray<LibraryFilter *> *)artists year:(LibraryFilter *)year labels:(NSArray<LibraryFilter *> *)labels composers:(NSArray<LibraryFilter *> *)composers cover:(NSImage *)cover playing:(NSString *)path track:(NSUInteger)track {
     if (![a.paths[0] isEqualToString:_album.paths[0]]) _list.rows = @[];   // another album: from the top, nothing selected
     _album = a;
     _title.stringValue = a.title;
@@ -212,31 +212,26 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
         for (LibraryFilter *l in labels) [links addObject:[l movedBy:before]];
         [f addObject:a.label];
     }
-    [_facts showText:[f componentsJoinedByString:@" · "] links:links];
+    [_facts showText:[f componentsJoinedByString:@" · "] links:[links copy]];
     _cover.image = cover ?: [[NSImage imageWithSystemSymbolName:@"music.note" accessibilityDescription:@"No cover"]
                              imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:64 weight:NSFontWeightLight]];
     _cover.imageAlignment = cover ? NSImageAlignTopLeft : NSImageAlignCenter;
-    NSString *common = [self composerOfAll];
+    NSString *common = a.composerOfAll;
     BOOL shown = common && ![common isEqualToString:a.artist ?: @""];
-    _composer.stringValue = shown ? [@"Composed by " stringByAppendingString:(NSString *_Nonnull)common] : @"";
-    _composer.toolTip = shown ? common : nil;   // a long list may be cut off
+    NSString *by = @"Composed by ";
+    [links removeAllObjects];
+    if (shown) for (LibraryFilter *l in composers) [links addObject:[l movedBy:by.length]];
+    [_composer showText:shown ? [by stringByAppendingString:(NSString *_Nonnull)common] : @"" links:[links copy]];
     _composer.hidden = !shown;
     (shown ? _listUnderCover : _listUnderComposer).active = NO;
     (shown ? _listUnderComposer : _listUnderCover).active = YES;
     _list.rows = [self rowsPlaying:path track:track];
 }
-// Of a set: if it is the same for every disc. Names known only for a whole album with tracks aren't shown: they
-// don't say who wrote what.
-static NSString *_Nullable composerOf(LibraryAlbum *d) { return commonComposer(d.composers, d.tracks.count ? nil : d.composer); }
-- (nullable NSString *)composerOfAll {
-    NSMutableArray<NSString *> *each = [NSMutableArray array];
-    for (LibraryAlbum *d in _album.discs) [each addObject:composerOf(d) ?: @""];
-    return commonComposer(each, nil);
-}
 - (NSArray<ListRow *> *)rowsPlaying:(NSString *)path track:(NSUInteger)track {
     NSMutableArray<ListRow *> *rows = [NSMutableArray array];
-    NSIndexSet *found = [_album allTracksMatching:_search ?: @""];   // counted through all discs
-    const NSUInteger first = [_album firstTrackMatching:_search ?: @""];
+    const BOOL searched = _search.length > 0;   // a search says more than the filter it was made in
+    NSIndexSet *found = searched ? [_album allTracksMatching:(NSString *_Nonnull)_search] : _marked;   // counted through all discs
+    const NSUInteger first = searched ? [_album firstTrackMatching:(NSString *_Nonnull)_search] : _marked ? _marked.firstIndex : NSNotFound;
     NSUInteger before = 0;
     for (NSUInteger d = 0; d < _album.discs.count; d++) {
         LibraryAlbum *disc = _album.discs[d];
@@ -248,7 +243,7 @@ static NSString *_Nullable composerOf(LibraryAlbum *d) { return commonComposer(d
             return r;
         };
         if (_album.discs.count > 1) add(ListRowAlbum, [NSString stringWithFormat:@"Disc %lu", (unsigned long)d + 1], trackClock(disc.duration)).note =
-            [self composerOfAll] ? nil : composerOf(disc);
+            _album.composerOfAll ? nil : disc.composerOfAll;
         if (!disc.tracks.count) { add(ListRowTrack, disc.title, trackClock(disc.duration)).playing = open; continue; }   // one file, no tracks in it
         BOOL times = disc.starts.count == disc.tracks.count;   // else from an older index, about to be read again
         NSMutableArray<MediaTrack *> *t = [NSMutableArray array];
@@ -290,7 +285,7 @@ static NSString *_Nullable composerOf(LibraryAlbum *d) { return commonComposer(d
         [r addObject:[NSString stringWithFormat:@"%@%@%@%@ %@", x.playing ? @">" : @"", x.found ? @"*" : @"", x.title, by ? [NSString stringWithFormat:@" (%@)", by] : @"", x.detail]];
     }
     return [NSString stringWithFormat:@"%@ | %@ | %@%@", _title.stringValue, _facts.text,
-            _composer.hidden ? @"" : [_composer.stringValue stringByAppendingString:@" | "], [r componentsJoinedByString:@", "]];
+            _composer.hidden ? @"" : [_composer.text stringByAppendingString:@" | "], [r componentsJoinedByString:@", "]];
 }
 
 - (void)back:(id)s { if (_onBack) _onBack(); }

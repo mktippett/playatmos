@@ -21,7 +21,7 @@ directly with FFmpeg's C API, which is simplest from C/Objective-C.
 - `src/Tracks.[hm]`: cue sheet reader, tracks (cue sheet or chapters) and their grouping into works
 - `src/TrackList.[hm]`: the track list, in the player window, on an album's page and in the queue of the player bar
 - `src/Library.[hm]`: the library's folders, the scan for albums and their index
-- `src/Names.[hm]`: the names within artist tags, for the library's artist filter
+- `src/Names.[hm]`: the names within artist and composer tags, for the library's filters
 - `src/Films.[hm]`: title, year, format and picture of a film for the library
 - `src/Posters.[hm]`: film posters from TMDB
 - `src/LibraryWindow.[hm]`: the library's window (covers, search, sorting)
@@ -44,8 +44,8 @@ directly with FFmpeg's C API, which is simplest from C/Objective-C.
 - `tools/dsftest.py`: the same for `.dsf` files, one by one and as gapless albums
 - `tools/mixedtest.py`: checks albums whose tracks have different sample rates or channel layouts, bit by bit (offline)
 - `tools/librarytest.py`: checks how the library finds albums and films and follows changes (offline)
-- `tools/queuetest.py`: checks the queue, the track list, "last played", the library window, its player bar and queue, album pages, versions and the artist, year and label filters in a scratch copy of the app
-  (silent, about half a minute); `--shots <folder>` draws the windows to PNGs instead, to look at after a change of layout
+- `tools/queuetest.py`: checks the queue, the track list, "last played", the library window, its player bar and queue, album pages, versions and the artist, composer, year and label filters in a scratch copy of the app
+  (silent, one to two minutes); `--shots <folder>` draws the windows to PNGs instead, to look at after a change of layout
 - `tools/formattest.py`: checks the format line shown in the player and the library for nine kinds of file (offline)
 - `tools/subtest.m`: list subtitle tracks, print active cues at given times, optionally
   render the overlay to a PNG

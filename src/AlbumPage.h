@@ -7,12 +7,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface AlbumPage : NSView
 /// playing: the open item's path and track, to mark it.
-/// artists, year, labels: what can be clicked, with ranges in the album's artist, year and label.
-- (void)showAlbum:(LibraryAlbum *)a artists:(NSArray<LibraryFilter *> *)artists year:(nullable LibraryFilter *)year labels:(NSArray<LibraryFilter *> *)labels cover:(nullable NSImage *)cover playing:(nullable NSString *)path track:(NSUInteger)track;
+/// artists, year, labels, composers: what can be clicked, with ranges in the album's artist, year, label and composerOfAll.
+- (void)showAlbum:(LibraryAlbum *)a artists:(NSArray<LibraryFilter *> *)artists year:(nullable LibraryFilter *)year labels:(NSArray<LibraryFilter *> *)labels composers:(NSArray<LibraryFilter *> *)composers cover:(nullable NSImage *)cover playing:(nullable NSString *)path track:(NSUInteger)track;
 @property (readonly, nullable) LibraryAlbum *album;
 @property (copy, nullable) NSString *versions;   // title of the button that lists them, nil: no button; set before showAlbum:
 @property (copy, nullable) void (^onVersions)(NSView *button);
 @property (copy, nullable) NSString *search;     // marks the tracks it finds; set before showAlbum:
+@property (copy, nullable) NSIndexSet *marked;   // without a search: the tracks of the composer shown; set before showAlbum:
 - (void)selectFirstFound;                       // so that Return plays it
 - (void)scrollToPlaying;
 @property (nonatomic, copy, null_resettable) NSString *backTitle;   // where the button at the top leads; nil: "Albums"

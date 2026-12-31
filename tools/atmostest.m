@@ -53,6 +53,17 @@ int main(int argc, char **argv) { @autoreleasepool {
             NSMutableArray *names = [NSMutableArray array];   // that can be clicked, and how many albums each shows
             for (LibraryFilter *f in [l artistsOf:a]) [names addObject:[NSString stringWithFormat:@"%@ (%lu)", f.name, (unsigned long)[l albumsMatching:@"" within:f order:0 descending:NO].count]];
             printf("names %s | %s\n", a.title.UTF8String, [names componentsJoinedByString:@" + "].UTF8String);
+            NSMutableArray *by = [NSMutableArray array];   // composers, likewise; in brackets: which tracks are marked there
+            for (LibraryFilter *f in [l composersOf:a]) {
+                NSMutableArray *shown = [NSMutableArray array];
+                for (LibraryAlbum *x in [l albumsMatching:@"" within:f order:0 descending:NO]) {
+                    NSMutableArray *n = [NSMutableArray array];
+                    [[l tracksOf:x by:f] enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) { [n addObject:@(i + 1).stringValue]; }];
+                    [shown addObject:n.count ? [NSString stringWithFormat:@"%@ [%@]", x.title, [n componentsJoinedByString:@" "]] : x.title];
+                }
+                [by addObject:[NSString stringWithFormat:@"%@ (%@)", f.name, [shown componentsJoinedByString:@", "]]];
+            }
+            printf("composed %s | %s\n", a.title.UTF8String, [by componentsJoinedByString:@" + "].UTF8String);
             for (LibraryAlbum *x in a.discs) printf("composers %s | %s | %s\n", x.paths[0].UTF8String, [x.composers componentsJoinedByString:@"/"].UTF8String, x.composer.UTF8String ?: "-");
             for (LibraryAlbum *x in a.discs) printf("starts %s | %s\n", x.paths[0].UTF8String, [[x.starts valueForKey:@"stringValue"] componentsJoinedByString:@" "].UTF8String);
         }

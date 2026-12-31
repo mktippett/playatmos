@@ -65,7 +65,7 @@ NSString *searchForm(NSString *s) { return plain(s); }
     _kind = kind; _name = name; _range = range; _keys = keys;
     return self;
 }
-- (NSString *)albums { return [NSString stringWithFormat:@"albums %@ %@", _kind == LibraryFilterArtist ? @"by" : _kind == LibraryFilterYear ? @"of" : @"on", _name]; }
+- (NSString *)albums { return [NSString stringWithFormat:@"albums %@ %@", _kind == LibraryFilterArtist ? @"by" : _kind == LibraryFilterYear ? @"of" : _kind == LibraryFilterLabel ? @"on" : @"with music by", _name]; }
 - (LibraryFilter *)movedBy:(NSUInteger)n { return [[LibraryFilter alloc] initWithKind:_kind name:_name range:NSMakeRange(_range.location + n, _range.length) keys:_keys]; }
 @end
 
@@ -178,6 +178,13 @@ static BOOL has(NSString *plainText, NSString *word) { return [plainText rangeOf
 }
 - (NSArray<LibraryAlbum *> *)discs { return _set ?: @[self]; }
 - (void)setDiscs:(NSArray<LibraryAlbum *> *)d { _set = d; }
+// Names known only for a whole album with tracks don't count: they don't say who wrote what.
+- (nullable NSString *)composerOfAll {
+    if (!_set) return commonComposer(_composers, _tracks.count ? nil : _composer);
+    NSMutableArray<NSString *> *each = [NSMutableArray array];
+    for (LibraryAlbum *d in _set) [each addObject:d.composerOfAll ?: @""];
+    return commonComposer(each, nil);
+}
 - (nullable instancetype)initWithDictionary:(NSDictionary *)d {
     if (!(self = [super init])) return nil;
     NSString *(^str)(NSString *) = ^NSString *(NSString *k) { return [d[k] isKindOfClass:NSString.class] ? d[k] : nil; };
@@ -809,7 +816,7 @@ static NSString *detailsOf(AlbumPart *p) {
     CFAbsoluteTime _saved;           // when the index was last written
     NSMutableDictionary<NSString *, LibraryAlbum *> *_found;   // by path; not shown yet
     BOOL _again;                     // asked to scan while scanning
-    NameIndex *_artists;             // of _albums, made when first needed
+    NameIndex *_artists, *_composers;   // of _albums, made when first needed
     NSArray<NSArray<LibraryAlbum *> *> *_covers;   // what is shown as one album: its versions, the primary one first; likewise
     NSDictionary<NSString *, NSArray<LibraryAlbum *> *> *_versions;   // by path, for albums with several: these, then those taken out
     NSMutableSet<NSString *> *_primary, *_takenOut;   // the user's choices, by path
@@ -836,7 +843,7 @@ static NSString *detailsOf(AlbumPart *p) {
     }
     return self;
 }
-- (void)setEntries:(NSArray<LibraryAlbum *> *)e { _entries = e; _artists = nil; _covers = nil; _versions = nil; _albums = sorted(_kind == LibraryMovies ? e : joinDiscs(e), LibraryByArtist, NO); }
+- (void)setEntries:(NSArray<LibraryAlbum *> *)e { _entries = e; _artists = nil; _composers = nil; _covers = nil; _versions = nil; _albums = sorted(_kind == LibraryMovies ? e : joinDiscs(e), LibraryByArtist, NO); }
 - (NSString *)indexPath { return [_dir stringByAppendingPathComponent:@"index.plist"]; }
 - (NSString *)choicesPath { return [_dir stringByAppendingPathComponent:@"versions.plist"]; }   // not in the index, which can be made anew
 - (NSString *)thumbDir { return [_dir stringByAppendingPathComponent:@"covers"]; }
@@ -972,6 +979,33 @@ static NSString *detailsOf(AlbumPart *p) {
     }
     return r;
 }
+// Each once. Those known only for the whole album count as well.
+static NSSet<NSString *> *composerTags(LibraryAlbum *a) {
+    NSMutableSet<NSString *> *r = [NSMutableSet setWithArray:a.composers];
+    if (a.composer) [r addObject:(NSString *_Nonnull)a.composer];
+    [r removeObject:@""];
+    return r;
+}
+- (NameIndex *)composers {
+    if (_composers) return _composers;
+    NSMutableSet<NSString *> *tags = [NSMutableSet set];
+    for (LibraryAlbum *a in _albums) [tags unionSet:composerTags(a)];
+    return _composers = [[NameIndex alloc] initWithTags:tags.allObjects];
+}
+- (NSArray<LibraryFilter *> *)composersOf:(LibraryAlbum *)a {
+    NSSet<NSString *> *nobody = [NSSet setWithObjects:@"traditional", @"trad", @"anonymous", @"anon", @"unknown", nil];
+    NSMutableArray *r = [NSMutableArray array];
+    for (NameLink *n in [[self composers] linksIn:a.composerOfAll])
+        if (![n.keys isSubsetOfSet:nobody]) [r addObject:[[LibraryFilter alloc] initWithKind:LibraryFilterComposer name:n.name range:n.range keys:n.keys]];
+    return r;
+}
+- (NSIndexSet *)tracksOf:(LibraryAlbum *)a by:(LibraryFilter *)f {
+    NSMutableIndexSet *r = [NSMutableIndexSet indexSet];
+    if (f.kind != LibraryFilterComposer || !f) return r;
+    NSSet<NSString *> *keys = [[self composers] keysOf:f.name before:f.keys];
+    for (NSUInteger i = 0; i < a.composers.count; i++) if ([[self composers] tag:a.composers[i] hasAll:keys]) [r addIndex:i];
+    return r.count < a.composers.count ? r : [NSIndexSet indexSet];
+}
 - (BOOL)filter:(nullable LibraryFilter *)f takes:(LibraryAlbum *)a {
     if (!f) return YES;
     switch (f.kind) {
@@ -980,6 +1014,11 @@ static NSString *detailsOf(AlbumPart *p) {
         case LibraryFilterLabel:
             for (LibraryFilter *l in [self labelsOf:a]) if ([l.keys isEqualToSet:f.keys]) return YES;
             return NO;
+        case LibraryFilterComposer: {
+            NSSet<NSString *> *keys = [[self composers] keysOf:f.name before:f.keys];
+            for (NSString *t in composerTags(a)) if ([[self composers] tag:t hasAll:keys]) return YES;
+            return NO;
+        }
     }
 }
 - (NSArray<LibraryAlbum *> *)albumsMatching:(NSString *)text within:(LibraryFilter *)filter order:(LibraryOrder)order descending:(BOOL)descending {

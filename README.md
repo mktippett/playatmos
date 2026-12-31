@@ -127,7 +127,7 @@ the top of the window. To remove a folder, open its submenu in **Folders**.
 - **Music** lists WavPack, FLAC, WAV and DSF albums and SACD disc images (one per folder), from stereo to 7.1.4; search for `7.1.4` to see only
   those. The first look through a large folder on a share takes a few minutes.
   - Click a cover to see its tracks, double-click it to play the album, or ⌥-double-click to queue it.
-  - Click an artist's name, the year or the label above the tracks to see only those albums; Esc shows all again.
+  - Click an artist's or composer's name, the year or the label above the tracks to see only those albums; Esc shows all again.
   - The discs of a set, in folders such as `disc1` and `disc2` side by side, appear as one album.
   - An album in several formats or editions appears once, as the version with the most channels, then
     the highest sample rate and bit depth. **Versions** on its page lists the others; there you can make
