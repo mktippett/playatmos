@@ -125,6 +125,19 @@ HOOK = r'''
                 NSEvent *(^mouse)(NSEventType) = ^(NSEventType y) { return [NSEvent mouseEventWithType:y location:[v convertPoint:NSMakePoint(NSMidX(f), NSMidY(f)) toView:nil] modifierFlags:0
                     timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:_library.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1]; };
                 [v mouseDown:mouse(NSEventTypeLeftMouseDown)]; [_library performSelector:@selector(refresh)]; [v mouseUp:mouse(NSEventTypeLeftMouseUp)]; }
+            if ([k isEqual:@"rownamehold"]) {   // the same in the page's list; args: row, which name, whether to refresh, whether to let go beside it. From timers, since the table waits for the release itself
+                NSTableView *v = (NSTableView *)((AlbumPage *)[_library valueForKey:@"_page"]).keyView; [_library.window makeKeyAndOrderFront:nil]; [_library.window layoutIfNeeded];
+                NSView *cell = [v viewAtColumn:0 row:[c[@"args"][0] integerValue] makeIfNecessary:YES], *line = nil; [cell layoutSubtreeIfNeeded];
+                for (NSView *x in cell.subviews) if ([x isKindOfClass:NSClassFromString(@"LinkLine")]) line = x;
+                NSRect f = [(id)line rectOf:[[line valueForKey:@"_links"] objectAtIndex:[c[@"args"][1] unsignedIntegerValue]]];
+                NSPoint at = [line convertPoint:NSMakePoint(NSMidX(f), NSMidY(f)) toView:nil];
+                const BOOL off = [c[@"args"][3] boolValue];
+                NSEvent *(^mouse)(BOOL) = ^(BOOL up) { return [NSEvent mouseEventWithType:up ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown location:up && off ? NSMakePoint(at.x, at.y - 60) : at modifierFlags:0
+                    timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:_library.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:up ? 0 : 1]; };
+                void (^later)(double, void (^)(void)) = ^(double s, void (^f)(void)) { [NSRunLoop.mainRunLoop addTimer:[NSTimer timerWithTimeInterval:s repeats:NO block:^(NSTimer *t) { f(); }] forMode:NSRunLoopCommonModes]; };
+                later(.01, ^{ [NSApp sendEvent:mouse(NO)]; });
+                if ([c[@"args"][2] boolValue]) later(.1, ^{ [_library performSelector:@selector(refresh)]; [_library.window layoutIfNeeded]; });
+                later(.3, ^{ [NSApp postEvent:mouse(YES) atStart:YES]; }); }
             if ([k isEqual:@"back"]) {   // a double click on the button in the toolbar
                 NSView *v = [_library valueForKey:@"_back"]; [_library.window makeKeyAndOrderFront:nil]; [_library.window layoutIfNeeded];
                 NSPoint at = [v convertPoint:NSMakePoint(NSMidX(v.bounds), NSMidY(v.bounds)) toView:nil];
@@ -172,8 +185,11 @@ HOOK = r'''
             NSButton *fb = [_library valueForKey:@"_filterButton"], *bb = [_library valueForKey:@"_back"];
             NSPopover *ql = [_library valueForKey:@"_queueList"];
             NSMutableArray *queued = [NSMutableArray array];
+            NSMutableArray *lefts = [NSMutableArray array];   // where the queue's headings start
+            if (ql.shown) { TrackListView *l = (TrackListView *)ql.contentViewController.view; [l layoutSubtreeIfNeeded];
+                for (NSUInteger i = 0; i < l.rows.count; i++) if (l.rows[i].kind != ListRowItem) { NSView *x = [(NSTableView *)l.keyView viewAtColumn:0 row:(NSInteger)i makeIfNecessary:YES]; [x layoutSubtreeIfNeeded]; [lefts addObject:@(round(x.subviews[1].frame.origin.x))]; } }
             if (ql.shown) for (ListRow *r in ((TrackListView *)ql.contentViewController.view).rows) [queued addObject:[NSString stringWithFormat:@"%@%@", r.playing ? @">" : @"", r.title]];
-            NSDictionary *s = @{ @"hasbooklet": @(_library && ((AlbumPage *)[_library valueForKey:@"_page"]).hasBooklet), @"booklet": [NSUserDefaults.standardUserDefaults volatileDomainForName:@"booklets"][@"booklet"] ?: @"", @"queued": queued, @"backtitle": _library ? ((AlbumPage *)[_library valueForKey:@"_page"]).backTitle : @"", @"section": @([[_library valueForKey:@"_section"] selectedSegment]),
+            NSDictionary *s = @{ @"hasbooklet": @(_library && ((AlbumPage *)[_library valueForKey:@"_page"]).hasBooklet), @"booklet": [NSUserDefaults.standardUserDefaults volatileDomainForName:@"booklets"][@"booklet"] ?: @"", @"queued": queued, @"lefts": lefts, @"backtitle": _library ? ((AlbumPage *)[_library valueForKey:@"_page"]).backTitle : @"", @"section": @([[_library valueForKey:@"_section"] selectedSegment]),
                 @"vbutton": !vb || vb.hidden ? @"" : vb.title, @"vlist": vl.shown ? ((VersionList *)vl.contentViewController).summary : @"", @"filter": !fb || fb.hidden ? @"" : fb.title, @"back": @(bb && !bb.hidden), @"backs": @([[_library valueForKey:@"_backs"] count]), @"problems": !pb || pb.hidden ? @"" : pb.title, @"listed": pl.shown ? @([(NSTableView *)((NSScrollView *)pl.contentViewController.view).documentView numberOfRows]) : @0, @"panel": asked ? asked.directoryURL.lastPathComponent ?: @"?" : @"", @"asks": asked.message ?: @"", @"problem": [self openItem].problem ?: @"", @"hits": hits, @"focus": !_library ? @"" : fr == hg ? @"grid" : [fr isKindOfClass:NSText.class] ? @"search" : fr == ((AlbumPage *)[_library valueForKey:@"_page"]).keyView ? @"page" : @"?",
                 @"caret": @([fr isKindOfClass:NSTextView.class] ? (NSInteger)((NSTextView *)fr).selectedRange.location : -1), @"n": c[@"n"], @"items": names, @"bad": bad, @"cur": @(_cur), @"track": _trackIndex == NSNotFound ? @(-1) : @(_trackIndex),
                 @"pos": @([self position]), @"playing": @(_player.rate != 0), @"opening": @(_opening), @"restored": @(_restored), @"rows": rows,
@@ -393,7 +409,7 @@ def cases(t):
             (7.7, 'name', [0, 1], {'filter': 'Zoë', 'page': ''}), (8, 'goback', [], {'page': lambda p: p.startswith('One'), 'backtitle': 'Movies'}),   # over the artist and back
             (8.2, 'bar', ['open'], {'section': 1, 'page': '', 'query': 'film', 'albums': ['Little Film']}), (8.4, 'section', [0], {}),
             (8.6, 'queue', [], {}), (9.4, 'state', [], {'queued': ['Now Playing', '>One', 'Nothing queued']}),
-            (9.5, 'add', [a2, a10], {'queued': ['Now Playing', '>One', 'Queue', 'a2.flac', 'a10.flac']}),
+            (9.5, 'add', [a2, a10], {'queued': ['Now Playing', '>One', 'Queue', 'a2.flac', 'a10.flac'], 'lefts': lambda x: len(x) == 2 and x[0] == x[1]}),
             (9.7, 'qrow', [1], {'cur': 0, 'playing': True, 'opening': False}),   # paused: goes on
             (9.9, 'qrow', [4], {'cur': 2, 'opening': True}), (12, 'state', [], {'playing': True, 'window': False, 'queued': lambda r: r[0] == 'Now Playing' and r[2] == 'Nothing queued'}),
             (12.2, 'add', [a2], {}), (12.4, 'qclear', [], {'items': ['One.wv', 'a2.flac', 'a10.flac']}), (12.6, 'queue', [], {}), (13.4, 'state', [], {'queued': []}),
@@ -402,7 +418,7 @@ def cases(t):
             (.5, 'library', [f'{t}/lib'], {}), (3, 'play', [f'{t}/lib/Zoë - One (1990)'], {}), (5.5, 'closeplayer', [], {'playing': True, 'marked': 'One.wv'}),
             (5.7, 'bar', ['open'], {'window': False, 'page': lambda p: p.startswith('One') and '>' in p}),
             (5.9, 'track', [0, 1], {'items': lambda i: len(i) == 1, 'opening': False}), (6.4, 'state', [], {'track': 1, 'playing': True}),   # a jump, not opened again
-            (6.5, 'queue', [], {}), (7.1, 'qrow', [1], {'pos': lambda p: p > 4, 'playing': True}),   # playing: left alone
+            (6.5, 'queue', [], {}), (7, 'state', [], {'lefts': lambda x: len(x) > 1 and set(x) == {x[0]} and x[0] < 30}), (7.1, 'qrow', [1], {'pos': lambda p: p > 4, 'playing': True}),   # playing: left alone
             (7.3, 'seek', [3.5], {}), (9.5, 'state', [], {'playing': False, 'pos': lambda p: p > 7}),
             (9.7, 'qrow', [1], {'opening': False}), (10.5, 'state', [], {'playing': True, 'pos': lambda p: p < 3, 'cur': 0}),   # at its end: again
             (10.7, 'play', [f'{t}/lib/Zoë - One (1990)/One.cue'], {}), (13, 'closeplayer', [], {'marked': 'One.wv'}),
@@ -470,6 +486,11 @@ def cases(t):
             (4.4, 'goback', [], {'page': ''}), (4.6, 'page', [2], {'page': lambda p: p.startswith('One') and '*' not in p}), (4.8, 'goback', [], {}),
             (5, 'search', ['song'], {'albums': ['Mixed']}), (5.2, 'page', [0], {'page': lambda p: '*Song' in p and p.count('*') == 1}),   # the search counts
             (5.4, 'key', ['\x1b'], {'page': ''}), (5.6, 'all', [], {'filter': ''})]],
+        'composer clicked during a refresh': [[
+            (.5, 'library', [f'{t}/comp'], {}), (3, 'page', [1], {'page': lambda p: p.startswith('Mixed')}),
+            (4, 'rownamehold', [4, 0, 0, 1], {}), (5, 'state', [], {'filter': '', 'page': lambda p: p.startswith('Mixed')}),   # let go beside it: no click
+            (5.2, 'rownamehold', [4, 0, 1, 1], {}), (6.2, 'state', [], {'filter': '', 'page': lambda p: p.startswith('Mixed')}),
+            (6.4, 'rownamehold', [4, 0, 1, 0], {}), (7.4, 'state', [], {'filter': 'Cy Fox', 'page': '', 'items': []})]],
         'composers in the track list': [[   # a click beside a name or on a title is not one on the link (that it selects or plays needs the real mouse: the table ignores made-up clicks)
             (.5, 'library', [f'{t}/comp'], {}), (3, 'page', [1], {'page': lambda p: p.startswith('Mixed') and 'Trio (Ada Bell)' in p}),
             (4, 'rowname', [3, -1, 1], {}), (4.6, 'state', [], {'filter': '', 'items': [], 'page': lambda p: p.startswith('Mixed')}),

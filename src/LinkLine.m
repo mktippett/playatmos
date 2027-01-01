@@ -5,6 +5,7 @@
     NSLayoutManager *_layout;
     NSTextContainer *_box;
     LibraryFilter *_pressed, *_under;   // _under: the mouse, if quiet
+    NSRect _pressedRect;   // in the window
     NSFont *_font;
     NSColor *_color;
 }
@@ -103,10 +104,22 @@
 - (void)mouseMoved:(NSEvent *)e { if (_quiet) [self setUnder:[self linkAt:[self convertPoint:e.locationInWindow fromView:nil]]]; }
 - (void)mouseExited:(NSEvent *)e { if (_quiet) [self setUnder:nil]; }
 - (void)resetCursorRects { for (LibraryFilter *l in _links) [self eachRectOf:l do:^(NSRect r) { [self addCursorRect:r cursor:NSCursor.pointingHandCursor]; }]; }
-- (void)mouseDown:(NSEvent *)e { _pressed = [self linkAt:[self convertPoint:e.locationInWindow fromView:nil]]; }
+- (void)mouseDown:(NSEvent *)e {
+    _pressed = [self linkAt:[self convertPoint:e.locationInWindow fromView:nil]];
+    if (!_pressed || !_quiet) return;
+    // In a list that is filled again meanwhile (during a scan), this line is replaced, and AppKit would drop the release: wait for it here.
+    _pressedRect = [self convertRect:[self rectOf:(LibraryFilter *_Nonnull)_pressed] toView:nil];
+    __attribute__((objc_precise_lifetime)) LinkLine *me = self;
+    NSEvent *up = [self.window nextEventMatchingMask:NSEventMaskLeftMouseUp];
+    if (up) [me mouseUp:up];
+}
 - (void)mouseUp:(NSEvent *)e {
     LibraryFilter *l = _pressed;
     _pressed = nil;
+    if (!self.window) {   // replaced
+        if (l && NSPointInRect(e.locationInWindow, _pressedRect) && _onClick) _onClick(l);
+        return;
+    }
     LibraryFilter *now = [self linkAt:[self convertPoint:e.locationInWindow fromView:nil]];   // another object if the page was filled again meanwhile
     if (l && now && [now.name isEqualToString:l.name] && NSEqualRanges(now.range, l.range) && _onClick) _onClick(now);
 }

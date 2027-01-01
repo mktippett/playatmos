@@ -928,11 +928,11 @@ static NSArray<QueueItem *> *queueItems(NSArray<NSURL *> *urls) {
         [rows addObject:r];
         return r;
     };
-    add(ListRowWork, nil, @"Now Playing");
+    add(ListRowSection, nil, @"Now Playing");
     ListRow *now = add(ListRowItem, [self openItem], [self openItem].name);
     now.playing = ![self openItem].problem;
     if (now.playing && [self shownTrack]) now.note = [self shortTitle:_trackIndex];
-    if (![self upcoming]) { add(ListRowWork, nil, @"Nothing queued").past = YES; return rows; }
+    if (![self upcoming]) { add(ListRowSection, nil, @"Nothing queued").past = YES; return rows; }
     add(ListRowQueue, nil, @"Queue");
     for (NSUInteger i = (NSUInteger)(_cur + 1); i < _items.count; i++) add(ListRowItem, _items[i], _items[i].name);
     return rows;

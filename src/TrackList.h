@@ -21,6 +21,7 @@ typedef NS_ENUM(NSInteger, ListRowKind) {
     ListRowWork,      // heading: a work, its movements follow
     ListRowTrack,
     ListRowQueue,     // heading: the queued items follow
+    ListRowSection,   // heading: any other part of the queue
 };
 
 @interface ListRow : NSObject

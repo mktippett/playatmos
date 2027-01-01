@@ -201,13 +201,13 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     check('labels: older index', scan(gi)['facts'], want)
     # Booklets: by name, in the album's folder or a set's; found also when added after the scan.
     g, gi = f'{t}/booklets', f'{t}/idx_booklets'
-    for d in ('One', 'None', 'Set/Disc 1', 'Set/Disc 2'):
+    for d in ('One', 'None', 'Set/Disc 1', 'Set/Disc 2', 'Lone/Disc 1'):
         make(f'{g}/{d}/1.flac', 'stereo', album=d.split('/')[0])
     scan(gi, g)
-    for p in ('One/BIS-1_Booklet.PDF', 'One/inlay.pdf', 'One/booklet.jpg', 'One/._booklet.pdf', 'None/inlay.pdf', 'None/Artwork/booklet.pdf', 'Set/booklet.pdf', 'Set/Disc 2/booklet 10.pdf', 'Set/Disc 2/booklet 9.pdf'):
+    for p in ('One/BIS-1_Booklet.PDF', 'One/inlay.pdf', 'One/booklet.jpg', 'One/._booklet.pdf', 'None/inlay.pdf', 'None/Artwork/booklet.pdf', 'Set/booklet.pdf', 'Set/Disc 2/booklet 10.pdf', 'Set/Disc 2/booklet 9.pdf', 'Lone/booklet.pdf'):
         os.makedirs(os.path.dirname(f'{g}/{p}'), exist_ok=True)
         open(f'{g}/{p}', 'w').close()
-    check('booklets', sorted(x[1] for x in scan(gi, arg0=g)['booklets']), ['One/BIS-1_Booklet.PDF', 'Set/Disc 2/booklet 10.pdf', 'Set/Disc 2/booklet 9.pdf', 'Set/booklet.pdf'])
+    check('booklets', sorted(x[1] for x in scan(gi, arg0=g)['booklets']), ['Lone/booklet.pdf', 'One/BIS-1_Booklet.PDF', 'Set/Disc 2/booklet 10.pdf', 'Set/Disc 2/booklet 9.pdf', 'Set/booklet.pdf'])
     check('booklets: order in a set', [x[1] for x in scan(gi, arg0=g)['booklets'] if x[1].startswith('Set')], ['Set/booklet.pdf', 'Set/Disc 2/booklet 9.pdf', 'Set/Disc 2/booklet 10.pdf'])
     check('index remembered', scan(idx)['known'], 6)
     check('folder within a folder', 'already there' in scan(idx, f'{lib}/a')['raw'], True)
@@ -297,6 +297,13 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     check('formats: problems', sorted(p.split(' (')[0] for p in s['problems']),
           ["locked: the folder can't be read", "mixed: 5.1 at 48 kHz and Stereo at 48 kHz can't be played as one album"])
     os.chmod(f'{m}/locked', 0o755)
+    # One rate in two layouts: the average by length must be that rate, also where the sum ends just below it.
+    a, b, c = next((a, b, c) for a in range(1, 6) for b in range(1, 6) for c in range(1, 6) if a / (a + b + c) * 96000 + b / (a + b + c) * 96000 + c / (a + b + c) * 96000 < 96000)   # not sum(), which corrects rounding
+    for n, secs in enumerate((a, b, c), 1):
+        make(f'{t}/rate/1/{n}.flac', layout=('stereo', '5.1')[n % 2], secs=secs, rate=96000, bits=24, album='Rate', track=n)
+    scan(f'{t}/idx_rate', f'{t}/rate')
+    with open(f'{t}/idx_rate/index.plist', 'rb') as f:
+        check('formats: average rate', [x['rate'] for x in plistlib.load(f)['albums']], [96000])
     check('formats: search', scan(mi, search='7.1.4')['titles'], ['High'])
     os.makedirs(f'{t}/empty/sub')
     check('folder without albums is reported', scan(f'{t}/idx_empty', f'{t}/empty')['problems'], [f'{t}/empty: no albums found'])

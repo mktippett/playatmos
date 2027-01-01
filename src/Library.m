@@ -227,17 +227,6 @@ static BOOL has(NSString *plainText, NSString *word) { return [plainText rangeOf
 
 BOOL samePath(NSString *a, NSString *b) { return a && b && [a compare:(NSString *_Nonnull)b] == NSOrderedSame; }   // not literal
 
-NSArray<NSString *> *bookletsOf(LibraryAlbum *album) {
-    NSMutableOrderedSet<NSString *> *folders = [NSMutableOrderedSet orderedSetWithObject:album.folder];
-    for (LibraryAlbum *d in album.discs) [folders addObject:d.folder];
-    NSMutableArray<NSString *> *r = [NSMutableArray array];
-    for (NSString *f in folders)
-        for (NSString *n in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:f error:nil] sortedArrayUsingSelector:@selector(localizedStandardCompare:)])
-            if (![n hasPrefix:@"."] && [n.pathExtension.lowercaseString isEqualToString:@"pdf"] && [n.lowercaseString containsString:@"booklet"])
-                [r addObject:[f stringByAppendingPathComponent:n]];
-    return r;
-}
-
 static BOOL isWithin(NSString *path, NSString *folder) {
     return [path isEqualToString:folder] || [path hasPrefix:[folder hasSuffix:@"/"] ? folder : [folder stringByAppendingString:@"/"]];
 }
@@ -317,6 +306,18 @@ static NSArray<NSArray<LibraryAlbum *> *> *editionsOf(NSArray<LibraryAlbum *> *s
         }
         r = next;
     }
+    return r;
+}
+
+NSArray<NSString *> *bookletsOf(LibraryAlbum *album) {
+    NSMutableOrderedSet<NSString *> *folders = [NSMutableOrderedSet orderedSetWithObject:album.folder];
+    for (LibraryAlbum *d in album.discs) [folders addObject:d.folder];
+    if (album.paths.count == 1 && isDiscFolder(album.folder)) [folders addObject:album.folder.stringByDeletingLastPathComponent];   // the only disc listed of a set
+    NSMutableArray<NSString *> *r = [NSMutableArray array];
+    for (NSString *f in folders)
+        for (NSString *n in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:f error:nil] sortedArrayUsingSelector:@selector(localizedStandardCompare:)])
+            if (![n hasPrefix:@"."] && [n.pathExtension.lowercaseString isEqualToString:@"pdf"] && [n.lowercaseString containsString:@"booklet"])
+                [r addObject:[f stringByAppendingPathComponent:n]];
     return r;
 }
 
@@ -768,7 +769,7 @@ static NSString *detailsOf(AlbumPart *p) {
     }
     NSMutableDictionary *d = [r.dictionary mutableCopy];
     d[@"format"] = mixedFormat(firsts, NO); d[@"details"] = mixedFormat(firsts, YES);
-    d[@"channels"] = @((NSInteger)(channels + 1e-6)); d[@"rate"] = @((NSInteger)rate); d[@"bits"] = @((NSInteger)(bits + 1e-6));
+    d[@"channels"] = @((NSInteger)(channels + 1e-6)); d[@"rate"] = @((NSInteger)(rate + 1e-6)); d[@"bits"] = @((NSInteger)(bits + 1e-6));
     return [[LibraryAlbum alloc] initWithDictionary:d];
 }
 

@@ -44,7 +44,7 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 - (NSUInteger)firstTrackMatching:(NSString *)text;
 @end
 
-/// PDFs with "booklet" in their name in the album's folder or, for a set, in those of its discs. Reads the folders, which can take
+/// PDFs with "booklet" in their name in the album's folder or, for a set, in those of its discs (for a single disc also in the folder above). Reads the folders, which can take
 /// long on a share: not for the main thread.
 NSArray<NSString *> *bookletsOf(LibraryAlbum *album);
 
