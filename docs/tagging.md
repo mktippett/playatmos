@@ -12,6 +12,8 @@ in the tags, with a tag editor. This page says what a well-tagged album looks li
   stands in for a missing album title.
 - **Cover:** embedded, or an image in the folder named `cover`, `folder` or `front` (`.jpg` or `.png`). With both, the one in the
   folder wins unless it has fewer pixels.
+- **Booklet:** a PDF in the album's folder with "booklet" in its name, such as `booklet.pdf`. Other names and subfolders such as `Artwork`
+  are not searched. For a set of discs, put it in the folder that holds the discs' folders; one in a disc's folder is found as well.
 - **Artist:** the performers, separated by `;` if there are several. A composer belongs here only if they also perform.
 - **Year:** the album's first release rather than the reissue's. `ORIGINALDATE` wins over `DATE`. Use the same year on every track.
 - **Label:** the record label, not the shop, in one spelling: "Chandos" and "Chandos Records" are two labels to PlayAtmos (only capitals don't matter).
@@ -112,7 +114,7 @@ FILE "Album.iso" BINARY
 - A sheet without tracks is fine, too: its artist, and its composer if it is a single name, are then for the whole disc.
 - Tracks are those of the multichannel version if the disc has one, else of the stereo one.
 - **Info** (⌘I) names the sheet in use, and says so if its number of tracks isn't the disc's.
-- PlayAtmos doesn't read the checksum or the booklet.
+- PlayAtmos doesn't read the checksum. The album's page has a button that opens the booklet.
 
 Open the image, its cue sheet or the folder: all three play the same. The library lists the image under the sheet's names; a folder with
 several images is in its list of problems instead.

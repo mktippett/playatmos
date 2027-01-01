@@ -254,6 +254,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     BOOL _showsMatches;          // some album was found by a track: room for its title
     BOOL _scanned;               // since the launch
     AlbumPage *_page;            // over the grid, hidden: none
+    NSArray<NSString *> *_booklets;   // of the album on the page
     NSTimeInterval _pageOpened;  // by a click, which may be the first of two
     LibraryFilter *_filter;      // only these albums, nil: all
     NSButton *_filterButton;     // its name; a click shows all albums again
@@ -373,6 +374,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _page.onFilter = ^(LibraryFilter *f) { [ws showOnly:f]; };
     _page.onPlay = ^(BOOL add) { LibraryWindow *s = ws; if (s) [s openAlbum:s->_page.album add:add]; };
     _page.onFinder = ^{ LibraryWindow *s = ws; if (s) [s reveal:s->_page.album]; };
+    _page.onBooklet = ^(NSView *b) { [ws showBooklets:b]; };
     _page.onTrack = ^(NSUInteger disc, NSUInteger track) { [ws playDisc:disc track:track]; };
     _page.onVersions = ^(NSView *b) { [ws showVersions:b]; };
     _playingTrack = NSNotFound;
@@ -527,11 +529,54 @@ static const NSInteger kAscending = 100;   // tags of the last two entries: this
     [self updatePage];
 }
 
+static NSMenuItem *entry(NSMenu *m, NSString *title, id target, SEL action, id object);
+// --- Booklets: looked for when a page or an album's menu is opened, in the background since a share may be slow ---
+static void findBooklets(LibraryAlbum *a, void (^then)(NSArray<NSString *> *)) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray<NSString *> *found = bookletsOf(a);
+        dispatch_async(dispatch_get_main_queue(), ^{ then(found); });
+    });
+}
+- (void)openBooklet:(NSMenuItem *)s {
+    [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:s.representedObject] configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:^(NSRunningApplication *app, NSError *e) {
+        if (e) NSLog(@"PlayAtmos: the booklet could not be opened: %@", e.localizedDescription);
+    }];
+}
+// One: "Booklet"; several: their names, with the disc's folder.
+- (NSArray<NSMenuItem *> *)bookletItems:(NSArray<NSString *> *)paths of:(LibraryAlbum *)a {
+    NSMenu *m = [NSMenu new];
+    for (NSString *p in paths) {
+        NSString *dir = p.stringByDeletingLastPathComponent, *name = p.lastPathComponent.stringByDeletingPathExtension;
+        if (![dir isEqualToString:a.folder]) name = [NSString stringWithFormat:@"%@ – %@", dir.lastPathComponent, name];
+        entry(m, paths.count > 1 ? name : @"Open Booklet", self, @selector(openBooklet:), p);
+    }
+    NSArray *r = m.itemArray;
+    [m removeAllItems];
+    return r;
+}
+- (void)showBooklets:(NSView *)button {
+    LibraryAlbum *a = _page.album;
+    if (!a || !_booklets.count) return;
+    NSArray<NSMenuItem *> *items = [self bookletItems:_booklets of:a];
+    if (items.count == 1) { [self openBooklet:items[0]]; return; }
+    NSMenu *m = [NSMenu new];
+    for (NSMenuItem *i in items) [m addItem:i];
+    [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, button.flipped ? NSMaxY(button.bounds) + 4 : -4) inView:button];
+}
+
 // --- The page of one album ---
 - (void)showPage:(NSIndexPath *)p { [self showPageOf:[self albumAt:p]]; }
 - (void)showPageOf:(nullable LibraryAlbum *)a {
     if (!a || [self films]) return;
+    if (![a.paths[0] isEqualToString:_page.album.paths[0]]) { _booklets = nil; _page.hasBooklet = NO; }
     [self fillPage:a];
+    __weak LibraryWindow *ws = self;
+    findBooklets(a, ^(NSArray<NSString *> *found) {
+        LibraryWindow *s = ws;
+        if (!s || ![s->_page.album.paths[0] isEqualToString:a.paths[0]]) return;   // another page by now
+        s->_booklets = found;
+        s->_page.hasBooklet = found.count > 0;
+    });
     [_page selectFirstFound];
     _page.hidden = NO;
     _scroll.hidden = YES;
@@ -847,6 +892,15 @@ static NSMenuItem *entry(NSMenu *m, NSString *title, id target, SEL action, id o
     entry(m, @"Add to Queue", self, @selector(queueItem:), a);
     [m addItem:[NSMenuItem separatorItem]];
     entry(m, @"Show in Finder", self, @selector(revealItem:), a);
+    if (!a || [self films]) return m;
+    __weak LibraryWindow *ws = self;
+    findBooklets(a, ^(NSArray<NSString *> *found) {   // added to the open menu
+        NSArray<NSMenuItem *> *items = [ws bookletItems:found of:a];
+        if (items.count < 2) { if (items.count) [m addItem:items[0]]; return; }
+        NSMenu *sub = [NSMenu new];
+        for (NSMenuItem *i in items) [sub addItem:i];
+        entry(m, @"Open Booklet", nil, NULL, nil).submenu = sub;
+    });
     return m;
 }
 // The Folders button.

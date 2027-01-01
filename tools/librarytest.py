@@ -38,7 +38,7 @@ def scan(idx, arg='', search='', order=0, kind='library', down=0, arg0='/'):
     r = subprocess.run([exe, kind, idx, arg, search, str(order), str(down)], capture_output=True, text=True, timeout=60)
     if r.returncode:
         sys.exit(f'atmostest failed ({r.returncode}): {r.stderr[-500:]}')
-    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, composers={}, names={}, facts={}, composed={}, versions={}, found=[], marked=[], raw=r.stdout)
+    d = dict(known=0, albums=[], roots=[], problems=[], starts={}, composers={}, names={}, facts={}, booklets=[], composed={}, versions={}, found=[], marked=[], raw=r.stdout)
     for line in r.stdout.splitlines():
         kind, _, rest = line.partition(' ')
         if kind == 'known':
@@ -60,6 +60,8 @@ def scan(idx, arg='', search='', order=0, kind='library', down=0, arg0='/'):
         if kind == 'facts':
             title, label, links = rest.split(' | ')
             d['facts'][title] = (label, links)
+        if kind == 'booklet':
+            d['booklets'].append(tuple(os.path.relpath(x, arg0) for x in rest.split(' | ')))
         if kind == 'version':
             shown, p, *more = rest.split(' | ')
             d['versions'].setdefault(shown, []).append((os.path.relpath(p, arg0), *more))
@@ -197,6 +199,16 @@ with tempfile.TemporaryDirectory(prefix='librarytest') as t:
     with open(f'{gi}/index.plist', 'wb') as f:
         plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
     check('labels: older index', scan(gi)['facts'], want)
+    # Booklets: by name, in the album's folder or a set's; found also when added after the scan.
+    g, gi = f'{t}/booklets', f'{t}/idx_booklets'
+    for d in ('One', 'None', 'Set/Disc 1', 'Set/Disc 2'):
+        make(f'{g}/{d}/1.flac', 'stereo', album=d.split('/')[0])
+    scan(gi, g)
+    for p in ('One/BIS-1_Booklet.PDF', 'One/inlay.pdf', 'One/booklet.jpg', 'One/._booklet.pdf', 'None/inlay.pdf', 'None/Artwork/booklet.pdf', 'Set/booklet.pdf', 'Set/Disc 2/booklet 10.pdf', 'Set/Disc 2/booklet 9.pdf'):
+        os.makedirs(os.path.dirname(f'{g}/{p}'), exist_ok=True)
+        open(f'{g}/{p}', 'w').close()
+    check('booklets', sorted(x[1] for x in scan(gi, arg0=g)['booklets']), ['One/BIS-1_Booklet.PDF', 'Set/Disc 2/booklet 10.pdf', 'Set/Disc 2/booklet 9.pdf', 'Set/booklet.pdf'])
+    check('booklets: order in a set', [x[1] for x in scan(gi, arg0=g)['booklets'] if x[1].startswith('Set')], ['Set/booklet.pdf', 'Set/Disc 2/booklet 9.pdf', 'Set/Disc 2/booklet 10.pdf'])
     check('index remembered', scan(idx)['known'], 6)
     check('folder within a folder', 'already there' in scan(idx, f'{lib}/a')['raw'], True)
 

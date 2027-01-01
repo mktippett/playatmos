@@ -12,6 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly, nullable) LibraryAlbum *album;
 @property (copy, nullable) NSString *versions;   // title of the button that lists them, nil: no button; set before showAlbum:
 @property (copy, nullable) void (^onVersions)(NSView *button);
+@property (nonatomic) BOOL hasBooklet;           // shows the button for it
+@property (copy, nullable) void (^onBooklet)(NSView *button);
 @property (copy, nullable) NSString *search;     // marks the tracks it finds; set before showAlbum:
 @property (copy, nullable) NSIndexSet *marked;   // without a search: the tracks of the composer shown; set before showAlbum:
 - (void)selectFirstFound;                       // so that Return plays it

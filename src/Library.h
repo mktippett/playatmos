@@ -44,6 +44,10 @@ BOOL samePath(NSString *_Nullable a, NSString *_Nullable b);
 - (NSUInteger)firstTrackMatching:(NSString *)text;
 @end
 
+/// PDFs with "booklet" in their name in the album's folder or, for a set, in those of its discs. Reads the folders, which can take
+/// long on a share: not for the main thread.
+NSArray<NSString *> *bookletsOf(LibraryAlbum *album);
+
 /// Small letters without accents, and one space before each word.
 NSString *searchForm(NSString *text);
 

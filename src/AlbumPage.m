@@ -7,7 +7,7 @@
     LinkLine *_artist, *_facts, *_composer;   // _composer: over the tracks, if it is the same for all
     NSImageView *_cover;
     NSTextField *_title;
-    NSButton *_versionsButton, *_back;
+    NSButton *_versionsButton, *_bookletButton, *_back;
     NSLayoutConstraint *_listUnderCover, *_listUnderComposer;
     TrackListView *_list;
 }
@@ -50,8 +50,12 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     _facts = [[LinkLine alloc] initWithSize:12 color:NSColor.secondaryLabelColor lines:1];
     NSButton *play = button(@"Play", @"play.fill", self, @selector(play:));
     play.bezelColor = NSColor.controlAccentColor;
-    NSStackView *buttons = [NSStackView stackViewWithViews:@[play, button(@"Add to Queue", @"text.badge.plus", self, @selector(queue:)),
-                                                             button(@"Show in Finder", @"folder", self, @selector(finder:))]];
+    NSButton *finder = button(@"Show in Finder", @"folder", self, @selector(finder:));
+    _bookletButton = button(@"Booklet", @"book", self, @selector(booklet:));
+    _bookletButton.toolTip = @"Open the album's booklet";
+    _bookletButton.hidden = YES;
+    NSStackView *buttons = [NSStackView stackViewWithViews:@[play, button(@"Add to Queue", @"text.badge.plus", self, @selector(queue:)), _bookletButton, finder]];
+    buttons.spacing = 4;   // all four fit into the narrowest window
     _versionsButton = button(@"", @"square.stack", self, @selector(versions:));   // beside the format, which is what mostly differs
     _versionsButton.imagePosition = NSImageLeading;   // made without a title, it would lie over it
     _versionsButton.controlSize = NSControlSizeSmall;
@@ -174,6 +178,8 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     }
     return rows;
 }
+- (BOOL)hasBooklet { return !_bookletButton.hidden; }
+- (void)setHasBooklet:(BOOL)b { _bookletButton.hidden = !b; }
 - (NSView *)keyView { return _list.keyView; }
 - (void)selectFirstFound { [_list selectFirstFound]; }
 - (void)scrollToPlaying { [_list scrollToPlaying]; }
@@ -196,5 +202,6 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
 - (void)play:(id)s { if (_onPlay) _onPlay(NO); }
 - (void)queue:(id)s { if (_onPlay) _onPlay(YES); }
 - (void)versions:(id)s { if (_onVersions) _onVersions(_versionsButton); }
+- (void)booklet:(id)s { if (_onBooklet) _onBooklet(_bookletButton); }
 - (void)finder:(id)s { if (_onFinder) _onFinder(); }
 @end

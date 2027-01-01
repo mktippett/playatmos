@@ -227,6 +227,17 @@ static BOOL has(NSString *plainText, NSString *word) { return [plainText rangeOf
 
 BOOL samePath(NSString *a, NSString *b) { return a && b && [a compare:(NSString *_Nonnull)b] == NSOrderedSame; }   // not literal
 
+NSArray<NSString *> *bookletsOf(LibraryAlbum *album) {
+    NSMutableOrderedSet<NSString *> *folders = [NSMutableOrderedSet orderedSetWithObject:album.folder];
+    for (LibraryAlbum *d in album.discs) [folders addObject:d.folder];
+    NSMutableArray<NSString *> *r = [NSMutableArray array];
+    for (NSString *f in folders)
+        for (NSString *n in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:f error:nil] sortedArrayUsingSelector:@selector(localizedStandardCompare:)])
+            if (![n hasPrefix:@"."] && [n.pathExtension.lowercaseString isEqualToString:@"pdf"] && [n.lowercaseString containsString:@"booklet"])
+                [r addObject:[f stringByAppendingPathComponent:n]];
+    return r;
+}
+
 static BOOL isWithin(NSString *path, NSString *folder) {
     return [path isEqualToString:folder] || [path hasPrefix:[folder hasSuffix:@"/"] ? folder : [folder stringByAppendingString:@"/"]];
 }

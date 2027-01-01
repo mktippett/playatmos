@@ -46,6 +46,7 @@ int main(int argc, char **argv) { @autoreleasepool {
             if (argc > 4) for (NSString *t in [a.tracks objectsAtIndexes:[a allTracksMatching:@(argv[4])]]) printf("marked %s\n", t.UTF8String);
             if ([l allVersionsOf:a].count > 1) for (LibraryAlbum *v in [l allVersionsOf:a])
                 printf("version %s | %s | %s%s\n", a.paths[0].UTF8String, v.paths[0].UTF8String, v.details.UTF8String ?: "-", [l isTakenOut:v] ? " | out" : "");
+            for (NSString *b in bookletsOf(a)) printf("booklet %s | %s\n", a.paths[0].UTF8String, b.UTF8String);
             NSMutableArray *facts = [NSMutableArray array];   // the year and labels, likewise
             for (LibraryFilter *f in [[l yearOf:a] ? @[[l yearOf:a]] : @[] arrayByAddingObjectsFromArray:[l labelsOf:a]])
                 [facts addObject:[NSString stringWithFormat:@"%@ (%lu)", f.name, (unsigned long)[l albumsMatching:@"" within:f order:0 descending:NO].count]];

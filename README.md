@@ -128,6 +128,7 @@ the top of the window. To remove a folder, open its submenu in **Folders**.
   those. The first look through a large folder on a share takes a few minutes.
   - Click a cover to see its tracks, double-click it to play the album, or ⌥-double-click to queue it.
   - Click an artist's or composer's name (also in the track list), the year or the label to see only those albums; Esc shows all again.
+  - **Booklet** on an album's page opens its booklet, a PDF in the album's folder with "booklet" in its name, in Preview or your usual PDF app.
   - The discs of a set, in folders such as `disc1` and `disc2` side by side, appear as one album.
   - An album in several formats or editions appears once, as the version with the most channels, then
     the highest sample rate and bit depth. **Versions** on its page lists the others; there you can make

@@ -193,6 +193,8 @@ inside an `.idx` is its own track.
   picture, unless it has fewer pixels (some programs leave tiny ones). Otherwise an attached picture or image attachment; failing that, the likeliest image in the
   file's folder, in a subfolder such as `Scans` or `Artwork`, or in the folder above. Back covers,
   discs and booklets are passed over.
+- **Booklets** (`bookletsOf` in Library.m) are looked for when an album's page or right-click menu is opened, in the background, and aren't in the
+  index: a new one shows without a scan, and a slow share holds nothing up. Only PDFs with "booklet" in the name count, since other PDFs are often inlays or tray cards.
 - **Music in the library:** a scan reads only the files' headers, four albums at a time, and later only what changed: on a
   network share about 1,200 albums took 4 minutes the first time and half a second after that.
 - **Artist filter:** an artist tag often holds several names. `;` and ` / ` always separate them, so each name is a link of its own (shown with a space after the `;`, which FFmpeg leaves
