@@ -19,7 +19,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)selectFirstFound;                       // so that Return plays it
 - (void)scrollToPlaying;
 @property (nonatomic, copy, null_resettable) NSString *backTitle;   // where the button at the top leads; nil: "Albums"
-@property (copy, nullable) void (^onBack)(void), (^onFinder)(void);
+@property (copy, nullable) void (^onBack)(void);
+@property (copy, nullable) NSMenu *_Nullable (^onMenu)(void);   // for a right click on the cover
 @property (copy, nullable) void (^onFilter)(LibraryFilter *);
 @property (copy, nullable) void (^onPlay)(BOOL add);
 @property (copy, nullable) void (^onTrack)(NSUInteger disc, NSUInteger track);

@@ -433,6 +433,7 @@ static NSMenuItem *item(NSString *t, SEL a, NSString *k) { return [[NSMenuItem a
     recent.submenu = _recentMenu;
     [file addItem:recent];
     [file addItem:item(@"Add Folder to Library…", @selector(addLibraryFolder:), @"")];
+    [file addItem:item(@"Show in Finder", @selector(showInFinder:), @"R")];   // ⇧⌘R
     [file addItem:item(@"Info", @selector(showInfo:), @"i")];
     [file addItem:item(@"Close Window", @selector(performClose:), @"w")];
     fileItem.submenu = file;
@@ -1057,7 +1058,9 @@ static const CGFloat kCardHeight = 260, kListMin = 100, kListMax = 380;
     else if ([self earlierItem] >= 0) { [_skipped removeAllObjects]; [self openItem:[self earlierItem]]; }
     else [self seekTo:start];
 }
+- (void)showInFinder:(id)s { [_library revealCurrent]; }
 - (BOOL)validateMenuItem:(NSMenuItem *)it {
+    if (it.action == @selector(showInFinder:)) return _library.window.mainWindow && _library.hasCurrent;   // not with the player in front
     if (it.action == @selector(nextTrack:)) return _player && [self hasNext];
     if (it.action == @selector(startOver:) || it.action == @selector(togglePlay:) || it.action == @selector(skipForward:) || it.action == @selector(skipBack:)) return _player != nil;
     if (it.action == @selector(previousTrack:)) return !_opening && [self hasPrevious];

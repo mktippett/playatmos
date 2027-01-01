@@ -77,6 +77,19 @@ HOOK = r'''
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{ NSMenuItem *i = m.itemArray.lastObject;
                         NSArray *n = i.submenu ? [i.submenu.itemArray valueForKey:@"title"] : @[];
                         [NSUserDefaults.standardUserDefaults setVolatileDomain:@{ @"booklet": [[@[i.title] arrayByAddingObjectsFromArray:n] componentsJoinedByString:@"|"] } forName:@"booklets"]; }); } }
+            if ([k isEqual:@"reveal"]) {   // the File menu's command, or with an argument the menu of the page's cover; only recorded, the Finder stays out of it
+                static dispatch_once_t first;
+                dispatch_once(&first, ^{ method_setImplementation(class_getInstanceMethod(NSClassFromString(@"LibraryWindow"), NSSelectorFromString(@"reveal:")),
+                    imp_implementationWithBlock(^(id w, LibraryAlbum *a) { [NSUserDefaults.standardUserDefaults setVolatileDomain:@{ @"path": a.title ?: @"none" } forName:@"revealed"]; })); });
+                [NSUserDefaults.standardUserDefaults setVolatileDomain:@{} forName:@"revealed"];
+                NSMenu *m = [[NSApp.mainMenu.itemArray filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"submenu.title == 'File'"]].firstObject submenu];
+                if ([c[@"args"] count]) {
+                    AlbumPage *p = [_library valueForKey:@"_page"]; NSView *v = [p valueForKey:@"_cover"]; [_library.window layoutIfNeeded];
+                    NSPoint at = [v convertPoint:NSMakePoint(NSMidX(v.bounds), NSMidY(v.bounds)) toView:nil];
+                    NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:at modifierFlags:0 timestamp:0 windowNumber:_library.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+                    m = [v menuForEvent:e] ?: [p menuForEvent:e]; }
+                NSMenuItem *i = [m itemWithTitle:@"Show in Finder"];
+                if (i) [NSApp sendAction:i.action to:i.target ?: self from:i]; }
             if ([k isEqual:@"versions"]) [(NSButton *)[[_library valueForKey:@"_page"] valueForKey:@"_versionsButton"] performClick:nil];
             if ([k isEqual:@"vpress"]) {   // the button in a row of the list; args: row, its title
                 NSTableView *v = [((NSPopover *)[_library valueForKey:@"_versionList"]).contentViewController valueForKey:@"_table"];
@@ -189,7 +202,7 @@ HOOK = r'''
             if (ql.shown) { TrackListView *l = (TrackListView *)ql.contentViewController.view; [l layoutSubtreeIfNeeded];
                 for (NSUInteger i = 0; i < l.rows.count; i++) if (l.rows[i].kind != ListRowItem) { NSView *x = [(NSTableView *)l.keyView viewAtColumn:0 row:(NSInteger)i makeIfNecessary:YES]; [x layoutSubtreeIfNeeded]; [lefts addObject:@(round(x.subviews[1].frame.origin.x))]; } }
             if (ql.shown) for (ListRow *r in ((TrackListView *)ql.contentViewController.view).rows) [queued addObject:[NSString stringWithFormat:@"%@%@", r.playing ? @">" : @"", r.title]];
-            NSDictionary *s = @{ @"hasbooklet": @(_library && ((AlbumPage *)[_library valueForKey:@"_page"]).hasBooklet), @"booklet": [NSUserDefaults.standardUserDefaults volatileDomainForName:@"booklets"][@"booklet"] ?: @"", @"queued": queued, @"lefts": lefts, @"backtitle": _library ? ((AlbumPage *)[_library valueForKey:@"_page"]).backTitle : @"", @"section": @([[_library valueForKey:@"_section"] selectedSegment]),
+            NSDictionary *s = @{ @"hasbooklet": @(_library && ((AlbumPage *)[_library valueForKey:@"_page"]).hasBooklet), @"booklet": [NSUserDefaults.standardUserDefaults volatileDomainForName:@"booklets"][@"booklet"] ?: @"", @"queued": queued, @"revealed": [NSUserDefaults.standardUserDefaults volatileDomainForName:@"revealed"][@"path"] ?: @"", @"lefts": lefts, @"backtitle": _library ? ((AlbumPage *)[_library valueForKey:@"_page"]).backTitle : @"", @"section": @([[_library valueForKey:@"_section"] selectedSegment]),
                 @"vbutton": !vb || vb.hidden ? @"" : vb.title, @"vlist": vl.shown ? ((VersionList *)vl.contentViewController).summary : @"", @"filter": !fb || fb.hidden ? @"" : fb.title, @"back": @(bb && !bb.hidden), @"backs": @([[_library valueForKey:@"_backs"] count]), @"problems": !pb || pb.hidden ? @"" : pb.title, @"listed": pl.shown ? @([(NSTableView *)((NSScrollView *)pl.contentViewController.view).documentView numberOfRows]) : @0, @"panel": asked ? asked.directoryURL.lastPathComponent ?: @"?" : @"", @"asks": asked.message ?: @"", @"problem": [self openItem].problem ?: @"", @"hits": hits, @"focus": !_library ? @"" : fr == hg ? @"grid" : [fr isKindOfClass:NSText.class] ? @"search" : fr == ((AlbumPage *)[_library valueForKey:@"_page"]).keyView ? @"page" : @"?",
                 @"caret": @([fr isKindOfClass:NSTextView.class] ? (NSInteger)((NSTextView *)fr).selectedRange.location : -1), @"n": c[@"n"], @"items": names, @"bad": bad, @"cur": @(_cur), @"track": _trackIndex == NSNotFound ? @(-1) : @(_trackIndex),
                 @"pos": @([self position]), @"playing": @(_player.rate != 0), @"opening": @(_opening), @"restored": @(_restored), @"rows": rows,
@@ -479,6 +492,9 @@ def cases(t):
             (.5, 'library', [f'{t}/books'], {}), (3, 'page', [1], {'albums': ['B0', 'B1', 'B2']}), (3.6, 'state', [], {'hasbooklet': True}), (3.8, 'booklet', ['press'], {'booklet': 'booklet.pdf'}),
             (4, 'page', [0], {'hasbooklet': False}), (4.6, 'state', [], {'hasbooklet': False}), (4.8, 'booklet', ['menu', 0], {}), (5.6, 'state', [], {'booklet': 'Show in Finder'}),
             (5.8, 'booklet', ['menu', 1], {}), (6.6, 'state', [], {'booklet': 'Open Booklet'}), (6.8, 'booklet', ['menu', 2], {}), (7.6, 'state', [], {'booklet': 'Open Booklet|booklet 1|booklet 2'})]],
+        'show in finder': [[
+            (.5, 'library', [f'{t}/books', f'{t}/films'], {}), (3, 'reveal', [], {'revealed': 'none'}), (3.2, 'select', [2], {}), (3.4, 'reveal', [], {'revealed': 'B2'}),
+            (3.6, 'page', [1], {}), (3.8, 'reveal', [], {'revealed': 'B1'}), (4, 'reveal', ['cover'], {'revealed': 'B1'}), (4.2, 'page', [-1], {}), (4.4, 'reveal', [], {'revealed': 'B2'})]],
         'composer link': [[   # opening an album from the list marks the composer's tracks, unless all are theirs
             (.5, 'library', [f'{t}/comp'], {}), (3, 'page', [2], {'albums': ['List', 'Mixed', 'One'], 'page': lambda p: p.startswith('One') and '| Composed by Ada Bell |' in p}),
             (3.2, 'name', [0, 2, 2], {}), (4, 'state', [], {'albums': ['List', 'Mixed', 'One'], 'filter': 'Ada Bell', 'page': '', 'items': []}),

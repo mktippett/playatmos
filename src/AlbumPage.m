@@ -50,12 +50,10 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
     _facts = [[LinkLine alloc] initWithSize:12 color:NSColor.secondaryLabelColor lines:1];
     NSButton *play = button(@"Play", @"play.fill", self, @selector(play:));
     play.bezelColor = NSColor.controlAccentColor;
-    NSButton *finder = button(@"Show in Finder", @"folder", self, @selector(finder:));
     _bookletButton = button(@"Booklet", @"book", self, @selector(booklet:));
     _bookletButton.toolTip = @"Open the album's booklet";
     _bookletButton.hidden = YES;
-    NSStackView *buttons = [NSStackView stackViewWithViews:@[play, button(@"Add to Queue", @"text.badge.plus", self, @selector(queue:)), _bookletButton, finder]];
-    buttons.spacing = 4;   // all four fit into the narrowest window
+    NSStackView *buttons = [NSStackView stackViewWithViews:@[play, button(@"Add to Queue", @"text.badge.plus", self, @selector(queue:)), _bookletButton]];
     _versionsButton = button(@"", @"square.stack", self, @selector(versions:));   // beside the format, which is what mostly differs
     _versionsButton.imagePosition = NSImageLeading;   // made without a title, it would lie over it
     _versionsButton.controlSize = NSControlSizeSmall;
@@ -203,5 +201,7 @@ static NSTextField *text(CGFloat size, NSFontWeight weight, NSColor *color, NSIn
 - (void)queue:(id)s { if (_onPlay) _onPlay(YES); }
 - (void)versions:(id)s { if (_onVersions) _onVersions(_versionsButton); }
 - (void)booklet:(id)s { if (_onBooklet) _onBooklet(_bookletButton); }
-- (void)finder:(id)s { if (_onFinder) _onFinder(); }
+- (NSMenu *)menuForEvent:(NSEvent *)e {   // the cover has no menu of its own and passes the click on
+    return _onMenu && NSPointInRect([self convertPoint:e.locationInWindow fromView:nil], _cover.frame) ? _onMenu() : [super menuForEvent:e];
+}
 @end

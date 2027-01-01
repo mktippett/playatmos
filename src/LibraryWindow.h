@@ -34,6 +34,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)show;            // and look for changes
 - (void)find;            // to the search field
 - (void)addFolder;       // asks which
+/// The album on the page, else the one selected in the grid, or the film.
+@property (readonly) BOOL hasCurrent;
+- (void)revealCurrent;   // in the Finder
 @end
 
 NS_ASSUME_NONNULL_END

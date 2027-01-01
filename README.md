@@ -78,6 +78,7 @@ share, mount it first (Finder → Go → Connect to Server) and open them from `
 | ⇧⌘P | show the player |
 | ⇧⌘L | show the library |
 | ⌘F | search the library |
+| ⇧⌘R | show the library's open or selected album, or the selected film, in the Finder |
 | ⇧⌘O | add to the queue (or hold ⌥ while dropping files) |
 
 The keyboard's media keys and Control Center work too.
@@ -126,7 +127,7 @@ the top of the window. To remove a folder, open its submenu in **Folders**.
 
 - **Music** lists WavPack, FLAC, WAV and DSF albums and SACD disc images (one per folder), from stereo to 7.1.4; search for `7.1.4` to see only
   those. The first look through a large folder on a share takes a few minutes.
-  - Click a cover to see its tracks, double-click it to play the album, or ⌥-double-click to queue it.
+  - Click a cover to see its tracks, double-click it to play the album, or ⌥-double-click to queue it. A right click, also on the cover of an album's page, has **Show in Finder**.
   - Click an artist's or composer's name (also in the track list), the year or the label to see only those albums; Esc shows all again.
   - **Booklet** on an album's page opens its booklet, a PDF in the album's folder with "booklet" in its name, in Preview or your usual PDF app.
   - The discs of a set, in folders such as `disc1` and `disc2` side by side, appear as one album.

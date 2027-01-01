@@ -373,7 +373,7 @@ static NSArray<NSURL *> *foldersIn(id<NSDraggingInfo> s) {
     _page.onBack = ^{ [ws leavePage]; };
     _page.onFilter = ^(LibraryFilter *f) { [ws showOnly:f]; };
     _page.onPlay = ^(BOOL add) { LibraryWindow *s = ws; if (s) [s openAlbum:s->_page.album add:add]; };
-    _page.onFinder = ^{ LibraryWindow *s = ws; if (s) [s reveal:s->_page.album]; };
+    _page.onMenu = ^NSMenu *{ LibraryWindow *s = ws; return s ? [s menuFor:s->_page.album onPage:YES] : nil; };
     _page.onBooklet = ^(NSView *b) { [ws showBooklets:b]; };
     _page.onTrack = ^(NSUInteger disc, NSUInteger track) { [ws playDisc:disc track:track]; };
     _page.onVersions = ^(NSView *b) { [ws showVersions:b]; };
@@ -864,6 +864,9 @@ static void showFile(NSString *path) { [NSWorkspace.sharedWorkspace activateFile
 - (void)removeFolder:(NSMenuItem *)s { [_lib removeRoot:s.representedObject]; }
 - (void)showInFinder:(NSMenuItem *)s { showFile(s.representedObject); }
 - (void)reveal:(nullable LibraryAlbum *)a { if (a) showFile(a.paths.count > 1 ? a.folder : a.paths[0]); }
+- (nullable LibraryAlbum *)current { return _page.hidden ? [self albumAt:_grid.selectionIndexPaths.anyObject] : _page.album; }
+- (BOOL)hasCurrent { return [self current] != nil; }
+- (void)revealCurrent { [self reveal:[self current]]; }
 - (void)revealItem:(NSMenuItem *)s { [self reveal:s.representedObject]; }
 - (void)pageItem:(NSMenuItem *)s { [self showPageOf:s.representedObject]; }
 
@@ -884,10 +887,10 @@ static NSMenuItem *entry(NSMenu *m, NSString *title, id target, SEL action, id o
     [m addItem:it];
     return it;
 }
-- (NSMenu *)menuForAlbum:(NSIndexPath *)p {
-    LibraryAlbum *a = [self albumAt:p];
+- (NSMenu *)menuForAlbum:(NSIndexPath *)p { return [self menuFor:[self albumAt:p] onPage:NO]; }
+- (NSMenu *)menuFor:(nullable LibraryAlbum *)a onPage:(BOOL)page {
     NSMenu *m = [NSMenu new];
-    if (![self films]) entry(m, @"Show Tracks", self, @selector(pageItem:), a);
+    if (!page && ![self films]) entry(m, @"Show Tracks", self, @selector(pageItem:), a);
     entry(m, @"Play", self, @selector(playItem:), a);
     entry(m, @"Add to Queue", self, @selector(queueItem:), a);
     [m addItem:[NSMenuItem separatorItem]];
