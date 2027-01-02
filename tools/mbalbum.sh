@@ -4,8 +4,9 @@
 #   tools/mbalbum.sh [-f] [-d disc] [-t A-B] [-o release] <release id or URL> <dir> [file.mkv]
 #
 # Writes <dir>/album.txt for `atmos2wav.sh -m`: ARTIST, ALBUM, YEAR (the album's first release),
-# LABEL and CATALOGNUMBER (of this release, if MusicBrainz has them), MUSICBRAINZ_ALBUMID,
-# DISCOGS_RELEASE_ID if MusicBrainz links one, COMMENT (the source disc) and
+# LABEL and CATALOGNUMBER (of this release, if MusicBrainz has them; a barcode only if there is no
+# other number; of several labels, pick one), MUSICBRAINZ_ALBUMID, DISCOGS_RELEASE_ID if MusicBrainz
+# links one, COMMENT (the source disc, with MusicBrainz's note on the edition) and
 # GENRE, for classical music the composers (COMPOSER, or COMPOSER.NN-NN for each stretch of tracks), and
 # one "NN Title" line per track (typographic quotes straightened), and <dir>/Cover.jpg (the Cover
 # Art Archive's front image) if there is one and <dir> has no Cover.jpg yet.  The file is a draft:
@@ -161,6 +162,7 @@ mkdir -p "$dir"
 jq -r --arg genre "$genre" --arg artist "$artist" --arg composers "$composers"  --arg q "'" --slurpfile orig <(printf '%s\n' "$ojson") --argjson tracks "$tracks" --argjson lead "$lead" --argjson tail "$tail" --arg atmos "$isatmos" '
     def straight: gsub("[\u2018\u2019]"; $q) | gsub("[\u201c\u201d]"; "\"") | gsub("\u2010"; "-");
     def blank: if . == null or . == "" then null else . end;
+    def digits: (. // "") | gsub("[ .-]"; "") | until(startswith("0") | not; .[1:]);      # to compare with the barcode
     def once: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
     $orig[0] as $o |      # from a file: a big box is too long for an argument
     ($o."release-group"."first-release-date" | blank // $o.date | blank // "") as $first |
@@ -176,7 +178,9 @@ jq -r --arg genre "$genre" --arg artist "$artist" --arg composers "$composers"  
     "GENRE=\($genre)",
     (if $composers == "" then empty else $composers end),
     ([."label-info"[]? | .label.name? | blank // empty | select(. != "[no label]") | straight] | once | join("; ") | blank // empty | "LABEL=" + .),
-    ([."label-info"[]? | ."catalog-number"? | blank // empty | select(. != "[none]") | straight] | once | join("; ") | blank // empty | "CATALOGNUMBER=" + .),
+    (.barcode | digits) as $barcode |
+    ([."label-info"[]? | ."catalog-number"? | blank // empty | select(. != "[none]") | straight] | once |
+      map(select($barcode == "" or digits != $barcode)) as $numbers | (if $numbers == [] then .[:1] else $numbers end) | join("; ") | blank // empty | "CATALOGNUMBER=" + .),
     "MUSICBRAINZ_ALBUMID=\(.id)",
     ([.relations[]?.url.resource? // empty | capture("discogs\\.com/release/(?<i>[0-9]+)").i][0] // empty | "DISCOGS_RELEASE_ID=\(.)"),
     (if $atmos == "true" or (.date // "")[0:4] != $first[0:4] then
@@ -184,8 +188,7 @@ jq -r --arg genre "$genre" --arg artist "$artist" --arg composers "$composers"  
         (((.date // "")[0:4] | blank | if . then . + " " else "" end)) +
         (if any(.media[]; .format == "Blu-ray") then "Blu-ray" else "release" end) +
         (if .id != $o.id then " " + (.title | straight) else "" end) +
-        ([."label-info"[]? | [.label.name?, ."catalog-number"?] | map(blank // empty) | join(" ")] | map(select(. != "")) |
-          if length > 0 then " (" + .[0] + ")" else "" end) +
+        (.disambiguation | blank | if . and (test("^(dolby )?atmos( mix)?$"; "i") | not) then " (" + straight + ")" else "" end) +
         (if (.date // "")[0:4] != $first[0:4] then "; originally released " + $first else "" end)
      else empty end),
     (range(1; $lead + 1) | "\(. | two) -"),
@@ -196,6 +199,7 @@ mv "$out.part" "$out"
 echo "mbalbum: wrote $out"
 [ -n "$genre" ] || echo "mbalbum: fill in GENRE (Classical needs composers too)"
 [ "$mixed" = false ] || echo "mbalbum: ARTIST names a composer: leave them in only if they also perform"
+case $(grep '^LABEL=' "$out" || true) in *';'*) echo "mbalbum: several labels: keep the one that this album should be found under" ;; esac
 case $composers in *'# No composer'*) echo "mbalbum: some tracks have no composer in MusicBrainz: see album.txt" ;; esac
 
 # --- cover ------------------------------------------------------------------------------------
